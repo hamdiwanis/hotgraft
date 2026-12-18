@@ -29,3 +29,4 @@ go.work.sum
 .vscode/
 *.swp
 .DS_Store
+__pycache__/
