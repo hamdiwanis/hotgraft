@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.png" alt="hotgraft" width="480"></p>
+
 # hotgraft
 
 Save a Go file and the running process swaps in the new function bodies in under a second, keeping all in-memory state.
