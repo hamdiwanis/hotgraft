@@ -21,22 +21,6 @@ import (
 // arm64 explicitly permits swapping one B instruction under a running core,
 // so this is only required on amd64, but it is cheap and also used there.
 
-type stwReason uint8
-
-// worldStop mirrors runtime.worldStop (Go 1.22+).
-type worldStop struct {
-	reason           stwReason
-	startedStopping  int64
-	finishedStopping int64
-	stoppingCPUTime  int64
-}
-
-//go:linkname stopTheWorld runtime.stopTheWorld
-func stopTheWorld(reason stwReason) worldStop
-
-//go:linkname startTheWorld runtime.startTheWorld
-func startTheWorld(w worldStop)
-
 const (
 	membarrierPrivateExpeditedSyncCore         = 1 << 5
 	membarrierRegisterPrivateExpeditedSyncCore = 1 << 6

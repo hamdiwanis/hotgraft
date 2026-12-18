@@ -1,10 +1,10 @@
-//go:build darwin && arm64
-// +build darwin,arm64
+//go:build darwin && (arm64 || amd64)
 
 package mmap
 
 import (
 	"os"
+	"runtime"
 	"syscall"
 )
 
@@ -22,14 +22,20 @@ func MakeThreadJITCodeExecutable(ptr uintptr, len int) {
 	makeExec(ptr, len)
 }
 
-// Mmap returns read-write code memory from the pool, within B/BL range of the host.
+// Mmap returns read-write code memory from the pool, within direct call range
+// of the host (B/BL on arm64, CALL rel32 on amd64).
 func Mmap(size int) ([]byte, error) {
 	return poolAlloc(size)
 }
 
-// MmapData returns read-write memory within ADRP range (+-4 GiB) of the host.
+// MmapData returns read-write memory within reach of the host's code: ADRP
+// range (+-4 GiB) on arm64, RIP-relative range (+-2 GiB) on amd64.
 func MmapData(size int) ([]byte, error) {
-	return mapData(size, syscall.PROT_READ|syscall.PROT_WRITE, 2<<30)
+	reach := uintptr(2 << 30)
+	if runtime.GOARCH == "amd64" {
+		reach = 1536 << 20
+	}
+	return mapData(size, syscall.PROT_READ|syscall.PROT_WRITE, reach)
 }
 
 func Munmap(b []byte) (err error) {

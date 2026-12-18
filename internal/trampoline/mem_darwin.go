@@ -5,6 +5,7 @@ package trampoline
 #include <mach/mach_vm.h>
 #include <libkern/OSCacheControl.h>
 #include <string.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 // hg_write replaces n bytes of code at addr with src without ever making the
@@ -52,17 +53,85 @@ out:
 	mach_vm_deallocate(self, scratch, size);
 	return kr;
 }
+
+// hg_write_args and hg_write_tramp let hg_write run through
+// runtime.asmcgocall while the world is stopped, where an ordinary cgo call
+// (which talks to the scheduler) is not allowed.
+struct hg_write_args {
+	void *addr;
+	const void *src;
+	size_t n;
+	int step;
+	kern_return_t kr;
+};
+
+// hg_write_inplace writes n bytes at addr in place (amd64). VM_PROT_COPY
+// gives the task a private copy of the page that may be made writable even
+// though __TEXT's maximum protection is read+execute. The page stays
+// executable throughout. When the bytes fit in the aligned 8-byte word at
+// addr they are written with one atomic store.
+static kern_return_t hg_write_inplace(void *addr, const void *src, size_t n, int *step) {
+	mach_vm_address_t page = (mach_vm_address_t)getpagesize();
+	mach_vm_address_t start = (mach_vm_address_t)addr & ~(page - 1);
+	mach_vm_address_t end = ((mach_vm_address_t)addr + n + page - 1) & ~(page - 1);
+	task_t self = mach_task_self();
+	*step = 4;
+	kern_return_t kr = mach_vm_protect(self, start, end - start, FALSE,
+		VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE | VM_PROT_COPY);
+	if (kr != KERN_SUCCESS) return kr;
+	if (((mach_vm_address_t)addr & 7) == 0 && n <= 8) {
+		unsigned long long w;
+		memcpy(&w, addr, 8);
+		memcpy(&w, src, n);
+		__atomic_store_n((unsigned long long *)addr, w, __ATOMIC_SEQ_CST);
+	} else {
+		memcpy(addr, src, n);
+	}
+	*step = 5;
+	return mach_vm_protect(self, start, end - start, FALSE, VM_PROT_READ | VM_PROT_EXECUTE);
+}
+
+void hg_write_tramp(void *p) {
+	struct hg_write_args *a = p;
+	a->kr = hg_write_inplace(a->addr, a->src, a->n, &a->step);
+}
 */
 import "C"
 
 import (
 	"fmt"
+	"runtime"
 	"unsafe"
 )
 
-var darwinSteps = map[C.int]string{1: "mach_vm_allocate", 2: "mach_vm_protect rx", 3: "mach_vm_remap"}
+var darwinSteps = map[C.int]string{1: "mach_vm_allocate", 2: "mach_vm_protect rx", 3: "mach_vm_remap", 4: "mach_vm_protect rwx copy", 5: "mach_vm_protect rx"}
+
+//go:linkname asmcgocall runtime.asmcgocall
+func asmcgocall(fn, arg unsafe.Pointer) int32
 
 func writeCode(addr uintptr, b []byte) (string, error) {
+	if runtime.GOARCH == "amd64" {
+		// A 5-byte JMP may cover more than one instruction, so no goroutine
+		// may be paused inside it: stop the world (as on Linux) and write in
+		// place from the system stack. Resuming from the stop goes through
+		// the kernel, which serializes each core before it runs the new
+		// bytes (Intel's rule for cross-modifying code).
+		pinned := make([]byte, len(b))
+		copy(pinned, b)
+		args := (*C.struct_hg_write_args)(C.malloc(C.size_t(unsafe.Sizeof(C.struct_hg_write_args{}))))
+		defer C.free(unsafe.Pointer(args))
+		src := C.malloc(C.size_t(len(b)))
+		defer C.free(src)
+		copy(unsafe.Slice((*byte)(src), len(b)), pinned)
+		*args = C.struct_hg_write_args{addr: unsafe.Pointer(addr), src: src, n: C.size_t(len(b))}
+		w := stopTheWorld(0)
+		asmcgocall(unsafe.Pointer(C.hg_write_tramp), unsafe.Pointer(args))
+		startTheWorld(w)
+		if args.kr != C.KERN_SUCCESS {
+			return "", fmt.Errorf("trampoline: %s failed: kern_return_t %d", darwinSteps[args.step], int(args.kr))
+		}
+		return "darwin stop-the-world, vm_protect copy rwx then rx", nil
+	}
 	var step C.int
 	kr := C.hg_write(unsafe.Pointer(addr), unsafe.Pointer(&b[0]), C.size_t(len(b)), &step)
 	if kr != C.KERN_SUCCESS {
