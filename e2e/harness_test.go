@@ -365,6 +365,9 @@ func RunEdits(t *testing.T, s *Session, edits []Edit) {
 		})
 	}
 	s.t = t
+	if m := regexp.MustCompile(`code pool (\d+) KiB`).FindAllStringSubmatch(s.Log(), -1); m != nil {
+		t.Logf("%d patches applied; code pool in use: %s KiB", len(m), m[len(m)-1][1])
+	}
 	if p := os.Getenv("HOTGRAFT_E2E_REPORT"); p != "" {
 		writeReport(t, p, rows)
 	}

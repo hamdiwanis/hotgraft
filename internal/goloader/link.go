@@ -41,6 +41,12 @@ func Mmap(size int) ([]byte, error) {
 	return mmap.Mmap(size)
 }
 
+// ErrCodePoolFull reports that loaded code has used up the code pool.
+var ErrCodePoolFull = mmap.ErrPoolFull
+
+// CodePoolUsage returns the bytes of the code pool in use and its size.
+func CodePoolUsage() (used, size uintptr) { return mmap.PoolUsage() }
+
 func Munmap(b []byte) (err error) {
 	return mmap.Munmap(b)
 }

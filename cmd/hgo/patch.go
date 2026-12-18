@@ -124,9 +124,10 @@ func (s *session) patch(funcs []string) ([]string, error) {
 	if res.Cached {
 		cached = ", cached"
 	}
-	fmt.Printf("patched %s: compile %v%s, diff %v, apply %v, total %v\n",
+	fmt.Printf("patched %s: compile %v%s, diff %v, apply %v, total %v, code pool %d KiB\n",
 		strings.Join(funcs, ", "), tCompile.Round(time.Millisecond), cached, tDiff.Round(time.Millisecond),
-		(time.Duration(resp.Micros) * time.Microsecond).Round(10*time.Microsecond), time.Since(t0).Round(time.Millisecond))
+		(time.Duration(resp.Micros) * time.Microsecond).Round(10*time.Microsecond), time.Since(t0).Round(time.Millisecond),
+		resp.PoolUsed>>10)
 	return funcs, nil
 }
 

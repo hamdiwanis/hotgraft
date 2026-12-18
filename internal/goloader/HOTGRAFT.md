@@ -19,6 +19,11 @@ Changes made for hotgraft:
   code.
 
 Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
+- `mmap/pool.go` also reports its usage (`PoolUsage`) and returns
+  `ErrPoolFull` when full; `HOTGRAFT_POOL_LIMIT` caps it for tests. Pool
+  memory is never freed (see docs/spike-results.md).
+- `libdl/dl_unix.go`: `errors.New` instead of a non-constant `fmt.Errorf`
+  format, which `go vet` rejects.
 - `mmap/`: loaded code always comes from a code pool reserved in the
   program's own BSS (`pool.go`, 48 MiB), so it is within direct branch range of
   the host and goloader never generates far-call stubs. Those stubs were unsafe:

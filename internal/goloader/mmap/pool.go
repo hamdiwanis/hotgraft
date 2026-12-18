@@ -3,10 +3,18 @@
 package mmap
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"sync"
 	"unsafe"
 )
+
+// ErrPoolFull is returned when the code pool has no room left for a module.
+// Loaded code is never freed (a goroutine, closure or string may still point
+// into it), so the program must restart to patch again.
+var ErrPoolFull = errors.New("code pool full")
 
 // hotgraft: the code pool. Loaded code must be within direct branch range of
 // the host (see near.go for why). On macOS the address space right after the
@@ -29,24 +37,37 @@ var pool struct {
 	once            sync.Once
 	err             error
 	base, next, end uintptr
+	limit           uintptr // usable bytes: poolSize, or less with HOTGRAFT_POOL_LIMIT (for tests)
 }
 
 func poolAlloc(size int) ([]byte, error) {
 	pool.once.Do(func() {
 		pool.base = (uintptr(unsafe.Pointer(&codePool[0])) + poolAlign - 1) &^ (poolAlign - 1)
 		pool.next, pool.end = pool.base, pool.base+poolSize
+		pool.limit = poolSize
+		if n, err := strconv.Atoi(os.Getenv("HOTGRAFT_POOL_LIMIT")); err == nil && n > 0 && n < poolSize {
+			pool.limit = uintptr(n)
+		}
 		pool.err = replacePool(pool.base, poolSize)
 	})
 	if pool.err != nil {
 		return nil, fmt.Errorf("mmap: code pool: %w", pool.err)
 	}
 	n := (uintptr(size) + poolAlign - 1) &^ (poolAlign - 1)
-	if pool.next+n > pool.end {
-		return nil, fmt.Errorf("mmap: code pool full (%d MiB of patches loaded); restart to continue patching", poolSize>>20)
+	if pool.next+n > pool.base+pool.limit {
+		return nil, fmt.Errorf("mmap: %w (%d KiB of patches loaded)", ErrPoolFull, (pool.next-pool.base)>>10)
 	}
 	p := pool.next
 	pool.next += n
 	return unsafe.Slice((*byte)(unsafe.Pointer(p)), size), nil
+}
+
+// PoolUsage returns the bytes of the code pool in use and its size.
+func PoolUsage() (used, size uintptr) {
+	if pool.base == 0 {
+		return 0, poolSize
+	}
+	return pool.next - pool.base, pool.limit
 }
 
 // inPool reports whether b was allocated from the pool (pool memory is never

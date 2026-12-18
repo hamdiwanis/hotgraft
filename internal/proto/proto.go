@@ -40,6 +40,8 @@ type Response struct {
 	NeedsRestart bool     `json:"needs_restart,omitempty"`
 	Steps        []string `json:"steps,omitempty"`
 	Micros       int64    `json:"micros"`
+	PoolUsed     int64    `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
+	PoolSize     int64    `json:"pool_size,omitempty"`
 }
 
 // SocketPath is where the agent of process pid listens.

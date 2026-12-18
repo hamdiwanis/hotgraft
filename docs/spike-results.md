@@ -165,3 +165,16 @@ Vendoring the toolchain's whole dependency tree took about 20,000 lines, and mos
 The program's symbol table is read with `debug/elf` and `debug/macho`. goloader files only built for Go < 1.25 or unsupported platforms were removed (61 files). The vendored toolchain is now about 5,900 lines including tables for three versions; about 600 lines each.
 
 Result: **Go 1.25, 1.26 and 1.27 all work.** On macOS, 30 of 30 patches with 8 workers for each version. On Linux arm64 and emulated amd64, each version passes the trampoline test, a 3,000-flip soak and 20 of 20 patches with 8 workers. CI now runs every version on every platform.
+
+## Old patched code is not freed
+
+Loaded code stays in the code pool for the life of the process. Freeing a module is only safe when nothing still uses its code or data:
+- no goroutine is running in it or will return into it;
+- no closure or method value it created is stored anywhere;
+- no string, type or itab it holds is referenced by the heap.
+
+The Go GC does not track memory outside its own heap, so proving this would mean writing our own scan of every stack, global and heap object. A mistake would crash the program much later, far from its cause.
+
+Measured instead, on the e2e programs: **every patch takes one 16 KiB pool page.** That includes patches that load a whole std package the program never linked. So the 48 MiB pool holds about 3,000 patches, and every restart (after a type change, for example) starts with an empty pool. The e2e runs used 96 to 640 KiB.
+
+When the pool does fill up, the agent now asks for a restart, the same as for a type change, and `hgo run` restarts the program on its own. `TestPoolFull` caps the pool at three pages with `HOTGRAFT_POOL_LIMIT` and checks that patching goes on after the restart. Each patch line also shows the pool in use ("code pool N KiB").

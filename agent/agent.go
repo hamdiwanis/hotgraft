@@ -13,6 +13,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -64,7 +65,11 @@ func serve(ln net.Listener) {
 }
 
 // Apply loads the requested functions and redirects the host's copies to
-// them. Loaded code is never unloaded: goroutines may still be running it.
+// them. Loaded code is never unloaded: a goroutine may still be running it, or
+// a closure, method value or string may still point into it, and nothing short
+// of scanning the whole heap could prove otherwise. Each patch takes one pool
+// page (16 KiB), so the 48 MiB pool holds about 3,000 patches; when it is full
+// the agent asks for a restart, which hgo run does on its own.
 func Apply(req proto.Request) (resp proto.Response) {
 	t0 := time.Now()
 	defer func() { resp.Micros = time.Since(t0).Microseconds() }()
@@ -128,11 +133,18 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	mod, err := goloader.Load(linker, symPtr)
+	if errors.Is(err, goloader.ErrCodePoolFull) {
+		resp = fail(fmt.Errorf("load: %w; a restart starts with an empty pool", err))
+		resp.NeedsRestart = true
+		return resp
+	}
 	if err != nil {
 		return fail(fmt.Errorf("load: %w", err))
 	}
 	modules = append(modules, mod)
-	step("loaded and registered")
+	used, size := goloader.CodePoolUsage()
+	resp.PoolUsed, resp.PoolSize = int64(used), int64(size)
+	step("loaded and registered (code pool %d KiB of %d MiB)", used>>10, size>>20)
 
 	for _, f := range req.Funcs {
 		to := mod.Syms[f]

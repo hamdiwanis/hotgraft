@@ -4,6 +4,7 @@
 package libdl
 
 import (
+	"errors"
 	"fmt"
 	"unsafe"
 )
@@ -45,7 +46,7 @@ func Open(libName string) (uintptr, error) {
 	}
 	h := C.open(cName, &cErr)
 	if h == 0 {
-		return uintptr(0), fmt.Errorf(C.GoString(cErr))
+		return uintptr(0), errors.New(C.GoString(cErr))
 	}
 	return uintptr(h), nil
 }
