@@ -113,17 +113,9 @@ func (s *session) patch(funcs []string) ([]string, error) {
 	}
 	tDiff := time.Since(t0) - tCompile
 
-	resp, err := send(s.pid, proto.Request{Object: res.Object, PkgPath: res.PkgPath, Funcs: funcs})
+	resp, err := s.apply(proto.Request{Object: res.Object, PkgPath: res.PkgPath, Funcs: funcs}, res.ImportCfg)
 	if err != nil {
 		return nil, err
-	}
-	if os.Getenv("HOTGRAFT_VERBOSE") != "" {
-		for _, st := range resp.Steps {
-			fmt.Println("  agent", st)
-		}
-	}
-	if !resp.OK {
-		return nil, fmt.Errorf("agent: %s", resp.Error)
 	}
 	if err := copyFile(res.Object, s.base); err != nil {
 		return nil, err
@@ -136,6 +128,60 @@ func (s *session) patch(funcs []string) ([]string, error) {
 		strings.Join(funcs, ", "), tCompile.Round(time.Millisecond), cached, tDiff.Round(time.Millisecond),
 		(time.Duration(resp.Micros) * time.Microsecond).Round(10*time.Microsecond), time.Since(t0).Round(time.Millisecond))
 	return funcs, nil
+}
+
+// apply sends req to the agent. When the patch uses code the program never
+// linked, the agent names the missing symbols; apply then adds the archives
+// of their packages (from the build's importcfg) and tries again, since those
+// packages can need more packages in turn.
+func (s *session) apply(req proto.Request, importcfg string) (*proto.Response, error) {
+	var files map[string]string
+	added := map[string]bool{}
+	for round := 0; ; round++ {
+		resp, err := send(s.pid, req)
+		if err != nil {
+			return nil, err
+		}
+		if os.Getenv("HOTGRAFT_VERBOSE") != "" {
+			for _, st := range resp.Steps {
+				fmt.Println("  agent", st)
+			}
+		}
+		switch {
+		case resp.OK:
+			if len(req.Archives) > 0 {
+				var pkgs []string
+				for _, a := range req.Archives {
+					pkgs = append(pkgs, a.PkgPath)
+				}
+				fmt.Println("  loaded code from:", strings.Join(pkgs, ", "))
+			}
+			return resp, nil
+		case resp.NeedsRestart:
+			fmt.Println("  " + resp.Error)
+			return nil, errNeedsRestart
+		case len(resp.Unresolved) == 0 || round == 10:
+			return nil, fmt.Errorf("agent: %s", resp.Error)
+		}
+		if files == nil {
+			if files, err = build.PackageFiles(importcfg); err != nil {
+				return nil, err
+			}
+		}
+		more := 0
+		for _, sym := range resp.Unresolved {
+			pkg := build.SymbolPackage(sym)
+			if file, ok := files[pkg]; ok && !added[pkg] {
+				added[pkg] = true
+				req.Archives = append(req.Archives, proto.Archive{Path: file, PkgPath: pkg})
+				more++
+			}
+		}
+		if more == 0 {
+			fmt.Println("  needs code the running program does not have:", strings.Join(resp.Unresolved, ", "))
+			return nil, errNeedsRestart
+		}
+	}
 }
 
 func send(pid int, req proto.Request) (*proto.Response, error) {

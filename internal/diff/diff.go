@@ -26,6 +26,14 @@ type Result struct {
 // enclosing function: F.func1, F.func1.2, F.gowrap1, F.deferwrap1.
 var closureSuffix = regexp.MustCompile(`\.(func|gowrap|deferwrap)\d+(\.\d+)*$`)
 
+// lastClosure matches the innermost closure step, to find a closure's
+// immediate parent (F.func1.2 -> F.func1).
+var lastClosure = regexp.MustCompile(`\.((func|gowrap|deferwrap)\d+|\d+)$`)
+
+// closureCtx prefixes the type of a closure's context (its captured
+// variables), which the enclosing function allocates.
+const closureCtx = "type:noalg.struct { F uintptr"
+
 // Objects compares two objects of package pkgPath ("main" for a main package).
 func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 	oldSyms, err := link.ReadObjSymbols(oldFile, pkgPath)
@@ -53,6 +61,14 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 			continue
 		}
 		changed[parent] = true
+		// A closure created before the patch keeps running its old code
+		// unless it is redirected too. That is only safe when its captured
+		// variables are laid out the same way, see sameClosures.
+		if name != parent {
+			if _, existed := oldFP[name]; existed && sameClosures(oldSyms, newSyms, name) {
+				changed[name] = true
+			}
+		}
 	}
 	for name := range changed {
 		res.Changed = append(res.Changed, name)
@@ -62,8 +78,14 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 
 	// Type descriptors and globals of this package that changed shape.
 	for name, ns := range newSyms {
+		if symkind.IsText(ns.Kind) || funcData(newSyms, name) {
+			continue
+		}
 		os, ok := oldSyms[name]
-		if !ok || symkind.IsText(ns.Kind) {
+		if !ok {
+			if isGlobal(name, pkgPath) {
+				res.Warnings = append(res.Warnings, "new global (not supported, its initializer would not run): "+name)
+			}
 			continue
 		}
 		switch {
@@ -71,7 +93,7 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 			if !slices.Equal(os.Data, ns.Data) {
 				res.Warnings = append(res.Warnings, "type changed (not supported): "+strings.TrimPrefix(name, "type:"))
 			}
-		case strings.HasPrefix(name, pkgPath+".") && !strings.HasPrefix(name, pkgPath+"..") && !strings.Contains(name, "·"):
+		case isGlobal(name, pkgPath):
 			if os.Size != ns.Size {
 				res.Warnings = append(res.Warnings, "global changed size (not supported): "+name)
 			}
@@ -79,6 +101,48 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 	}
 	slices.Sort(res.Warnings)
 	return res, nil
+}
+
+// isGlobal reports whether name is a package-level variable of pkgPath, not
+// compiler-generated data.
+func isGlobal(name, pkgPath string) bool {
+	return strings.HasPrefix(name, pkgPath+".") && !strings.HasPrefix(name, pkgPath+"..") &&
+		!strings.Contains(name, "·") && !strings.HasPrefix(name, "type:")
+}
+
+// funcData reports whether name is data the compiler attaches to a function
+// (F.argliveinfo, F.stkobj, F.opendefer, F.arginfo1, ...): it changes with
+// the function's body and is loaded with it.
+func funcData(syms map[string]*obj.ObjSymbol, name string) bool {
+	i := strings.LastIndexByte(name, '.')
+	if i <= 0 {
+		return false
+	}
+	f, ok := syms[name[:i]]
+	return ok && symkind.IsText(f.Kind)
+}
+
+// sameClosures reports whether closure's immediate parent allocates the same
+// closure contexts, in the same order, in both objects. Closures are numbered
+// by position, so if the parent creates the same sequence of context types,
+// closure N captures the same variables in the same layout before and after.
+func sameClosures(oldSyms, newSyms map[string]*obj.ObjSymbol, closure string) bool {
+	parent := lastClosure.ReplaceAllString(closure, "")
+	o, n := oldSyms[parent], newSyms[parent]
+	if o == nil || n == nil {
+		return false
+	}
+	return slices.Equal(ctxTypes(o), ctxTypes(n))
+}
+
+func ctxTypes(s *obj.ObjSymbol) []string {
+	var out []string
+	for _, r := range s.Reloc {
+		if strings.HasPrefix(r.SymName, closureCtx) {
+			out = append(out, r.SymName)
+		}
+	}
+	return out
 }
 
 // fingerprints hashes the code and relocations of every function defined by
@@ -89,7 +153,10 @@ func fingerprints(syms map[string]*obj.ObjSymbol, pkgPath string) map[string][32
 	local := pkgPath + ".."
 	out := map[string][32]byte{}
 	for name, s := range syms {
-		if !symkind.IsText(s.Kind) || s.DupOK || !strings.HasPrefix(name, pkgPath+".") ||
+		// DupOK text is compiler-generated and identical in every package that
+		// emits it, except generic instantiations (F[go.shape.T]), which carry
+		// the package's own code.
+		if !symkind.IsText(s.Kind) || (s.DupOK && !strings.Contains(name, "[")) || !strings.HasPrefix(name, pkgPath+".") ||
 			strings.HasPrefix(name, local) || name == pkgPath+".init" {
 			continue
 		}

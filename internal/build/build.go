@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,7 +27,11 @@ type Result struct {
 	Cached     bool          // package info and importcfg came from the cache
 	ListTime   time.Duration // time spent in go list (0 when cached)
 	Compile    time.Duration // time spent in go tool compile
+	ImportCfg  string        // importcfg: the archive of every dependency
 }
+
+// cacheVersion is part of every cache key; bump it when what is cached changes.
+const cacheVersion = "2" // 2: archives built with -gcflags=all=-l, like the host
 
 // pkgInfo is what go list tells us about a package. It stays valid while the
 // package's set of files and imports does not change.
@@ -44,6 +49,7 @@ type pkgInfo struct {
 // memory and under the user cache dir.
 type Builder struct {
 	Go    string // go command; must be the toolchain the program was built with
+	mu    sync.Mutex
 	cache map[string]*pkgInfo
 }
 
@@ -66,6 +72,7 @@ func (b *Builder) Compile(dir, outDir string) (*Result, error) {
 		b.store(abs, info)
 	}
 	res.ImportPath = info.ImportPath
+	res.ImportCfg = info.ImportCfg
 	res.PkgPath = info.ImportPath
 	if info.Name == "main" {
 		res.PkgPath = "main"
@@ -82,8 +89,15 @@ func (b *Builder) Compile(dir, outDir string) (*Result, error) {
 		args = append(args, filepath.Join(info.Dir, f))
 	}
 	t0 := time.Now()
-	if _, err := run(abs, b.Go, args...); err != nil {
-		return nil, err
+	c := exec.Command(b.Go, args...)
+	c.Dir = abs
+	if out, err := c.CombinedOutput(); err != nil {
+		// Show the compiler's messages, as go build would, not the command.
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("compile errors:\n%s", relPaths(msg, abs))
 	}
 	res.Compile = time.Since(t0)
 	return res, nil
@@ -92,7 +106,9 @@ func (b *Builder) Compile(dir, outDir string) (*Result, error) {
 // lookup returns cached info for dir if the package still has the same files
 // and imports.
 func (b *Builder) lookup(dir string) *pkgInfo {
+	b.mu.Lock()
 	info := b.cache[dir]
+	b.mu.Unlock()
 	if info == nil {
 		data, err := os.ReadFile(b.cachePath(dir))
 		if err != nil || json.Unmarshal(data, &info) != nil {
@@ -114,6 +130,8 @@ func (b *Builder) lookup(dir string) *pkgInfo {
 }
 
 func (b *Builder) store(dir string, info *pkgInfo) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.cache == nil {
 		b.cache = map[string]*pkgInfo{}
 	}
@@ -134,7 +152,7 @@ func (b *Builder) cacheDir() string {
 }
 
 func (b *Builder) cachePath(dir string) string {
-	h := sha256.Sum256([]byte(b.Go + "\x00" + dir))
+	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + dir))
 	return filepath.Join(b.cacheDir(), "pkg-"+hex.EncodeToString(h[:8])+".json")
 }
 
@@ -153,7 +171,9 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	if err := json.Unmarshal([]byte(out), &p); err != nil {
 		return nil, fmt.Errorf("build: parse go list: %w", err)
 	}
-	cfg, err := run(dir, b.Go, "list", "-export", "-deps",
+	// Same compiler flags as the host's dev build, so these are the very
+	// archives the host was linked from: patches may load code from them.
+	cfg, err := run(dir, b.Go, "list", "-export", "-deps", "-gcflags=all=-l",
 		"-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", ".")
 	if err != nil {
 		return nil, err
@@ -164,7 +184,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 			lines = append(lines, l)
 		}
 	}
-	h := sha256.Sum256([]byte(b.Go + "\x00" + dir))
+	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + dir))
 	cfgPath := filepath.Join(b.cacheDir(), "importcfg-"+hex.EncodeToString(h[:8]))
 	if err := os.WriteFile(cfgPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return nil, err
@@ -223,4 +243,49 @@ func run(dir, name string, args ...string) (string, error) {
 		return "", fmt.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, errb.String())
 	}
 	return out.String(), nil
+}
+
+// PackageFiles parses an importcfg into import path -> archive path.
+func PackageFiles(importcfg string) (map[string]string, error) {
+	data, err := os.ReadFile(importcfg)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]string{}
+	for _, l := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(l, "packagefile "); ok {
+			if pkg, file, ok := strings.Cut(rest, "="); ok {
+				m[pkg] = file
+			}
+		}
+	}
+	return m, nil
+}
+
+// SymbolPackage returns the import path of the package that defines a
+// linker symbol: "crypto/sha1.(*digest).Write" -> "crypto/sha1",
+// "type:strings.Builder" -> "strings". It returns "" for symbols that belong
+// to no package (go:string.*, runtime-generated type helpers).
+func SymbolPackage(sym string) string {
+	sym = strings.TrimPrefix(sym, "type:")
+	if strings.HasPrefix(sym, "go:") || strings.HasPrefix(sym, "type:") {
+		return ""
+	}
+	// The package path ends at the first '.' after its last '/'. Only look
+	// before any '[' or '(': generic arguments and receivers hold paths too.
+	end := len(sym)
+	if i := strings.IndexAny(sym, "[("); i >= 0 {
+		end = i
+	}
+	start := strings.LastIndexByte(sym[:end], '/') + 1
+	i := strings.IndexByte(sym[start:], '.')
+	if i <= 0 {
+		return ""
+	}
+	return sym[:start+i]
+}
+
+// relPaths shortens absolute file paths under dir in compiler output.
+func relPaths(msg, dir string) string {
+	return strings.ReplaceAll(msg, dir+string(filepath.Separator), "")
 }

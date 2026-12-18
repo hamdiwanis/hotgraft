@@ -4,11 +4,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,11 +40,11 @@ func runCmd(args []string) error {
 	if err := r.start(); err != nil {
 		return err
 	}
-	defer func() { os.Remove(r.s.base) }()
+	defer r.cleanup()
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 
-	last := snapshot(dir)
+	last := snapshots(r.dirs)
 	tick := time.NewTicker(*poll)
 	defer tick.Stop()
 	for {
@@ -54,27 +56,65 @@ func runCmd(args []string) error {
 			return <-r.exited
 		case <-tick.C:
 		}
-		cur := snapshot(dir)
-		if cur == last {
+		cur := snapshots(r.dirs)
+		if maps.Equal(cur, last) {
 			continue
 		}
+		// Wait until the files stop changing: an editor (or a script) that
+		// truncates and then writes would otherwise be seen mid-save.
+		for {
+			time.Sleep(*poll)
+			next := snapshots(r.dirs)
+			if maps.Equal(next, cur) {
+				break
+			}
+			cur = next
+		}
+		var changed []string
+		for _, d := range r.dirs {
+			if cur[d] != last[d] {
+				changed = append(changed, d)
+			}
+		}
 		last = cur
-		t0 := time.Now()
-		funcs, err := r.s.patch(nil)
+		if err := r.patch(changed); err != nil {
+			return err
+		}
+		last = snapshots(r.dirs) // a restart may have changed the set of packages
+	}
+}
+
+// patch patches the packages in dirs, or restarts the program if one of the
+// changes cannot be patched.
+func (r *runner) patch(dirs []string) error {
+	t0 := time.Now()
+	total, restart := 0, false
+	for _, d := range dirs {
+		funcs, err := r.sessions[d].patch(nil)
 		switch {
 		case errors.Is(err, errNeedsRestart):
-			fmt.Fprintln(os.Stderr, "hotgraft: restarting (state is lost)")
-			if err := r.restart(); err != nil {
-				return err
-			}
+			restart = true
 		case errors.Is(err, errNoChange):
-			fmt.Fprintln(os.Stderr, "hotgraft: saved, no function bodies changed")
 		case err != nil:
 			fmt.Fprintln(os.Stderr, "hotgraft:", strings.TrimSpace(err.Error()))
+			return nil
 		default:
-			fmt.Fprintf(os.Stderr, "hotgraft: %d function(s) live in %v\n", len(funcs), time.Since(t0).Round(time.Millisecond))
+			total += len(funcs)
+		}
+		if restart {
+			break
 		}
 	}
+	switch {
+	case restart:
+		fmt.Fprintln(os.Stderr, "hotgraft: restarting (state is lost)")
+		return r.restart()
+	case total == 0:
+		fmt.Fprintln(os.Stderr, "hotgraft: saved, no function bodies changed")
+	default:
+		fmt.Fprintf(os.Stderr, "hotgraft: %d function(s) live in %v\n", total, time.Since(t0).Round(time.Millisecond))
+	}
+	return nil
 }
 
 // runner owns the program being developed: it builds, starts and restarts it.
@@ -83,7 +123,9 @@ type runner struct {
 	args            []string
 	app             *exec.Cmd
 	exited          chan error
-	s               *session
+	builder         *build.Builder
+	dirs            []string            // the program's own packages, watched for edits
+	sessions        map[string]*session // by package directory
 }
 
 func (r *runner) build() error {
@@ -111,15 +153,37 @@ func (r *runner) start() error {
 	r.exited = exited
 	go func(c *exec.Cmd) { exited <- c.Wait() }(r.app)
 
-	r.s = &session{pid: r.app.Process.Pid, dir: r.dir, builder: &build.Builder{Go: r.goBin}}
-	r.s.base = r.s.basePath()
-	if err := r.s.baseline(); err != nil {
+	if r.builder == nil {
+		r.builder = &build.Builder{Go: r.goBin}
+	}
+	dirs, err := localPackages(r.goBin, r.dir)
+	if err != nil {
 		return err
+	}
+	r.dirs = dirs
+	r.sessions = map[string]*session{}
+	errs := make(chan error, len(dirs))
+	var mu sync.Mutex
+	for _, d := range dirs {
+		go func() {
+			s := &session{pid: r.app.Process.Pid, dir: d, builder: r.builder}
+			s.base = s.basePath()
+			err := s.baseline()
+			mu.Lock()
+			r.sessions[d] = s
+			mu.Unlock()
+			errs <- err
+		}()
+	}
+	for range dirs {
+		if err := <-errs; err != nil {
+			return err
+		}
 	}
 	if err := waitForAgent(r.app.Process.Pid, r.exited); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "hotgraft: watching %s (pid %d)\n", r.dir, r.app.Process.Pid)
+	fmt.Fprintf(os.Stderr, "hotgraft: watching %s, %d package(s) (pid %d)\n", r.dir, len(r.dirs), r.app.Process.Pid)
 	return nil
 }
 
@@ -132,24 +196,68 @@ func (r *runner) restart() error {
 		_ = r.app.Process.Kill()
 		<-r.exited
 	}
-	os.Remove(r.s.base)
+	r.cleanup()
 	return r.start()
 }
 
-// snapshot summarizes the names, sizes and modification times of the .go
-// files in dir; any save changes it.
-func snapshot(dir string) string {
-	ents, _ := os.ReadDir(dir)
-	var sb strings.Builder
-	for _, e := range ents {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
-			continue
+func (r *runner) cleanup() {
+	for _, s := range r.sessions {
+		os.Remove(s.base)
+	}
+}
+
+// localPackages returns the directories of the packages the program is built
+// from that belong to its own module: the code a developer edits. hotgraft's
+// agent and what it imports are left out.
+func localPackages(goBin, dir string) ([]string, error) {
+	list := func(args ...string) ([]string, error) {
+		c := exec.Command(goBin, append([]string{"list"}, args...)...)
+		c.Dir, c.Stderr = dir, os.Stderr
+		out, err := c.Output()
+		if err != nil {
+			return nil, fmt.Errorf("go list: %w", err)
 		}
-		if fi, err := e.Info(); err == nil {
-			fmt.Fprintf(&sb, "%s:%d:%d;", e.Name(), fi.Size(), fi.ModTime().UnixNano())
+		return strings.Fields(string(out)), nil
+	}
+	own, err := list("-deps", "-f", "{{if and .Module .Module.Main}}{{.ImportPath}}={{.Dir}}{{end}}", ".")
+	if err != nil {
+		return nil, err
+	}
+	skip := map[string]bool{}
+	if agent, err := list("-deps", agentPkg); err == nil {
+		for _, p := range agent {
+			skip[p] = true
 		}
 	}
-	return sb.String()
+	var dirs []string
+	for _, l := range own {
+		if pkg, d, ok := strings.Cut(l, "="); ok && !skip[pkg] {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs, nil
+}
+
+const agentPkg = "github.com/hamdiwanis/hotgraft/agent"
+
+// snapshots summarizes, per directory, the names, sizes and modification
+// times of its .go files; any save changes it.
+func snapshots(dirs []string) map[string]string {
+	out := make(map[string]string, len(dirs))
+	for _, dir := range dirs {
+		ents, _ := os.ReadDir(dir)
+		var sb strings.Builder
+		for _, e := range ents {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+				continue
+			}
+			if fi, err := e.Info(); err == nil {
+				fmt.Fprintf(&sb, "%s:%d:%d;", e.Name(), fi.Size(), fi.ModTime().UnixNano())
+			}
+		}
+		out[dir] = sb.String()
+	}
+	return out
 }
 
 func waitForAgent(pid int, exited chan error) error {

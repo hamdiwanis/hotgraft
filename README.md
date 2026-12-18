@@ -7,11 +7,11 @@ Save a Go file and the running process swaps in the new function bodies in under
 ## What it does
 
 - Builds your program in dev mode and runs it.
-- Watches the package. On save it compiles the package (about 40 ms), finds the functions whose bodies changed, loads the new code into the running process and redirects the old functions to it.
+- Watches your module's packages. On save it compiles the changed package (about 40 ms), finds the functions whose bodies changed, loads the new code into the running process and redirects the old functions to it.
 - Every goroutine, global and heap object stays as it was: no restart.
 - If a change cannot be hot-patched (a type or global changed shape), it rebuilds and restarts instead.
 
-Scope: function bodies only (new helper functions are fine; no type, signature or global changes). Development use only, not production hotfixes.
+Scope: function and method bodies, including closures, generics, new helpers and calls into packages the program did not use before. Type and global changes restart. See [docs/real-app-trial.md](docs/real-app-trial.md) for 22 typical edits and what each does. Development use only, not production hotfixes.
 
 ## Try it (spike)
 

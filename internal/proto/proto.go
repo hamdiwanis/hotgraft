@@ -16,12 +16,28 @@ type Request struct {
 	Object  string   `json:"object"`
 	PkgPath string   `json:"pkg_path"`
 	Funcs   []string `json:"funcs"`
+	// Archives are compiled packages to take code from when the patch uses
+	// something the running program never linked (a std function it never
+	// called, a package it never imported).
+	Archives []Archive `json:"archives,omitempty"`
+}
+
+// Archive is a compiled package archive (a build-cache .a file).
+type Archive struct {
+	Path    string `json:"path"`
+	PkgPath string `json:"pkg_path"`
 }
 
 // Response reports the result. Steps holds per-function details and timings.
 type Response struct {
-	OK     bool     `json:"ok"`
-	Error  string   `json:"error,omitempty"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	// Unresolved lists symbols neither the program nor the request provides;
+	// the caller can retry with the archives of their packages.
+	Unresolved []string `json:"unresolved,omitempty"`
+	// NeedsRestart means the patch can never be applied to this process, for
+	// example because it needs a package whose initialization never ran.
+	NeedsRestart bool `json:"needs_restart,omitempty"`
 	Steps  []string `json:"steps,omitempty"`
 	Micros int64    `json:"micros"`
 }

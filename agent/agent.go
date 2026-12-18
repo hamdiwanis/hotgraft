@@ -99,14 +99,25 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 
-	linker, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr)
+	var extra [][2]string
+	for _, a := range req.Archives {
+		extra = append(extra, [2]string{a.Path, a.PkgPath})
+	}
+	linker, needInit, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr, extra)
 	if err != nil {
 		return fail(fmt.Errorf("read object: %w", err))
 	}
 	if missing := goloader.UnresolvedSymbols(linker, symPtr); len(missing) > 0 {
-		return fail(fmt.Errorf("unresolved symbols: %v", missing))
+		resp = fail(fmt.Errorf("unresolved symbols: %v", missing))
+		resp.Unresolved = missing
+		return resp
 	}
-	step("read object")
+	if len(needInit) > 0 {
+		resp = fail(fmt.Errorf("uses packages whose initialization never ran in this process: %v", needInit))
+		resp.NeedsRestart = true
+		return resp
+	}
+	step("read object and %d archive(s)", len(extra))
 	if os.Getenv("HOTGRAFT_DEBUG") != "" {
 		for name, sym := range linker.SymMap {
 			if sym.Func != nil {

@@ -53,7 +53,7 @@ EDITS = [
      [("\tif len(keys) > n {", "\tn = 1\n\tif len(keys) > n {")],
      lambda: len(stats().get("top") or []) == 1, "patch"),
     ("method of a generic type", "util.go",
-     [("if len(r.items) > r.max {", "if len(r.items) > 2 {")],
+     [("if len(r.items) > r.max {", "for len(r.items) > 2 {")],
      lambda: [get("/hello?name=x%d" % i) for i in range(4)] and len(stats().get("recent") or []) <= 2, "patch"),
     ("function in a second file", "util.go",
      [('w.Write([]byte("ok\\n"))', 'w.Write([]byte("ok!\\n"))')],
@@ -65,18 +65,22 @@ EDITS = [
     ("call a new helper", "main.go",
      [('\t\tname = "world"\n\t}\n', '\t\tname = "world"\n\t}\n\tname = loud(name)\n'),
       ("func logging(", "func loud(s string) string { return s + \"!\" }\n\nfunc logging(")],
-     lambda: "bob!," in get("/hello?name=bob"), "patch"),
+     lambda: "bob!!" in get("/hello?name=bob"), "patch"),
     ("std function the program never called", "main.go",
      [('"net/http"\n\t"sync"', '"net/http"\n\t"strings"\n\t"sync"'),
       ('\t\tname = "world"\n\t}\n', '\t\tname = "world"\n\t}\n\tname = strings.Title(name)\n')],
-     lambda: "Bob," in get("/hello?name=bob"), "patch"),
+     lambda: "Bob!" in get("/hello?name=bob"), "patch"),
     ("std package the program never imported", "util.go",
      [('import (\n\t"net/http"', 'import (\n\t"crypto/sha1"\n\t"fmt"\n\t"net/http"'),
       ('w.Write([]byte("ok\\n"))', 'fmt.Fprintf(w, "ok %x\\n", sha1.Sum([]byte("ok")))')],
      lambda: get("/health").startswith("ok 7a85"), "patch"),
+    ("std package with init code the program never linked", "util.go",
+     [('import (\n\t"net/http"', 'import (\n\t"encoding/csv"\n\t"net/http"'),
+      ('w.Write([]byte("ok\\n"))', 'cw := csv.NewWriter(w)\n\tcw.Write([]string{"ok", "csv"})\n\tcw.Flush()')],
+     lambda: get("/health") == "ok,csv\n", "restart"),
     ("function in a subpackage", "store/store.go",
-     [("return strings.ToLower(strings.TrimSpace(name))", "return strings.ToUpper(strings.TrimSpace(name))")],
-     lambda: get("/hello?name=zed") and "ZED" in (stats().get("top") or []) + (list((stats().get("top") or []))), "patch"),
+     [("\t\tm[k] = v\n\t}\n\treturn m", "\t\tm[k] = v\n\t}\n\tm[\"hot\"] = 999\n\treturn m")],
+     lambda: "hot" in (stats().get("top") or []), "patch"),
     ("method called through an interface (subpackage)", "store/store.go",
      [("s.counts[key]++", "s.counts[key] += 10")],
      lambda: (lambda a, b: a is not None and b is not None and b - a == 10)(visits("q"), visits("q")), "patch"),
@@ -103,7 +107,7 @@ EDITS = [
     ("new struct field", "main.go",
      [("\tticks   int\n", "\tticks   int\n\thits    int\n")],
      lambda: get("/health") == "ok\n", "restart"),
-    ("new global variable", "util.go",
+    ("new global variable (initializer would not run)", "util.go",
      [("func health(", "var banner = \"ok\\n\"\n\nfunc health("),
       ('w.Write([]byte("ok\\n"))', "w.Write([]byte(banner))")],
      lambda: get("/health") == "ok\n", "restart"),
@@ -155,8 +159,10 @@ def edit(path, pairs, undo=False):
         if s.count(a) != 1:
             raise SystemExit(f"edit not unique in {path}: {a!r}")
         s = s.replace(a, b)
-    time.sleep(0.02)
-    open(p, "w").write(s)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(s)
+    os.replace(tmp, p)  # one atomic save, like most editors
 
 
 def main():
@@ -215,6 +221,8 @@ def main():
             for r in rows:
                 f.write("| " + " | ".join(str(x).replace("|", "\\|") for x in r[:7]) + " |\n")
             f.write(f"\n{good}/{len(rows)} as hoped.\n")
+    if good < len(rows):
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ package link
 import (
 	"encoding/binary"
 	"fmt"
+	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
@@ -344,8 +345,16 @@ func (linker *Linker) relocate(codeModule *CodeModule, symbolMap, symPtr map[str
 							offset -= codeModule.dataLen
 						}
 						byteOrder.PutUint32(relocByte[loc.Offset:], uint32(offset))
+					} else if strings.HasSuffix(symbol.Name, ".wrapinfo") {
+						// hotgraft: F.wrapinfo holds the function F a wrapper
+						// calls (defer x.M() wraps x.M) as an offset into this
+						// module's text, which cannot reach F in the host. The
+						// runtime only reads it for the start PC of goroutines in
+						// execution traces, so point it at this module's first
+						// function: a valid PC, just not the precise one.
+						byteOrder.PutUint32(relocByte[loc.Offset:], 0)
 					} else {
-						return fmt.Errorf("symName:%s relocateType:%s, symbol is not exist!\n", loc.SymName, reloctype.RelocTypeString(loc.Type))
+						return fmt.Errorf("%s: %s relocation to %s: symbol does not exist", symbol.Name, reloctype.RelocTypeString(loc.Type), loc.SymName)
 					}
 				case reloctype.R_GOTPCREL:
 					offset := uint32(segment.dataBase + segment.dataOff - (addrBase + loc.GetEnd()))

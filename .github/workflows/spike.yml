@@ -23,6 +23,7 @@ jobs:
       - run: go test -count=1 -gcflags=all=-l -ldflags=-checklinkname=0 -v ./internal/trampoline
       - run: FLIPS=20000 ./scripts/soak.sh
       - run: ROUNDS=40 WORKERS=8 ./scripts/graft-test.sh
+      - run: ./scripts/trial.py
 
   # Does the newest Go release still match the shared object-format files?
   # When a new minor release ships, the build stops with
