@@ -139,3 +139,13 @@ After the fix: 4 × 150 fast patches (8 workers, GC loop) on macOS arm64 and 150
 `DURATION=600 PAUSE=0.2 WORKERS=8 ./scripts/graft-test.sh`: **811 patches** of 4 rotating bodies in 10 minutes, with 8 goroutines calling `Render` (about 4.6 billion calls into patched code) and a GC loop at `GOGC=10`. No crash, every variant printed correct values, and the program **shut down cleanly**. Each patch took 48-56 ms. Memory grew from 28 MB to 72 MB (about 55 KiB per patch), because loaded modules are never freed. That is fine for a dev session; freeing modules no goroutine is still running is a later improvement.
 
 Go/no-go on macOS arm64: all five criteria met. Linux arm64: met in shorter runs. Linux amd64: met under emulation for normal patching; real hardware is still needed for the high-frequency rewrite soak.
+
+### Real hardware (CI) and the amd64 cross-modifying-code fix
+
+One manual run of the `spike` workflow on GitHub runners (commit 66a8402):
+- **macOS arm64** and **Linux arm64**: trampoline test, 20,000-flip soak, and the 40-round graft test with 8 workers all pass.
+- **Linux amd64 (real x86)**: the trampoline test and the 40-round graft test with 8 workers pass. The 20,000-flip soak **crashed**: a worker calling `Render` jumped to the heap address in its first argument register. So the earlier amd64 failures were never just Rosetta. x86 does not allow changing code another core may be executing, even with one aligned atomic store, because a core that already fetched the old bytes can decode a mix (Intel SDM, cross-modifying code). arm64 explicitly allows swapping one `B` instruction, which is why it never failed.
+
+Fix (`internal/trampoline/stw_linux.go`): on Linux the redirect is written with the world stopped (`runtime.stopTheWorld`, via linkname). Goroutines are parked at safe points, and function prologues are never safe points, so none is paused inside the bytes being replaced. Then `membarrier(PRIVATE_EXPEDITED_SYNC_CORE)` serializes every core before the world restarts. Between stop and start there are only raw syscalls and stores. After the fix, emulated amd64 passes 3 × 5,000 flips with 8 workers and a GC loop; before it crashed within a few hundred. It still needs a confirming CI run on real amd64.
+
+Also in this round: the toolchain's object-file packages are vendored under `internal/goloader/toolchain`, so building no longer needs a modified GOROOT. A stock Go 1.25 install works; only `-ldflags=-checklinkname=0` is needed.

@@ -8,22 +8,33 @@ import (
 )
 
 // writeCode makes the page(s) read+write+execute, copies b in, and sets them
-// back to read+execute. Linux allows RWX mappings unless a security module
-// forbids it, so the code stays executable during the write.
+// back to read+execute, with the world stopped (see stw_linux.go). Linux
+// allows RWX mappings unless a security module forbids it. Nothing between
+// stopping and starting the world allocates or enters the scheduler: only raw
+// syscalls and stores.
 func writeCode(addr uintptr, b []byte) (string, error) {
 	page := uintptr(syscall.Getpagesize())
 	start := addr &^ (page - 1)
-	end := (addr + uintptr(len(b)) + page - 1) &^ (page - 1)
-	mem := code(start, int(end-start))
-	if err := syscall.Mprotect(mem, syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC); err != nil {
-		return "", fmt.Errorf("trampoline: mprotect rwx: %w", err)
+	size := ((addr + uintptr(len(b)) + page - 1) &^ (page - 1)) - start
+
+	w := stopTheWorld(0)
+	_, _, e1 := syscall.RawSyscall(syscall.SYS_MPROTECT, start, size, syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC)
+	var e2 syscall.Errno
+	if e1 == 0 {
+		storeCode(addr, b)
+		_, _, e2 = syscall.RawSyscall(syscall.SYS_MPROTECT, start, size, syscall.PROT_READ|syscall.PROT_EXEC)
+		flushICache(addr, len(b))
+		syncCores()
 	}
-	storeCode(addr, b)
-	if err := syscall.Mprotect(mem, syscall.PROT_READ|syscall.PROT_EXEC); err != nil {
-		return "", fmt.Errorf("trampoline: mprotect rx: %w", err)
+	startTheWorld(w)
+
+	if e1 != 0 {
+		return "", fmt.Errorf("trampoline: mprotect rwx: %w", e1)
 	}
-	flushICache(addr, len(b))
-	return "linux mprotect rwx then rx", nil
+	if e2 != 0 {
+		return "", fmt.Errorf("trampoline: mprotect rx: %w", e2)
+	}
+	return "linux stop-the-world, mprotect rwx then rx", nil
 }
 
 // storeCode writes b at addr. When b fits in the aligned 8-byte word at addr
