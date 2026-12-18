@@ -91,7 +91,7 @@ func (s *session) patch(funcs []string) ([]string, error) {
 
 	if len(funcs) == 0 {
 		if _, err := os.Stat(s.base); err != nil {
-			return nil, fmt.Errorf("no baseline object for this process: pass -funcs, or start it with hotgraft run")
+			return nil, fmt.Errorf("no baseline object for this process: pass -funcs, or start it with hgo run")
 		}
 		d, err := diff.Objects(s.base, res.Object, res.PkgPath)
 		if err != nil {

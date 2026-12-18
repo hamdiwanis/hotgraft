@@ -1,6 +1,6 @@
 // Command life is the hotgraft demo: a coloured Game of Life in the terminal.
 //
-//	hotgraft run ./examples/life
+//	hgo run ./examples/life
 //
 // While it runs, edit Rule, Glyph or Title below and save. The new code is
 // live within a frame, and the board, cell ages and generation count carry on

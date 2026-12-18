@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Try typical edits on examples/server under `hotgraft run`.
+"""Try typical edits on examples/server under `hgo run`.
 
 For each edit: apply it, wait for hotgraft's verdict (patched, restarted,
 refused, not noticed), check the HTTP response shows the change, check the
@@ -136,7 +136,7 @@ class Log:
         return None
 
 
-VERDICTS = [r"function\(s\) live", r"restarting", r"no function bodies changed", r"^hotgraft: (?!building|watching)"]
+VERDICTS = [r"function\(s\) live", r"restarting", r"no function bodies changed", r"^hgo: (?!building|watching)"]
 
 
 def classify(line):
@@ -148,7 +148,7 @@ def classify(line):
         return "restart", ""
     if "no function bodies" in line:
         return "no change", ""
-    return "refused", line[len("hotgraft: "):][:160]
+    return "refused", line[len("hgo: "):][:160]
 
 
 def edit(path, pairs, undo=False):
@@ -168,8 +168,8 @@ def edit(path, pairs, undo=False):
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else None
     subprocess.run(["git", "checkout", "-q", "examples/server"], cwd=ROOT, check=True)
-    hg = os.path.join(ROOT, "bin/hotgraft")
-    subprocess.run([GO, "build", "-o", hg, "./cmd/hotgraft"], cwd=ROOT, check=True,
+    hg = os.path.join(ROOT, "bin/hgo")
+    subprocess.run([GO, "build", "-o", hg, "./cmd/hgo"], cwd=ROOT, check=True,
                    env={**os.environ, "GOTOOLCHAIN": "local"})
     logf = open(LOG, "w")
     proc = subprocess.Popen([hg, "run", "-go", GO, "./examples/server", "-addr", "127.0.0.1:" + PORT],

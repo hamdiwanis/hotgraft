@@ -18,14 +18,14 @@ Scope: function and method bodies, including closures, generics, new helpers and
 Requires Go 1.25, 1.26 or 1.27, which must also be the toolchain used for the program.
 
 ```sh
-go1.25.14 build -o bin/hotgraft ./cmd/hotgraft
-./bin/hotgraft run -go go1.25.14 ./examples/counter
+go1.25.14 build -o bin/hgo ./cmd/hgo
+./bin/hgo run -go go1.25.14 ./examples/counter
 ```
 
 Or the demo, a coloured Game of Life in the terminal:
 
 ```sh
-./bin/hotgraft run -go go1.25.14 ./examples/life
+./bin/hgo run -go go1.25.14 ./examples/life
 ```
 
 Edit `Rule` (try `return n == 3 || n == 6`), `Glyph` (colours) or `Title` in `examples/life/main.go` and save: the change is live in about 50 ms, and the board and generation count carry on.
@@ -36,7 +36,7 @@ In your own program, import the agent:
 import _ "github.com/hamdiwanis/hotgraft/agent"
 ```
 
-`hotgraft run` builds with `-gcflags=all=-l -ldflags=-checklinkname=0`: no inlining (so every call reaches the patched function) and runtime linknames for the loader.
+`hgo run` builds with `-gcflags=all=-l -ldflags=-checklinkname=0`: no inlining (so every call reaches the patched function) and runtime linknames for the loader.
 
 ## Docs
 

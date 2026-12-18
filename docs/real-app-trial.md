@@ -1,6 +1,6 @@
 # Real-app trial
 
-`examples/server` is a small HTTP service written to look like ordinary code: handlers as methods on a struct, logging middleware built from a closure, a generic function and a generic type, an interface with its implementation in a subpackage (`store`), a background goroutine, two files in `main`. `scripts/trial.py` runs it under `hotgraft run` and makes 22 typical edits. For each one it waits for hotgraft's verdict, checks the HTTP response shows the change, checks a visit counter kept its value (state survived), then reverts the edit.
+`examples/server` is a small HTTP service written to look like ordinary code: handlers as methods on a struct, logging middleware built from a closure, a generic function and a generic type, an interface with its implementation in a subpackage (`store`), a background goroutine, two files in `main`. `scripts/trial.py` runs it under `hgo run` and makes 22 typical edits. For each one it waits for hotgraft's verdict, checks the HTTP response shows the change, checks a visit counter kept its value (state survived), then reverts the edit.
 
 ```bash
 GO=go1.25.14 ./scripts/trial.py [results.md]

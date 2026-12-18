@@ -1,10 +1,10 @@
-// Command hotgraft patches function bodies into a running Go program.
+// Command hgo (hotgraft) patches function bodies into a running Go program.
 //
-//	hotgraft run [-go GO] DIR [ARGS...]
+//	hgo run [-go GO] DIR [ARGS...]
 //	    Build the main package in DIR in dev mode, run it, and patch changed
 //	    functions into it whenever a .go file in DIR is saved.
 //
-//	hotgraft patch -pid PID [-funcs pkg.F,...] [-go GO] DIR
+//	hgo patch -pid PID [-funcs pkg.F,...] [-go GO] DIR
 //	    Compile the package in DIR once and patch it into process PID. Without
 //	    -funcs, changed functions are found by comparing with the last object
 //	    patched into that process.
@@ -32,14 +32,14 @@ func main() {
 		usage()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "hotgraft:", err)
+		fmt.Fprintln(os.Stderr, "hgo:", err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  hotgraft run [-go GO] DIR [ARGS...]
-  hotgraft patch -pid PID [-funcs pkg.F,...] [-go GO] DIR`)
+  hgo run [-go GO] DIR [ARGS...]
+  hgo patch -pid PID [-funcs pkg.F,...] [-go GO] DIR`)
 	os.Exit(2)
 }

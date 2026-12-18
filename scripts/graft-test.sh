@@ -18,7 +18,7 @@ TMP=$(mktemp -d)
 cp "$SRC" "$TMP/main.go.orig"
 export GOTOOLCHAIN=local
 
-"$GO" build -o bin/hotgraft ./cmd/hotgraft
+"$GO" build -o bin/hgo ./cmd/hgo
 "$GO" build -gcflags=all=-l -ldflags=-checklinkname=0 -o bin/counter ./examples/counter
 
 GOGC=10 ./bin/counter -interval 20ms -workers "$WORKERS" -gc -quiet > "$TMP/counter.log" 2>&1 &
@@ -51,7 +51,7 @@ s = open(path).read()
 s = re.sub(r"(// hotgraft:body\n).*?(\n\t// hotgraft:end)", lambda m: m.group(1) + "\t" + body + m.group(2), s, flags=re.S)
 open(path, "w").write(s)
 PY
-	OUT=$(./bin/hotgraft patch -pid "$PID" -funcs main.Render -go "$GO" ./examples/counter | tail -1)
+	OUT=$(./bin/hgo patch -pid "$PID" -funcs main.Render -go "$GO" ./examples/counter | tail -1)
 	if [ "$DURATION" -gt 0 ]; then
 		[ $((i % 100)) -eq 0 ] && echo "round $i: $OUT, rss $(ps -o rss= -p "$PID") KiB"
 	else

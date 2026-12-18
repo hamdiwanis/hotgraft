@@ -96,7 +96,7 @@ func (r *runner) patch(dirs []string) error {
 			restart = true
 		case errors.Is(err, errNoChange):
 		case err != nil:
-			fmt.Fprintln(os.Stderr, "hotgraft:", strings.TrimSpace(err.Error()))
+			fmt.Fprintln(os.Stderr, "hgo:", strings.TrimSpace(err.Error()))
 			return nil
 		default:
 			total += len(funcs)
@@ -107,12 +107,12 @@ func (r *runner) patch(dirs []string) error {
 	}
 	switch {
 	case restart:
-		fmt.Fprintln(os.Stderr, "hotgraft: restarting (state is lost)")
+		fmt.Fprintln(os.Stderr, "hgo: restarting (state is lost)")
 		return r.restart()
 	case total == 0:
-		fmt.Fprintln(os.Stderr, "hotgraft: saved, no function bodies changed")
+		fmt.Fprintln(os.Stderr, "hgo: saved, no function bodies changed")
 	default:
-		fmt.Fprintf(os.Stderr, "hotgraft: %d function(s) live in %v\n", total, time.Since(t0).Round(time.Millisecond))
+		fmt.Fprintf(os.Stderr, "hgo: %d function(s) live in %v\n", total, time.Since(t0).Round(time.Millisecond))
 	}
 	return nil
 }
@@ -129,7 +129,7 @@ type runner struct {
 }
 
 func (r *runner) build() error {
-	fmt.Fprintf(os.Stderr, "hotgraft: building %s\n", r.dir)
+	fmt.Fprintf(os.Stderr, "hgo: building %s\n", r.dir)
 	b := exec.Command(r.goBin, append(append([]string{"build"}, devFlags...), "-o", r.bin, ".")...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
 	if err := b.Run(); err != nil {
@@ -183,7 +183,7 @@ func (r *runner) start() error {
 	if err := waitForAgent(r.app.Process.Pid, r.exited); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "hotgraft: watching %s, %d package(s) (pid %d)\n", r.dir, len(r.dirs), r.app.Process.Pid)
+	fmt.Fprintf(os.Stderr, "hgo: watching %s, %d package(s) (pid %d)\n", r.dir, len(r.dirs), r.app.Process.Pid)
 	return nil
 }
 
