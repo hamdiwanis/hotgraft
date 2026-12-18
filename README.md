@@ -15,7 +15,7 @@ Scope: function bodies only (new helper functions are fine; no type, signature o
 
 ## Try it (spike)
 
-Requires Go 1.25.x, which must also be the toolchain used for the program.
+Requires Go 1.25, 1.26 or 1.27, which must also be the toolchain used for the program.
 
 ```sh
 go1.25.14 build -o bin/hotgraft ./cmd/hotgraft

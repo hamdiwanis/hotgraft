@@ -3,7 +3,7 @@
 
 package reloctype
 
-import "github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objabi"
+import "github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/objabi"
 
 // copy from $GOROOT/src/cmd/internal/objabi/reloctype.go
 const (

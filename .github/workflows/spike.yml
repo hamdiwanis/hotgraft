@@ -10,15 +10,32 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        go: ["1.25.x", "1.26.x", "1.27.x"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.x"
+          go-version: ${{ matrix.go }}
           cache: false
       - run: go version && uname -m
       - run: go test -count=1 -gcflags=all=-l -ldflags=-checklinkname=0 -v ./internal/trampoline
       - run: FLIPS=20000 ./scripts/soak.sh
       - run: ROUNDS=40 WORKERS=8 ./scripts/graft-test.sh
+
+  # Does the newest Go release still match the shared object-format files?
+  # When a new minor release ships, the build stops with
+  # "undefined: hotgraft_supports_go1_X_to_go1_Y_only" until its tables are
+  # generated; this job shows whether the shared files need a look too.
+  toolchain-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+      - run: go version
+      - run: go run ./internal/goloader/toolchain/gen -check -goroot "$(go env GOROOT)"

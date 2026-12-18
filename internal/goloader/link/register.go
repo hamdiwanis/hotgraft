@@ -1,7 +1,6 @@
 package link
 
 import (
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objfile"
 	"fmt"
 	"os"
 	"reflect"
@@ -69,13 +68,7 @@ func RegSymbol(symPtr map[string]uintptr) error {
 }
 
 func regSymbol(symPtr map[string]uintptr, path string, isIgnoreItab bool) error {
-	f, err := objfile.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	symbols, err := f.Symbols()
+	symbols, err := hostSymbols(path)
 	if err != nil {
 		return err
 	}

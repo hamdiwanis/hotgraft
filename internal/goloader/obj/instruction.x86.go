@@ -6,7 +6,7 @@ package obj
 import (
 	"fmt"
 
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/sys"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/sys"
 	"golang.org/x/arch/x86/x86asm"
 )
 

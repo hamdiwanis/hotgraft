@@ -4,7 +4,7 @@
 package link
 
 import (
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/gcprog"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/gcprog"
 	"reflect"
 	"unsafe"
 )

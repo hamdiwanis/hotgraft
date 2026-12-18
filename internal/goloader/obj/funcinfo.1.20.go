@@ -4,7 +4,7 @@
 package obj
 
 import (
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/goobj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/goobj"
 )
 
 func readFuncInfo(funcinfo *goobj.FuncInfo, b []byte, info *FuncInfo) {

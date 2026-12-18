@@ -4,7 +4,7 @@
 package funcalign
 
 import (
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/sys"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/sys"
 	"fmt"
 )
 

@@ -4,10 +4,9 @@
 package obj
 
 import (
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/archive"
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/goobj"
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/obj"
-	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objabi"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/archive"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/goobj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/objabi"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -107,7 +106,7 @@ func (pkg *Pkg) Symbols() error {
 		entryId:     0,
 	}
 	pkg.GoArchive = &goArchive
-	for i := 0; i < int(obj.ABICount); i++ {
+	for i := 0; i < int(ABICount); i++ {
 		goArchive.symVersions = append(goArchive.symVersions, make(map[string]symIndex))
 	}
 	for _, e := range a.Entries {
@@ -173,8 +172,8 @@ func (pkg *Pkg) AddCgoFuncs(cgoFuncs map[string]int) {
 		r := goArchive.entries[objIndex].r
 		// cgo function wrapper
 		for i, sym := range goArchive.entries[objIndex].syms {
-			if !isRef(r, i) && !isTypeName(sym.Name) && symkind.IsText(sym.Kind) && sym.ABI == uint(obj.ABIInternal) {
-				if index, ok := goArchive.symVersions[obj.ABI0][sym.Name]; ok && !isRef(goArchive.entries[index.entryIndex].r, index.symbolIndex) {
+			if !isRef(r, i) && !isTypeName(sym.Name) && symkind.IsText(sym.Kind) && sym.ABI == uint(ABIInternal) {
+				if index, ok := goArchive.symVersions[ABI0][sym.Name]; ok && !isRef(goArchive.entries[index.entryIndex].r, index.symbolIndex) {
 					nsym := goArchive.entries[index.entryIndex].syms[index.symbolIndex]
 					cgoFuncs[sym.Name] = nsym.Kind
 					if (nsym.Func != nil && isWrapperFunctionID(nsym.Func.FuncID)) || isWrapperFunctionID(sym.Func.FuncID) {
@@ -196,7 +195,7 @@ func (pkg *Pkg) AddSymIndex(cgoFuncs map[string]int) {
 		goArchive.entries[objIndex].startIndex = len(pkg.SymIndex)
 		for _, sym := range goArchive.entries[objIndex].syms {
 			if kind, ok := cgoFuncs[sym.Name]; ok && kind > symkind.Sxxx && kind <= symkind.STLSBSS {
-				if sym.ABI == uint(obj.ABI0) {
+				if sym.ABI == uint(ABI0) {
 					sym.Name += constants.ABI0_SUFFIX
 				}
 			}
@@ -279,7 +278,7 @@ func (pkg *Pkg) addSym(r *goobj.Reader, index uint32, goArchive *Archive) *ObjSy
 		return &symbol
 	}
 
-	if symbol.ABI < uint(obj.ABICount) {
+	if symbol.ABI < uint(ABICount) {
 		if _, ok := goArchive.symVersions[symbol.ABI][symbol.Name]; !ok {
 			goArchive.symVersions[symbol.ABI][symbol.Name] = symIndex{goArchive.entryId, int(index)}
 		}
