@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Week-1 soak: toggle the Render -> RenderV2 redirect FLIPS times while 8
 # goroutines call Render and the GC runs in a loop. Exits non-zero on a crash.
 #
