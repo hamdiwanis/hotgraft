@@ -1,0 +1,31 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.o
+*.a
+/bin/
+/dist/
+
+# Test and coverage output
+*.test
+*.out
+coverage.*
+*.coverprofile
+
+# Patch build artefacts
+/.hotgraft/
+*.patch.o
+
+# Go workspace
+go.work
+go.work.sum
+
+# Env and editors
+.env
+.idea/
+.vscode/
+*.swp
+.DS_Store
