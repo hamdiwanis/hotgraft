@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
 )
 
 // ReadObjFuncs is a hotgraft addition. It reads one compiled package object
@@ -44,4 +45,16 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	}
 	linker.ObjSymbolMap = nil
 	return linker, nil
+}
+
+// ReadObjSymbols is a hotgraft addition. It reads one compiled package object
+// and returns its symbols with relocation targets resolved to names, for
+// comparing two compilations of the same package.
+func ReadObjSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
+	linker := initLinker()
+	if err := linker.readObj(file, pkgPath); err != nil {
+		return nil, err
+	}
+	linker.resolveSymbols()
+	return linker.ObjSymbolMap, nil
 }

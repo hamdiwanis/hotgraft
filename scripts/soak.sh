@@ -1,8 +1,12 @@
 #!/bin/sh
 # Week-1 soak: toggle the Render -> RenderV2 redirect FLIPS times while 8
 # goroutines call Render and the GC runs in a loop. Exits non-zero on a crash.
+#
+#   GO=go1.25.14 FLIPS=20000 ./scripts/soak.sh
 set -eu
 FLIPS=${FLIPS:-20000}
+GO=${GO:-go}
+export GOTOOLCHAIN=local
 cd "$(dirname "$0")/.."
-go build -gcflags=all=-l -o bin/counter ./examples/counter
-GOGC=10 ./bin/counter -flip "$FLIPS" -interval 1ms -workers 8 -gc -quiet | tail -1
+"$GO" build -gcflags=all=-l -ldflags=-checklinkname=0 -o bin/counter ./examples/counter
+GOGC=10 HOTGRAFT=off ./bin/counter -flip "$FLIPS" -interval 1ms -workers 8 -gc -quiet | tail -1

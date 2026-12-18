@@ -20,3 +20,6 @@ Changes made for hotgraft:
 
 Building it needs `$GOROOT/src/cmd/objfile`, a copy of `$GOROOT/src/cmd/internal`
 (see the goloader README), and `-ldflags=-checklinkname=0`.
+- `mmap/mmap_linux_amd64.go`: maps loaded code and data at hint addresses just
+  above the host's data (within +-2 GiB), falling back to `MAP_32BIT`, so no
+  far-call instruction rewriting is needed.

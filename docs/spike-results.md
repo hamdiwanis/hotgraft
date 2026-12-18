@@ -72,3 +72,44 @@ Setup: Go 1.25.14 with `$GOROOT/src/cmd/objfile` (a copy of `cmd/internal`, whic
 - Cut compile time: cache the importcfg (`go list` costs a large share) and keep the toolchain warm.
 - Detect changed functions automatically (diff function bodies between the previous and new object).
 - `hotgraft run`: build in dev mode, start the program, watch files, patch on save.
+
+## Week 3: the dev loop (2026-12-18)
+
+Code: `cmd/hotgraft run`, `internal/diff`, the importcfg cache in `internal/build`, `scripts/setup-goroot.sh`.
+
+### Results
+
+- **Save to live code in about 40-55 ms** on macOS arm64. `go list` cost about 330 ms of the earlier 0.5 s; compiling itself is about 30-40 ms. The package info and importcfg are now cached (in memory and under the user cache dir) and reused while the package's files and imports are unchanged, which a quick import-only parse checks. Only the first patch pays for `go list`.
+- **Changed functions are detected automatically.** Each function's machine code and relocations are hashed and compared with the object that is currently running. References to per-compile symbols (`pkg..stmp_N`) are hashed by content, so edits elsewhere don't cause false positives. A changed closure patches its enclosing function.
+- **`hotgraft run DIR`** builds in dev mode, starts the program, records a baseline object, polls the package's `.go` files every 50 ms, and patches on save. Tested edit by edit:
+
+| Edit | Result |
+|---|---|
+| Change a function body | that function patched, 49 ms |
+| Comment-only change that shifts line numbers | "no function bodies changed" |
+| Add a new helper and call it | caller patched, helper loaded automatically, 37 ms |
+| Change only a callee | only the callee patched, 38 ms |
+| Change a struct type | detected; program rebuilt and restarted (state lost), then hot patching resumes |
+| Compile error | error shown, program keeps running |
+
+- **Linux arm64 (native):** the week-2 graft test passes 12 of 12 patches with 8 workers and a GC loop.
+- **Linux amd64 (Rosetta emulation):** 8 of 8 patches pass with no concurrent callers, after placing loaded code near the host (below). With concurrent callers, Rosetta's self-modifying-code race from week 1 is still the open question; real hardware is needed (CI, manual trigger).
+
+### Bug fixed
+
+- **linux/amd64: loaded code far from the host.** goloader relies on `MAP_32BIT`, which Rosetta ignores, so code landed at `0x7fff…`. goloader then rewrote far calls into trampolines, and that broke the `morestack` prologue: the stack grew until it overflowed. The loader now maps code and data at hint addresses just above the host's data, within ±2 GiB, falling back to `MAP_32BIT`. No instruction rewriting is needed, and the trampoline gets a 5-byte jump. This also covers PIE binaries.
+
+### Where the spike stands against the go/no-go criteria
+
+| Criterion | macOS arm64 | Linux amd64 |
+|---|---|---|
+| Edit + save shows new behaviour, state kept, same PID | ✅ | ✅ emulated, single-threaded |
+| Under 1 s save to live | ✅ ~50 ms | ✅ functionally (emulated compile is slow) |
+| 50 patches + 10-min soak, 8 goroutines, GC | ✅ 40-patch graft test and 20k-flip soak; a full 10-min soak is not yet run | ⏳ needs real hardware |
+| New code uses host globals and functions | ✅ | ✅ |
+| At most a one-line import + dev flags | ✅ | ✅ |
+
+Open before calling it a "go":
+1. Real Linux amd64 run of the soak and graft tests (`gh workflow run spike`).
+2. A 10-minute soak of repeated patches under load.
+3. Known limits to design around: calls to functions the host never linked (dead-code eliminated) fail; only one package is watched; `cmd/objfile` must exist in GOROOT, a goloader requirement worth replacing with a vendored copy of the object reader.

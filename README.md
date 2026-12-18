@@ -2,16 +2,37 @@
 
 Save a Go file and the running process swaps in the new function bodies in under a second, keeping all in-memory state.
 
-> **Status: pre-alpha prototype.** This is a feasibility spike. Nothing here works yet, and the API, CLI and scope will change.
+> **Status: pre-alpha prototype.** This is a feasibility spike. It works on macOS arm64 and Linux arm64 for the example program; expect sharp edges everywhere else. The API, CLI and scope will change.
 
-## What it is meant to do
+## What it does
 
-- Watch your Go sources while your program runs.
-- On save, compile only the changed function bodies and graft them into the live process.
-- Keep every goroutine, global and heap object as it was: no restart.
+- Builds your program in dev mode and runs it.
+- Watches the package. On save it compiles the package (about 40 ms), finds the functions whose bodies changed, loads the new code into the running process and redirects the old functions to it.
+- Every goroutine, global and heap object stays as it was: no restart.
+- If a change cannot be hot-patched (a type or global changed shape), it rebuilds and restarts instead.
 
-Scope for the first version is function bodies only (no type, signature or global changes), on Linux (amd64, arm64) and macOS. It is a development tool, not a production hotfix mechanism.
+Scope: function bodies only (new helper functions are fine; no type, signature or global changes). Development use only, not production hotfixes.
 
-## Plan
+## Try it (spike)
 
-See [docs/prototype-plan.md](docs/prototype-plan.md).
+Requires Go 1.25.x, which must also be the toolchain used for the program.
+
+```sh
+GO=go1.25.14 ./scripts/setup-goroot.sh   # once: makes cmd/objfile available to the vendored loader
+go1.25.14 build -o bin/hotgraft ./cmd/hotgraft
+./bin/hotgraft run -go go1.25.14 ./examples/counter
+```
+
+Then edit `Render` in `examples/counter/main.go` and save. The program must import the agent:
+
+```go
+import _ "github.com/hamdiwanis/hotgraft/agent"
+```
+
+`hotgraft run` builds with `-gcflags=all=-l -ldflags=-checklinkname=0`: no inlining (so every call reaches the patched function) and runtime linknames for the loader.
+
+## Docs
+
+- [docs/prototype-plan.md](docs/prototype-plan.md): the feasibility spike plan.
+- [docs/spike-results.md](docs/spike-results.md): what works, numbers, bugs found.
+- [internal/goloader/HOTGRAFT.md](internal/goloader/HOTGRAFT.md): the vendored goloader and its changes.

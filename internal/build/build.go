@@ -4,65 +4,212 @@ package build
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 // Result describes a compiled patch object.
 type Result struct {
-	Object     string // path of the .o file
-	PkgPath    string // symbol prefix: "main" or the import path
-	ImportPath string
+	Object     string        // path of the .o file
+	PkgPath    string        // symbol prefix: "main" or the import path
+	ImportPath string        // import path of the package
+	Cached     bool          // package info and importcfg came from the cache
+	ListTime   time.Duration // time spent in go list (0 when cached)
+	Compile    time.Duration // time spent in go tool compile
 }
 
-// Compile compiles the package in dir with the toolchain goBin into outDir.
-// It must be the same toolchain the running program was built with.
-func Compile(goBin, dir, outDir string) (*Result, error) {
-	info, err := run(dir, goBin, "list", "-f", "{{.ImportPath}}\t{{.Name}}\t{{.Dir}}\t{{join .GoFiles \"\\t\"}}", ".")
+// pkgInfo is what go list tells us about a package. It stays valid while the
+// package's set of files and imports does not change.
+type pkgInfo struct {
+	ImportPath string   `json:"import_path"`
+	Name       string   `json:"name"`
+	Dir        string   `json:"dir"`
+	GoFiles    []string `json:"go_files"`
+	AllFiles   []string `json:"all_files"` // GoFiles plus files excluded by build constraints
+	Imports    []string `json:"imports"`
+	ImportCfg  string   `json:"importcfg"`
+}
+
+// Builder compiles packages with one toolchain and caches go list results in
+// memory and under the user cache dir.
+type Builder struct {
+	Go    string // go command; must be the toolchain the program was built with
+	cache map[string]*pkgInfo
+}
+
+// Compile compiles the package in dir into outDir.
+func (b *Builder) Compile(dir, outDir string) (*Result, error) {
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	fields := strings.Split(strings.TrimSpace(info), "\t")
-	if len(fields) < 4 {
-		return nil, fmt.Errorf("build: unexpected go list output %q", info)
+	res := &Result{}
+	info := b.lookup(abs)
+	if info != nil {
+		res.Cached = true
+	} else {
+		t0 := time.Now()
+		if info, err = b.list(abs); err != nil {
+			return nil, err
+		}
+		res.ListTime = time.Since(t0)
+		b.store(abs, info)
 	}
-	importPath, name, pkgDir, files := fields[0], fields[1], fields[2], fields[3:]
-	pkgPath := importPath
-	if name == "main" {
-		pkgPath = "main"
+	res.ImportPath = info.ImportPath
+	res.PkgPath = info.ImportPath
+	if info.Name == "main" {
+		res.PkgPath = "main"
 	}
 
-	cfg, err := run(dir, goBin, "list", "-export", "-deps",
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, err
+	}
+	res.Object = filepath.Join(outDir, strings.ReplaceAll(info.ImportPath, "/", "_")+".o")
+	args := []string{"tool", "compile", "-p", res.PkgPath, "-importcfg", info.ImportCfg, "-o", res.Object}
+	for _, f := range info.GoFiles {
+		args = append(args, filepath.Join(info.Dir, f))
+	}
+	t0 := time.Now()
+	if _, err := run(abs, b.Go, args...); err != nil {
+		return nil, err
+	}
+	res.Compile = time.Since(t0)
+	return res, nil
+}
+
+// lookup returns cached info for dir if the package still has the same files
+// and imports.
+func (b *Builder) lookup(dir string) *pkgInfo {
+	info := b.cache[dir]
+	if info == nil {
+		data, err := os.ReadFile(b.cachePath(dir))
+		if err != nil || json.Unmarshal(data, &info) != nil {
+			return nil
+		}
+	}
+	if _, err := os.Stat(info.ImportCfg); err != nil {
+		return nil
+	}
+	files, err := goSources(dir)
+	if err != nil || !slices.Equal(files, info.AllFiles) {
+		return nil
+	}
+	imports, err := parseImports(dir, info.GoFiles)
+	if err != nil || !slices.Equal(imports, info.Imports) {
+		return nil
+	}
+	return info
+}
+
+func (b *Builder) store(dir string, info *pkgInfo) {
+	if b.cache == nil {
+		b.cache = map[string]*pkgInfo{}
+	}
+	b.cache[dir] = info
+	if data, err := json.Marshal(info); err == nil {
+		_ = os.WriteFile(b.cachePath(dir), data, 0o644)
+	}
+}
+
+func (b *Builder) cacheDir() string {
+	d, err := os.UserCacheDir()
+	if err != nil {
+		d = os.TempDir()
+	}
+	d = filepath.Join(d, "hotgraft")
+	_ = os.MkdirAll(d, 0o755)
+	return d
+}
+
+func (b *Builder) cachePath(dir string) string {
+	h := sha256.Sum256([]byte(b.Go + "\x00" + dir))
+	return filepath.Join(b.cacheDir(), "pkg-"+hex.EncodeToString(h[:8])+".json")
+}
+
+// list runs go list twice: once for the package, once for the export data of
+// its dependencies (which builds them if needed).
+func (b *Builder) list(dir string) (*pkgInfo, error) {
+	out, err := run(dir, b.Go, "list", "-json=ImportPath,Name,Dir,GoFiles,IgnoredGoFiles,Imports", ".")
+	if err != nil {
+		return nil, err
+	}
+	var p struct {
+		ImportPath, Name, Dir   string
+		GoFiles, IgnoredGoFiles []string
+		Imports                 []string
+	}
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		return nil, fmt.Errorf("build: parse go list: %w", err)
+	}
+	cfg, err := run(dir, b.Go, "list", "-export", "-deps",
 		"-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", ".")
 	if err != nil {
 		return nil, err
 	}
 	var lines []string
 	for _, l := range strings.Split(cfg, "\n") {
-		if l != "" && !strings.HasPrefix(l, "packagefile "+importPath+"=") {
+		if l != "" && !strings.HasPrefix(l, "packagefile "+p.ImportPath+"=") {
 			lines = append(lines, l)
 		}
 	}
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return nil, err
-	}
-	cfgPath := filepath.Join(outDir, "importcfg")
+	h := sha256.Sum256([]byte(b.Go + "\x00" + dir))
+	cfgPath := filepath.Join(b.cacheDir(), "importcfg-"+hex.EncodeToString(h[:8]))
 	if err := os.WriteFile(cfgPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return nil, err
 	}
 
-	obj := filepath.Join(outDir, strings.ReplaceAll(importPath, "/", "_")+".o")
-	args := []string{"tool", "compile", "-p", pkgPath, "-importcfg", cfgPath, "-o", obj}
-	for _, f := range files {
-		args = append(args, filepath.Join(pkgDir, f))
-	}
-	if _, err := run(dir, goBin, args...); err != nil {
+	all := append(slices.Clone(p.GoFiles), p.IgnoredGoFiles...)
+	slices.Sort(all)
+	imports, err := parseImports(p.Dir, p.GoFiles)
+	if err != nil {
 		return nil, err
 	}
-	return &Result{Object: obj, PkgPath: pkgPath, ImportPath: importPath}, nil
+	return &pkgInfo{ImportPath: p.ImportPath, Name: p.Name, Dir: p.Dir, GoFiles: p.GoFiles,
+		AllFiles: all, Imports: imports, ImportCfg: cfgPath}, nil
+}
+
+// goSources lists the non-test .go files in dir, sorted.
+func goSources(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, e := range ents {
+		n := e.Name()
+		if !e.IsDir() && strings.HasSuffix(n, ".go") && !strings.HasSuffix(n, "_test.go") {
+			files = append(files, n)
+		}
+	}
+	slices.Sort(files)
+	return files, nil
+}
+
+// parseImports returns the sorted, de-duplicated import paths of files.
+func parseImports(dir string, files []string) ([]string, error) {
+	fset := token.NewFileSet()
+	var imports []string
+	for _, f := range files {
+		af, err := parser.ParseFile(fset, filepath.Join(dir, f), nil, parser.ImportsOnly)
+		if err != nil {
+			return nil, err
+		}
+		for _, imp := range af.Imports {
+			imports = append(imports, strings.Trim(imp.Path.Value, `"`))
+		}
+	}
+	slices.Sort(imports)
+	return slices.Compact(imports), nil
 }
 
 func run(dir, name string, args ...string) (string, error) {
