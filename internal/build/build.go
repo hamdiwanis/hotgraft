@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ type Result struct {
 }
 
 // cacheVersion is part of every cache key; bump it when what is cached changes.
-const cacheVersion = "3" // 2: archives built with -gcflags=all=-l, like the host; 3: embedcfg
+const cacheVersion = "4" // 2: archives built with -gcflags=all=-l, like the host; 3: embedcfg; 4: -lang
 
 // pkgInfo is what go list tells us about a package. It stays valid while the
 // package's set of files and imports does not change.
@@ -44,6 +45,7 @@ type pkgInfo struct {
 	Imports    []string `json:"imports"`
 	ImportCfg  string   `json:"importcfg"`
 	EmbedCfg   string   `json:"embedcfg,omitempty"` // for //go:embed, as go build writes it
+	Lang       string   `json:"lang,omitempty"`     // the module's language version (-lang), as go build passes it
 }
 
 // Builder compiles packages with one toolchain and caches go list results in
@@ -93,6 +95,10 @@ func (b *Builder) Compile(dir, outDir string) (*Result, error) {
 	if info.EmbedCfg != "" {
 		args = append(args, "-embedcfg", info.EmbedCfg)
 	}
+	if info.Lang != "" {
+		args = append(args, "-lang="+info.Lang) // same language rules (loop variables, ...) as the build
+	}
+	args = append(args, fmt.Sprintf("-c=%d", min(runtime.GOMAXPROCS(0), 8)))
 	for _, f := range info.GoFiles {
 		args = append(args, filepath.Join(info.Dir, f))
 	}
@@ -167,7 +173,7 @@ func (b *Builder) cachePath(dir string) string {
 // list runs go list twice: once for the package, once for the export data of
 // its dependencies (which builds them if needed).
 func (b *Builder) list(dir string) (*pkgInfo, error) {
-	out, err := run(dir, b.Go, append(append([]string{"list"}, b.ListFlags...), "-json=ImportPath,Name,Dir,GoFiles,IgnoredGoFiles,Imports,EmbedPatterns,EmbedFiles", ".")...)
+	out, err := run(dir, b.Go, append(append([]string{"list"}, b.ListFlags...), "-json=ImportPath,Name,Dir,GoFiles,IgnoredGoFiles,Imports,EmbedPatterns,EmbedFiles,Module", ".")...)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +182,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 		GoFiles, IgnoredGoFiles   []string
 		Imports                   []string
 		EmbedPatterns, EmbedFiles []string
+		Module                    *struct{ GoVersion string }
 	}
 	if err := json.Unmarshal([]byte(out), &p); err != nil {
 		return nil, fmt.Errorf("build: parse go list: %w", err)
@@ -214,6 +221,9 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	}
 	info := &pkgInfo{ImportPath: p.ImportPath, Name: p.Name, Dir: p.Dir, GoFiles: p.GoFiles,
 		AllFiles: all, Imports: imports, ImportCfg: cfgPath}
+	if p.Module != nil {
+		info.Lang = langVersion(p.Module.GoVersion)
+	}
 	if len(p.EmbedPatterns) > 0 {
 		cfg, err := embedConfig(p.Dir, p.EmbedPatterns, p.EmbedFiles)
 		if err != nil {
@@ -353,4 +363,21 @@ func embedConfig(dir string, patterns, files []string) ([]byte, error) {
 		cfg.Patterns[pat] = slices.Compact(list)
 	}
 	return json.MarshalIndent(cfg, "", "\t")
+}
+
+// langVersion turns a go.mod go version ("1.21", "1.22.3", "1.27rc1") into
+// the compiler's -lang value ("go1.21"), as go build does.
+func langVersion(v string) string {
+	if v == "" {
+		return ""
+	}
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) < 2 {
+		return "go" + v
+	}
+	minor := parts[1]
+	if i := strings.IndexFunc(minor, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+		minor = minor[:i]
+	}
+	return "go" + parts[0] + "." + minor
 }

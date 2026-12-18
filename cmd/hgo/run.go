@@ -24,7 +24,7 @@ var devFlags = []string{"-gcflags=all=-l", "-ldflags=-checklinkname=0"}
 func runCmd(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	goBin := fs.String("go", "go", "go command used to build and patch")
-	poll := fs.Duration("poll", 50*time.Millisecond, "how often to check files for changes")
+	poll := fs.Duration("poll", 20*time.Millisecond, "how often to check files for changes")
 	_ = fs.Parse(args)
 	if fs.NArg() < 1 {
 		usage()

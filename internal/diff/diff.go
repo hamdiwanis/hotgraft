@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/link"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
@@ -36,11 +38,11 @@ const closureCtx = "type:noalg.struct { F uintptr"
 
 // Objects compares two objects of package pkgPath ("main" for a main package).
 func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
-	oldSyms, err := link.ReadObjSymbols(oldFile, pkgPath)
+	oldSyms, err := readSymbols(oldFile, pkgPath)
 	if err != nil {
 		return nil, fmt.Errorf("diff: read %s: %w", oldFile, err)
 	}
-	newSyms, err := link.ReadObjSymbols(newFile, pkgPath)
+	newSyms, err := readSymbols(newFile, pkgPath)
 	if err != nil {
 		return nil, fmt.Errorf("diff: read %s: %w", newFile, err)
 	}
@@ -81,7 +83,7 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 		if symkind.IsText(ns.Kind) || funcData(newSyms, name) {
 			continue
 		}
-		os, ok := oldSyms[name]
+		old, ok := oldSyms[name]
 		if !ok {
 			// A new variable with a static or zero initial value is laid out
 			// by the compiler and loads with the patch. One that the
@@ -93,11 +95,11 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 		}
 		switch {
 		case strings.HasPrefix(name, "type:"+pkgPath+"."):
-			if !slices.Equal(os.Data, ns.Data) {
+			if !slices.Equal(old.Data, ns.Data) {
 				res.Warnings = append(res.Warnings, "type changed (not supported): "+strings.TrimPrefix(name, "type:"))
 			}
 		case isGlobal(name, pkgPath):
-			if os.Size != ns.Size {
+			if old.Size != ns.Size {
 				res.Warnings = append(res.Warnings, "global changed size (not supported): "+name)
 			}
 		}
@@ -212,4 +214,40 @@ func initWrites(syms map[string]*obj.ObjSymbol, pkgPath, name string) bool {
 		return false
 	}
 	return visit(pkgPath + ".init")
+}
+
+// symCache keeps recently parsed objects by content: the new object of one
+// save is the old object of the next, so each compilation is parsed once.
+var symCache struct {
+	sync.Mutex
+	keys []string
+	syms map[string]map[string]*obj.ObjSymbol
+}
+
+func readSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	key := pkgPath + "\x00" + string(sum[:])
+	symCache.Lock()
+	defer symCache.Unlock()
+	if s, ok := symCache.syms[key]; ok {
+		return s, nil
+	}
+	s, err := link.ReadObjSymbols(file, pkgPath)
+	if err != nil {
+		return nil, err
+	}
+	if symCache.syms == nil {
+		symCache.syms = map[string]map[string]*obj.ObjSymbol{}
+	}
+	if len(symCache.keys) >= 16 {
+		delete(symCache.syms, symCache.keys[0])
+		symCache.keys = symCache.keys[1:]
+	}
+	symCache.keys = append(symCache.keys, key)
+	symCache.syms[key] = s
+	return s, nil
 }

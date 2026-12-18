@@ -188,3 +188,14 @@ These two changes used to force a restart. Now they patch live:
 Both depend on a new rule: the agent remembers every global a loaded module holds (`CodeModule.Globals`) and which packages it initialized. Later patches link to that same copy instead of loading a fresh one. Before this, a second patch would have restarted such a variable at zero, and could have run a package's init twice. `TestNewGlobal` adds a counter, calls it three times, edits the function using it, and checks that the count carries on at 4.
 
 `HOTGRAFT_NO_INIT=1` restores the old restart behaviour for packages with init.
+
+## Patch speed on a large package
+
+Measured on glance's 10,000-line package (Apple M-series, Go 1.27). A patch takes **~265 ms**, down from ~290 ms:
+- **Compile: ~210 ms.** That's the floor: `go tool compile` already compiles functions in parallel, and Go compiles a whole package at a time. hgo now passes `-c` explicitly, which saves about 10 ms.
+- **Diff: ~10–30 ms, was ~36 ms.** Parsed objects are cached by content, so each compilation is parsed once: the new object of one save is the old object of the next.
+- **Agent: ~25 ms.** goloader parses the object again inside the program.
+
+Saves are noticed sooner too: hgo now polls every 20 ms instead of 50 ms. Noticing a save takes one poll, and confirming the file stopped changing takes another, so this saves up to about 60 ms before the patch even starts.
+
+Correctness fix found on the way: patches are now compiled with `-lang` set from the module's `go` version, as `go build` does. Without it, a module declaring Go 1.21 got Go 1.22's per-iteration loop variables in patched code but not in its build.

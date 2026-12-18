@@ -19,3 +19,11 @@ func TestSymbolPackage(t *testing.T) {
 		}
 	}
 }
+
+func TestLangVersion(t *testing.T) {
+	for in, want := range map[string]string{"1.21": "go1.21", "1.22.3": "go1.22", "1.27rc1": "go1.27", "": ""} {
+		if got := langVersion(in); got != want {
+			t.Errorf("langVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

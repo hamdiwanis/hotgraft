@@ -365,6 +365,11 @@ func RunEdits(t *testing.T, s *Session, edits []Edit) {
 		})
 	}
 	s.t = t
+	if os.Getenv("HOTGRAFT_E2E_TIMES") != "" {
+		for _, l := range regexp.MustCompile(`(?m)^patched .*$`).FindAllString(s.Log(), -1) {
+			t.Log(l)
+		}
+	}
 	if m := regexp.MustCompile(`code pool (\d+) KiB`).FindAllStringSubmatch(s.Log(), -1); m != nil {
 		t.Logf("%d patches applied; code pool in use: %s KiB", len(m), m[len(m)-1][1])
 	}
