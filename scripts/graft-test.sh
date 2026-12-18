@@ -4,11 +4,15 @@
 # The source file is restored on exit.
 #
 #   GO=go1.25.14 ROUNDS=20 WORKERS=4 ./scripts/graft-test.sh
+#   DURATION=600 PAUSE=0.2 ./scripts/graft-test.sh   # soak: patch for 10 minutes
 set -eu
 cd "$(dirname "$0")/.."
 GO=${GO:-go}
 ROUNDS=${ROUNDS:-10}
 WORKERS=${WORKERS:-4}
+DURATION=${DURATION:-0}
+PAUSE=${PAUSE:-0.3}
+END=$(( $(date +%s) + DURATION ))
 SRC=examples/counter/main.go
 TMP=$(mktemp -d)
 cp "$SRC" "$TMP/main.go.orig"
@@ -38,7 +42,7 @@ body() {
 }
 
 i=1
-while [ "$i" -le "$ROUNDS" ]; do
+while if [ "$DURATION" -gt 0 ]; then [ "$(date +%s)" -lt "$END" ]; else [ "$i" -le "$ROUNDS" ]; fi; do
 	B=$(body "$i")
 	python3 - "$SRC" "$B" <<'PY'
 import re, sys
@@ -47,12 +51,26 @@ s = open(path).read()
 s = re.sub(r"(// hotgraft:body\n).*?(\n\t// hotgraft:end)", lambda m: m.group(1) + "\t" + body + m.group(2), s, flags=re.S)
 open(path, "w").write(s)
 PY
-	./bin/hotgraft patch -pid "$PID" -funcs main.Render -go "$GO" ./examples/counter | tail -1
-	sleep 0.3
+	OUT=$(./bin/hotgraft patch -pid "$PID" -funcs main.Render -go "$GO" ./examples/counter | tail -1)
+	if [ "$DURATION" -gt 0 ]; then
+		[ $((i % 100)) -eq 0 ] && echo "round $i: $OUT, rss $(ps -o rss= -p "$PID") KiB"
+	else
+		echo "$OUT"
+	fi
+	sleep "$PAUSE"
 	kill -0 "$PID" || { echo "counter died after round $i"; cp "$TMP/counter.log" "${CRASHLOG:-/dev/null}"; grep -m1 -B2 -A12 -E "^(fatal|panic|runtime: |unexpected)" "$TMP/counter.log"; exit 1; }
 	i=$((i + 1))
 done
 
+echo "rounds: $((i - 1)), final rss: $(ps -o rss= -p "$PID") KiB"
 kill -INT "$PID"
-wait "$PID" || true
+n=0
+while kill -0 "$PID" 2>/dev/null && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+if kill -0 "$PID" 2>/dev/null; then
+	echo "counter did not exit within 10s of SIGINT; goroutine dump:"
+	kill -QUIT "$PID"; sleep 1
+	cp "$TMP/counter.log" "${CRASHLOG:-/dev/null}"
+	grep -B2 -A6 "main.Render" "$TMP/counter.log" | head -40
+	exit 1
+fi
 grep -v '^v1 ' "$TMP/counter.log" | tail -8

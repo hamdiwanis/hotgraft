@@ -113,3 +113,29 @@ Open before calling it a "go":
 1. Real Linux amd64 run of the soak and graft tests (`gh workflow run spike`).
 2. A 10-minute soak of repeated patches under load.
 3. Known limits to design around: calls to functions the host never linked (dead-code eliminated) fail; only one package is watched; `cmd/objfile` must exist in GOROOT, a goloader requirement worth replacing with a vendored copy of the object reader.
+
+## Week 3, part 2: demo and soak (2026-12-18)
+
+### Demo: `examples/life`
+
+A coloured Game of Life in the terminal, with no dependencies. Run `hotgraft run ./examples/life` and edit `Rule`, `Glyph` or `Title`. Tested by script on macOS arm64: title and colours changed in 55-60 ms, and the HighLife rule (`n == 3 || n == 6`) in 39-43 ms. The generation count carried straight on across edits (0 → 19 → 38 → 52).
+
+Fix found by the demo: patch objects are now compiled with `-l`, like the host. Without it, the patch compile inlined the edited small functions into their callers, so unchanged callers (`Frame`, `Step`) looked changed and were patched too. Now only the edited function is patched.
+
+### Soak found a hang: far-call stubs (fixed)
+
+The first 10-minute soak (933 patches, 8 workers, GC loop) applied every patch correctly, but the program could not exit: one worker spun forever at `+0x11c` of a loaded `Render`. That is past the end of the 0x100-byte function, inside a stub goloader appends. On arm64, when a call target is beyond ±128 MiB, goloader routes it through `LDR X27, [PC+8]; BR X27`. Go's async preemption does not save X27 (reserved for the assembler), so a goroutine preempted between those two instructions jumps to garbage. It only appears after enough patches have pushed loaded code beyond branch range of the binary; that one was about 1.2 GiB away. The same family of rewriting is what broke amd64's morestack.
+
+Fix: never generate far code.
+- **Code** comes from a 48 MiB pool reserved as a zero-filled array in the program's own BSS. It costs no file size or memory until used, and the linker places it right after the code. On first use the pool's pages are replaced with an anonymous mapping that can be made executable. Every call between host and loaded code is a direct `BL`/`CALL`, and the redirect is a 4-byte `B` (arm64) or 5-byte `JMP` (amd64). When the pool fills, the agent refuses the patch with "restart to continue". At about 40 KiB per patch that is roughly 1,200 patches per run.
+- Two approaches that failed first, for the record. Probing for free pages next to the binary on macOS: the runtime and malloc reserve the space just above it (one probe took about 90,000 tries and 240 ms), and the space below it is outside the task's map (`KERN_INVALID_ADDRESS`). `mmap` hints: macOS returns the nearest free address, which is far away.
+- **Data** is mapped normally and checked to be within ADRP (±4 GiB) or RIP-relative (±2 GiB) range.
+- On macOS, loaded code no longer uses `MAP_JIT`. It is written read-write and made read-execute once at the end of `Load`.
+
+After the fix: 4 × 150 fast patches (8 workers, GC loop) on macOS arm64 and 150 on native Linux arm64, all with clean shutdown. On emulated Linux amd64, 20 patches with 4 concurrent callers now pass too. The week-1 millisecond flip soak still fails under Rosetta; it rewrites the host's code a thousand times a second, so that question still needs real hardware.
+
+### 10-minute soak, after the fix (macOS arm64)
+
+`DURATION=600 PAUSE=0.2 WORKERS=8 ./scripts/graft-test.sh`: **811 patches** of 4 rotating bodies in 10 minutes, with 8 goroutines calling `Render` (about 4.6 billion calls into patched code) and a GC loop at `GOGC=10`. No crash, every variant printed correct values, and the program **shut down cleanly**. Each patch took 48-56 ms. Memory grew from 28 MB to 72 MB (about 55 KiB per patch), because loaded modules are never freed. That is fine for a dev session; freeing modules no goroutine is still running is a later improvement.
+
+Go/no-go on macOS arm64: all five criteria met. Linux arm64: met in shorter runs. Linux amd64: met under emulation for normal patching; real hardware is still needed for the high-frequency rewrite soak.

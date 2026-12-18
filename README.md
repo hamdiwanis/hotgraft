@@ -23,7 +23,15 @@ go1.25.14 build -o bin/hotgraft ./cmd/hotgraft
 ./bin/hotgraft run -go go1.25.14 ./examples/counter
 ```
 
-Then edit `Render` in `examples/counter/main.go` and save. The program must import the agent:
+Or the demo, a coloured Game of Life in the terminal:
+
+```sh
+./bin/hotgraft run -go go1.25.14 ./examples/life
+```
+
+Edit `Rule` (try `return n == 3 || n == 6`), `Glyph` (colours) or `Title` in `examples/life/main.go` and save: the change is live in about 50 ms, and the board and generation count carry on.
+
+In your own program, import the agent:
 
 ```go
 import _ "github.com/hamdiwanis/hotgraft/agent"

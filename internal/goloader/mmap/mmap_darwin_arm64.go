@@ -3,60 +3,39 @@
 
 package mmap
 
-/*
-#cgo darwin LDFLAGS: -lpthread
-
-#include <pthread.h>
-#include <libkern/OSCacheControl.h>
-
-void jit_write_protect(int enable) {
-	pthread_jit_write_protect_np(enable);
-}
-void cache_invalidate(void* start, size_t len) {
-	sys_icache_invalidate(start, len);
-}
-*/
-import "C"
-
 import (
 	"os"
 	"syscall"
-	"unsafe"
 )
 
+// hotgraft: upstream used MAP_JIT with per-thread write/execute toggles. Code
+// is now mapped read-write near the host (see near.go) and switched to
+// read-execute once, when Load has finished writing it. Plain anonymous
+// memory can be made executable in processes without the hardened runtime,
+// which covers `go build` dev binaries.
+
+// MakeThreadJITCodeExecutable makes the loaded code read+execute.
 func MakeThreadJITCodeExecutable(ptr uintptr, len int) {
-	C.jit_write_protect(C.int(1))
-	C.cache_invalidate(unsafe.Pointer(ptr), C.size_t(len))
+	if ptr == 0 || len == 0 {
+		return
+	}
+	makeExec(ptr, len)
 }
 
+// Mmap returns read-write code memory from the pool, within B/BL range of the host.
 func Mmap(size int) ([]byte, error) {
-	data, err := syscall.Mmap(
-		0,
-		0,
-		size,
-		syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC,
-		syscall.MAP_PRIVATE|syscall.MAP_ANON|syscall.MAP_JIT)
-	if err != nil {
-		err = os.NewSyscallError("syscall.Mmap", err)
-	}
-	C.jit_write_protect(C.int(0))
-	return data, err
+	return poolAlloc(size)
 }
 
+// MmapData returns read-write memory within ADRP range (+-4 GiB) of the host.
 func MmapData(size int) ([]byte, error) {
-	data, err := syscall.Mmap(
-		0,
-		0,
-		size,
-		syscall.PROT_READ|syscall.PROT_WRITE,
-		syscall.MAP_PRIVATE|syscall.MAP_ANON)
-	if err != nil {
-		err = os.NewSyscallError("syscall.Mmap", err)
-	}
-	return data, err
+	return mapData(size, syscall.PROT_READ|syscall.PROT_WRITE, 2<<30)
 }
 
 func Munmap(b []byte) (err error) {
+	if inPool(b) {
+		return nil // pool memory is never reused: goroutines may still run it
+	}
 	err = syscall.Munmap(b)
 	if err != nil {
 		err = os.NewSyscallError("syscall.Munmap", err)

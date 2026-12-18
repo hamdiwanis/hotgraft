@@ -1,5 +1,5 @@
-//go:build (darwin && !arm64) || dragonfly || freebsd || (linux && !amd64) || openbsd || solaris || netbsd
-// +build darwin,!arm64 dragonfly freebsd linux,!amd64 openbsd solaris netbsd
+//go:build (darwin && !arm64) || dragonfly || freebsd || (linux && !amd64 && !arm64) || openbsd || solaris || netbsd
+// +build darwin,!arm64 dragonfly freebsd linux,!amd64,!arm64 openbsd solaris netbsd
 
 package mmap
 

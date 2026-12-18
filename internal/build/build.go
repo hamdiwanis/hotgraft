@@ -75,7 +75,9 @@ func (b *Builder) Compile(dir, outDir string) (*Result, error) {
 		return nil, err
 	}
 	res.Object = filepath.Join(outDir, strings.ReplaceAll(info.ImportPath, "/", "_")+".o")
-	args := []string{"tool", "compile", "-p", res.PkgPath, "-importcfg", info.ImportCfg, "-o", res.Object}
+	// -l matches the host's dev build: with inlining on, a changed function
+	// would be copied into its callers and they would look changed too.
+	args := []string{"tool", "compile", "-p", res.PkgPath, "-l", "-importcfg", info.ImportCfg, "-o", res.Object}
 	for _, f := range info.GoFiles {
 		args = append(args, filepath.Join(info.Dir, f))
 	}

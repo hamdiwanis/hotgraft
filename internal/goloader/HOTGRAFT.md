@@ -20,6 +20,13 @@ Changes made for hotgraft:
 
 Building it needs `$GOROOT/src/cmd/objfile`, a copy of `$GOROOT/src/cmd/internal`
 (see the goloader README), and `-ldflags=-checklinkname=0`.
-- `mmap/mmap_linux_amd64.go`: maps loaded code and data at hint addresses just
-  above the host's data (within +-2 GiB), falling back to `MAP_32BIT`, so no
-  far-call instruction rewriting is needed.
+- `mmap/`: loaded code always comes from a code pool reserved in the
+  program's own BSS (`pool.go`, 48 MiB), so it is within direct branch range of
+  the host and goloader never generates far-call stubs. Those stubs were unsafe:
+  on arm64 `LDR X27, [PC+8]; BR X27` breaks when a goroutine is async-preempted
+  between the two instructions (the runtime does not save X27), which hung a
+  worker after a few hundred patches; on amd64 the rewritten morestack call
+  overflowed the stack. Data is mapped anywhere and checked to be within
+  ADRP / RIP-relative range (`near.go`). On darwin/arm64 code is no longer
+  MAP_JIT: it is written read-write and made read-execute once at the end of
+  `Load`. Pool memory is never unmapped.
