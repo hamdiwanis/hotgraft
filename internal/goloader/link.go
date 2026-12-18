@@ -77,7 +77,7 @@ func UnSerialize(reader io.Reader) (*Linker, error) {
 }
 
 // ReadObjFuncs is a hotgraft addition; see link.ReadObjFuncs.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string) (*Linker, []string, error) {
-	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra)
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, runInit bool) (*Linker, []string, error) {
+	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, runInit)
 	return (*Linker)(linker), needInit, err
 }

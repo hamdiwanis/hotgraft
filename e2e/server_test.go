@@ -80,7 +80,15 @@ func TestServer(t *testing.T) {
 			Saves: []Replace{
 				r("util.go", "import (\n\t\"net/http\"", "import (\n\t\"encoding/csv\"\n\t\"net/http\""),
 				r("util.go", `w.Write([]byte("ok\n"))`, "cw := csv.NewWriter(w)\n\tcw.Write([]string{\"ok\", \"csv\"})\n\tcw.Flush()")},
-			Want: Restart, Also: Patched, Check: func() bool { return s.Body("/health") == "ok,csv\n" }},
+			Want: Patched, Check: func() bool { return s.Body("/health") == "ok,csv\n" }},
+		{Name: "std package whose init registers things (expvar)",
+			Saves: []Replace{
+				r("util.go", "import (\n\t\"net/http\"", "import (\n\t\"expvar\"\n\t\"net/http\""),
+				r("util.go", `w.Write([]byte("ok\n"))`, "expvar.Handler().ServeHTTP(w, r)")},
+			Want: Patched, Check: func() bool {
+				b := s.Body("/health")
+				return strings.Contains(b, `"cmdline"`) && strings.Contains(b, `"memstats"`)
+			}},
 		{Name: "function in a subpackage",
 			Saves: []Replace{r("store/store.go", "\t\tm[k] = v\n\t}\n\treturn m", "\t\tm[k] = v\n\t}\n\tm[\"hot\"] = 999\n\treturn m")},
 			Want:  Patched, Check: func() bool {
@@ -127,9 +135,14 @@ func TestServer(t *testing.T) {
 			Want:  Restart, Check: func() bool { return s.Body("/health") == "ok\n" }},
 		{Name: "new global variable",
 			Saves: []Replace{
-				r("util.go", "func health(", "var banner = \"ok\\n\"\n\nfunc health("),
+				r("util.go", "func health(", "var banner = \"ok banner\\n\"\n\nfunc health("),
 				r("util.go", `w.Write([]byte("ok\n"))`, "w.Write([]byte(banner))")},
-			Want: Restart, Check: func() bool { return s.Body("/health") == "ok\n" }},
+			Want: Patched, Check: func() bool { return s.Body("/health") == "ok banner\n" }},
+		{Name: "new global set by init",
+			Saves: []Replace{
+				r("util.go", "func health(", "var bootID = sort.SearchInts([]int{1, 2, 3}, 2)\n\nfunc health("),
+				r("util.go", `w.Write([]byte("ok\n"))`, "w.Write([]byte(\"ok\" + string(rune('0'+bootID)) + \"\\n\"))")},
+			Want: Restart, Check: func() bool { return s.Body("/health") == "ok1\n" }},
 		{Name: "compile error",
 			Saves: []Replace{r("util.go", `w.Write([]byte("ok\n"))`, "w.Write(nope)")},
 			Want:  Refused},
@@ -138,4 +151,40 @@ func TestServer(t *testing.T) {
 		edits[i].State = func() int { return visits("alice") }
 	}
 	RunEdits(t, s, edits)
+}
+
+// TestNewGlobal adds a package-level variable, uses it, then edits the code
+// using it: the variable must keep its value across the second patch, since
+// later patches link to the copy the first one loaded.
+func TestNewGlobal(t *testing.T) {
+	addr := freeAddr(t)
+	s := Start(t, root, "./examples/server", addr, "-addr", addr)
+	first := []Replace{
+		{"util.go", "func health(", "var healthHits int\n\nfunc health("},
+		{"util.go", `w.Write([]byte("ok\n"))`, `healthHits++; fmt.Fprintf(w, "ok %d\n", healthHits)`},
+		{"util.go", "import (\n\t\"net/http\"", "import (\n\t\"fmt\"\n\t\"net/http\""},
+	}
+	s.Save(first, false)
+	if v, d := s.Verdict(); v != Patched {
+		t.Fatalf("adding the global: %s %s", v, d)
+	}
+	for i := 1; i <= 3; i++ {
+		if got, want := s.Body("/health"), fmt.Sprintf("ok %d\n", i); got != want {
+			t.Fatalf("call %d: %q, want %q", i, got, want)
+		}
+	}
+	second := []Replace{{"util.go", `fmt.Fprintf(w, "ok %d\n", healthHits)`, `fmt.Fprintf(w, "hits %d\n", healthHits)`}}
+	s.Save(second, false)
+	if v, d := s.Verdict(); v != Patched {
+		t.Fatalf("editing its user: %s %s", v, d)
+	}
+	if got := s.Body("/health"); got != "hits 4\n" {
+		t.Fatalf("after the second patch: %q, want \"hits 4\\n\" (the count must carry on)", got)
+	}
+	s.Save(second, true)
+	s.Verdict()
+	s.Save(first, true)
+	if v, d := s.Verdict(); v != Patched && v != NoChange {
+		t.Fatalf("revert: %s %s", v, d)
+	}
 }

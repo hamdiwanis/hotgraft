@@ -178,3 +178,13 @@ The Go GC does not track memory outside its own heap, so proving this would mean
 Measured instead, on the e2e programs: **every patch takes one 16 KiB pool page.** That includes patches that load a whole std package the program never linked. So the 48 MiB pool holds about 3,000 patches, and every restart (after a type change, for example) starts with an empty pool. The e2e runs used 96 to 640 KiB.
 
 When the pool does fill up, the agent now asks for a restart, the same as for a type change, and `hgo run` restarts the program on its own. `TestPoolFull` caps the pool at three pages with `HOTGRAFT_POOL_LIMIT` and checks that patching goes on after the restart. Each patch line also shows the pool in use ("code pool N KiB").
+
+## New globals and new packages without a restart
+
+These two changes used to force a restart. Now they patch live:
+- **A new global variable with a constant or zero initial value.** The compiler lays out its initial value as data, so it loads with the patch. The diff restarts only when the package's `init` (or a function it calls) refers to the variable, which means the initial value is computed at run time.
+- **An import of a package the program never linked, even one with `init` code.** The package's `..inittask` is loaded with the patch, and `Load` runs it, dependencies first, as the program would have at startup. The patched package's own init never runs. `TestServer` imports `expvar` and checks that the variables its init publishes (`cmdline`, `memstats`) are there.
+
+Both depend on a new rule: the agent remembers every global a loaded module holds (`CodeModule.Globals`) and which packages it initialized. Later patches link to that same copy instead of loading a fresh one. Before this, a second patch would have restarted such a variable at zero, and could have run a package's init twice. `TestNewGlobal` adds a counter, calls it three times, edits the function using it, and checks that the count carries on at 4.
+
+`HOTGRAFT_NO_INIT=1` restores the old restart behaviour for packages with init.

@@ -58,6 +58,10 @@ type CodeModule struct {
 	segment
 	gcData
 	Syms      map[string]uintptr
+	// Globals holds the package-level variables placed in this module (a
+	// hotgraft addition): later modules must link to these copies, or each
+	// patch would start from a fresh, zeroed variable.
+	Globals   map[string]uintptr
 	stringMap map[string]*string
 	module    *moduledata
 }
@@ -435,6 +439,9 @@ func (linker *Linker) addSymbolMap(symPtr map[string]uintptr, codeModule *CodeMo
 			symbolMap[name] = symPtr[name]
 		} else {
 			symbolMap[name] = uintptr(sym.Offset + segment.dataBase)
+			if isGlobalVar(sym) {
+				codeModule.Globals[sym.Name] = symbolMap[name]
+			}
 		}
 	}
 	return symbolMap, err
@@ -575,7 +582,8 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	}
 
 	codeModule = &CodeModule{
-		Syms:   make(map[string]uintptr),
+		Syms:    make(map[string]uintptr),
+		Globals: make(map[string]uintptr),
 		module: &moduledata{typemap: nil},
 	}
 

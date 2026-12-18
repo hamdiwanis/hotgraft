@@ -137,7 +137,7 @@ func TestGoHTTPBin(t *testing.T) {
 				r("handlers.go", "import (\n", "import (\n\t\"encoding/base32\"\n"),
 				r("handlers.go", "writeResponse(w, http.StatusOK, textContentType, robotsTxt)",
 					"robotsTxt = append(robotsTxt, base32.StdEncoding.EncodeToString([]byte(\"hi\"))...)\n\twriteResponse(w, http.StatusOK, textContentType, robotsTxt)")},
-			Want: Restart, Also: Patched, Check: func() bool { return strings.Contains(robots(), "NBUQ====") }},
+			Want: Patched, Check: func() bool { return strings.Contains(robots(), "NBUQ====") }},
 		{Name: "struct field added",
 			Saves: []Replace{r("responses.go", "type userAgentResponse struct {\n\tUserAgent string `json:\"user-agent\"`\n}",
 				"type userAgentResponse struct {\n\tUserAgent string `json:\"user-agent\"`\n\tHot       bool   `json:\"hot\"`\n}")},

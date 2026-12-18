@@ -83,8 +83,11 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 		}
 		os, ok := oldSyms[name]
 		if !ok {
-			if isGlobal(name, pkgPath) {
-				res.Warnings = append(res.Warnings, "new global (not supported, its initializer would not run): "+name)
+			// A new variable with a static or zero initial value is laid out
+			// by the compiler and loads with the patch. One that the
+			// package's init computes would stay zero, so it restarts.
+			if isGlobal(name, pkgPath) && initWrites(newSyms, pkgPath, name) {
+				res.Warnings = append(res.Warnings, "new global set by init (not supported yet): "+name)
 			}
 			continue
 		}
@@ -181,4 +184,32 @@ func fingerprints(syms map[string]*obj.ObjSymbol, pkgPath string) map[string][32
 		out[name] = sum
 	}
 	return out
+}
+
+// initWrites reports whether the package's init function (or a function it
+// calls in the same package, such as an initializer's closure) refers to the
+// variable name: then its initial value is computed at run time.
+func initWrites(syms map[string]*obj.ObjSymbol, pkgPath, name string) bool {
+	seen := map[string]bool{}
+	var visit func(fn string) bool
+	visit = func(fn string) bool {
+		if seen[fn] {
+			return false
+		}
+		seen[fn] = true
+		s, ok := syms[fn]
+		if !ok || !symkind.IsText(s.Kind) {
+			return false
+		}
+		for _, r := range s.Reloc {
+			if r.SymName == name {
+				return true
+			}
+			if strings.HasPrefix(r.SymName, pkgPath+".init") && visit(r.SymName) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(pkgPath + ".init")
 }

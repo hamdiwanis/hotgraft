@@ -6,6 +6,7 @@ import (
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/symkind"
 )
 
 // ReadObjFuncs is a hotgraft addition. It reads one compiled package object
@@ -23,7 +24,12 @@ import (
 // was loaded from although they have initialization (a ..inittask) that the
 // host never ran: their globals would be uninitialized, so the caller must
 // not load the result.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string) (linker *Linker, needInit []string, err error) {
+//
+// inited lists packages earlier patches loaded and initialized. When
+// runInit is true, the init tasks of the needInit packages are loaded too,
+// and Load runs them (dependencies first), as the program would have at
+// startup; the patched package's own init never runs.
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, runInit bool) (linker *Linker, needInit []string, err error) {
 	linker = initLinker()
 	if err := linker.readObj(file, pkgPath); err != nil {
 		return nil, nil, err
@@ -59,13 +65,20 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 		// A package linked into the host was initialized at startup (the
 		// host may still lack its ..inittask symbol, which the linker drops
 		// when nothing in it needs to run).
-		if hostHasPackage(symPtr, pkg) {
+		if inited[pkg] || hostHasPackage(symPtr, pkg) {
 			continue
 		}
 		for name := range linker.SymMap {
 			if strings.HasPrefix(name, pkg+".") {
 				needInit = append(needInit, pkg)
 				break
+			}
+		}
+	}
+	if runInit {
+		for _, pkg := range needInit {
+			if _, err := linker.addSymbol(pkg+"..inittask", symPtr); err != nil {
+				return nil, nil, fmt.Errorf("%s: init: %w", pkg, err)
 			}
 		}
 	}
@@ -99,4 +112,18 @@ func hostHasPackage(symPtr map[string]uintptr, pkg string) bool {
 		}
 	}
 	return false
+}
+
+// isGlobalVar reports whether sym is a package-level variable (not type,
+// string, funcdata or other compiler-generated data).
+func isGlobalVar(sym *obj.Sym) bool {
+	if !(symkind.IsData(sym.Kind) || symkind.IsNoPtrData(sym.Kind) || sym.Kind == symkind.SBSS || sym.Kind == symkind.SNOPTRBSS) {
+		return false
+	}
+	name := sym.Name
+	if strings.Contains(name, "..") || strings.Contains(name, ":") || strings.Contains(name, "·") || strings.HasSuffix(name, ".inittask") {
+		return false
+	}
+	i := strings.LastIndexByte(name, '.')
+	return i > 0 && i < len(name)-1
 }

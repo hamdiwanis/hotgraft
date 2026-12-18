@@ -31,6 +31,10 @@ var (
 	mu       sync.Mutex
 	hostSyms map[string]uintptr // host symbol table, read once
 	modules  []*goloader.CodeModule
+	// loadedGlobals are package-level variables that live in loaded modules
+	// rather than the program; initedPkgs are packages whose init ran in one.
+	loadedGlobals = map[string]uintptr{}
+	initedPkgs    = map[string]bool{}
 )
 
 func init() {
@@ -93,6 +97,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 
 	symPtr := maps.Clone(hostSyms)
+	// Globals that earlier patches brought in (new variables, packages the
+	// program never linked) are shared, not reloaded: their state carries on.
+	for name, addr := range loadedGlobals {
+		symPtr[name] = addr
+	}
 	for _, f := range req.Funcs {
 		if _, ok := hostSyms[f]; !ok {
 			return fail(fmt.Errorf("%s: not in the running binary (new functions are not supported)", f))
@@ -108,7 +117,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 	for _, a := range req.Archives {
 		extra = append(extra, [2]string{a.Path, a.PkgPath})
 	}
-	linker, needInit, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr, extra)
+	linker, needInit, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr, extra, initedPkgs, os.Getenv("HOTGRAFT_NO_INIT") == "")
 	if err != nil {
 		return fail(fmt.Errorf("read object: %w", err))
 	}
@@ -117,7 +126,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.Unresolved = missing
 		return resp
 	}
-	if len(needInit) > 0 {
+	if len(needInit) > 0 && os.Getenv("HOTGRAFT_NO_INIT") != "" {
 		resp = fail(fmt.Errorf("uses packages whose initialization never ran in this process: %v", needInit))
 		resp.NeedsRestart = true
 		return resp
@@ -142,6 +151,15 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return fail(fmt.Errorf("load: %w", err))
 	}
 	modules = append(modules, mod)
+	for name, addr := range mod.Globals {
+		if _, ok := loadedGlobals[name]; !ok {
+			loadedGlobals[name] = addr
+		}
+	}
+	for _, pkg := range needInit {
+		initedPkgs[pkg] = true
+		step("initialized %s (new to this process)", pkg)
+	}
 	used, size := goloader.CodePoolUsage()
 	resp.PoolUsed, resp.PoolSize = int64(used), int64(size)
 	step("loaded and registered (code pool %d KiB of %d MiB)", used>>10, size>>20)

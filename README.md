@@ -54,8 +54,10 @@ Change `Rule` in `examples/life/main.go` (try `return n == 3 || n == 6`), or `Gl
 | Generic functions and methods of generic types | live |
 | Constants (every function using them is re-patched) | live |
 | New functions and methods, new calls into std or module packages | live |
+| New global variables with a constant or zero initial value (they keep their value across later patches) | live |
+| Imports of packages the program never linked, including ones with `init` code (it runs once, as at startup) | live |
 | Code running in background goroutines, and middleware closures built at startup | live (next call) |
-| New or changed struct fields, new global variables, packages whose init never ran | **automatic restart** |
+| New or changed struct fields, new globals whose initial value is computed (`var x = f()`) | **automatic restart** |
 | Compile errors | shown; the program keeps running the last good code |
 
 hgo restarts by itself when it must, so `hgo run` is never worse than a restart-on-save tool. Each restart is reported in one line. The details: [docs/real-app-trial.md](docs/real-app-trial.md) (22 typical edits) and [docs/third-party-trial.md](docs/third-party-trial.md) (go-httpbin and glance, unmodified).
@@ -84,7 +86,7 @@ hgo version                                   print the version
 - **Development only.** Dev builds turn off inlining, and loaded code is never freed: a patch takes one 16 KiB page, so a process takes about 3,000 patches before hgo restarts it. Don't use it on production processes.
 - **Go 1.25–1.27.** Each Go release changes the object format a little. A new release needs a small generated table (see [internal/goloader/toolchain](internal/goloader/toolchain/README.md)).
 - **Platforms.** macOS on Apple silicon, Linux on amd64 and arm64. Not Windows or Intel Macs yet.
-- **Not live yet:** type layout changes and new globals restart the program. Assembly functions are not patched.
+- **Not live yet:** type layout changes and new globals with a computed initial value restart the program. Assembly functions are not patched.
 
 ## Tests
 
@@ -100,7 +102,8 @@ The end-to-end tests run real programs under hgo and check every edit over HTTP:
 |---|---|
 | `TestSoak` | flips a trampoline 20,000 times while 8 goroutines call the function and the GC runs |
 | `TestGraft` | patches a hot function 40 times under the same load |
-| `TestServer` | 22 typical edits to `examples/server`, checking that state survives each patch |
+| `TestServer` | 24 typical edits to `examples/server`, checking that state survives each patch |
+| `TestNewGlobal` | adds a global, then edits its user: the value must carry on |
 | `TestPoolFull` | fills the code pool and checks that hgo restarts and patching goes on |
 | `TestGoHTTPBin`, `TestGlance` | edits to two open-source programs, cloned unmodified at pinned commits |
 
