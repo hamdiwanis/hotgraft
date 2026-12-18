@@ -82,7 +82,14 @@ func runCmd(args []string) error {
 		if err := r.patch(changed); err != nil {
 			return err
 		}
-		last = snapshots(r.dirs) // a restart may have changed the set of packages
+		// Compare the next round against what was just patched, not against
+		// the files now: a save made while patching must not be lost. A
+		// restart may have added packages; those start from their files now.
+		for d, snap := range snapshots(r.dirs) {
+			if _, ok := last[d]; !ok {
+				last[d] = snap
+			}
+		}
 	}
 }
 

@@ -38,4 +38,10 @@ Two open-source Go programs, cloned as they are, run under `hgo run` with no cha
 - **Ctrl-C ignored when hgo runs as a script's background job.** The program was started before hgo caught signals, so it inherited "ignore SIGINT", and hgo then waited for it forever. hgo now catches signals first. If the program still does not exit, hgo kills it after 5 seconds or on a second signal.
 - **Program left running when hgo failed to start.** It is now killed.
 
-The harnesses are in `scripts/thirdparty/`.
+These are `TestGoHTTPBin` and `TestGlance` in `e2e/`. They clone both programs at the commits above.
+
+## Edits seen while a patch is applied
+
+Porting the harness to Go found one more bug. hgo took a fresh snapshot of the files after each patch, so a save made while a patch was being applied was taken as already handled and never patched. hgo now compares against the snapshot it patched from. go-httpbin then passed 5 runs out of 5; before the fix it missed an edit in about one run in three.
+
+On Go 1.27, adding `encoding/base32` is patched live instead of forcing a restart: the package no longer needs init code there. Both outcomes count as passing for that edit.

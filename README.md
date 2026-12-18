@@ -42,6 +42,22 @@ hgo run ./cmd/myapp [args...]
 
 `hgo run` builds with `-gcflags=all=-l -ldflags=-checklinkname=0`: no inlining (so every call reaches the patched function) and runtime linknames for the loader.
 
+## Tests
+
+```sh
+go test ./...                               # unit tests
+go test -tags e2e -v ./e2e                  # end to end: real programs under hgo
+GO=go1.26.12 go test -tags e2e -v ./e2e     # with another toolchain
+```
+
+The end-to-end tests in `e2e/`:
+- **TestSoak:** flips a trampoline 20,000 times under load.
+- **TestGraft:** patches a hot function 40 times while 8 goroutines call it.
+- **TestServer:** makes 22 typical edits to `examples/server`.
+- **TestGoHTTPBin** and **TestGlance:** edit two open-source programs, cloned unmodified at pinned commits.
+
+`HOTGRAFT_FLIPS`, `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION` (graft soak, seconds) and `HOTGRAFT_E2E_REPORT` (a markdown file for the results) adjust them.
+
 ## Docs
 
 - [docs/prototype-plan.md](docs/prototype-plan.md): the feasibility spike plan.

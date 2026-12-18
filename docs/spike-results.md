@@ -1,5 +1,7 @@
 # Spike results
 
+> The `scripts/` named below were later replaced by Go tests in `e2e/` (`TestSoak`, `TestGraft`, `TestServer`); see the README.
+
 ## Week 1: trampoline only (2026-12-18)
 
 Goal: at runtime, redirect `main.Render` to `main.RenderV2` (already compiled into the binary), keep all state, and undo it. This tests page protection, W^X, jump encoding and cache flushing, with no linking involved.

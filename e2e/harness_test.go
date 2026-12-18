@@ -1,0 +1,406 @@
+//go:build e2e
+
+// Package e2e runs hgo against real programs: it starts them under `hgo run`,
+// edits their source the way a developer would, and checks over HTTP that each
+// change is live (or that hgo restarted or refused, when that is expected).
+//
+//	go test -tags e2e -v ./e2e                      # every test
+//	go test -tags e2e -v -run TestServer ./e2e      # one program
+//	GO=go1.25.14 go test -tags e2e ./e2e            # another toolchain
+//
+// The Go toolchain used for the programs is $GO, or the one running the test.
+// Third-party programs are cloned at pinned commits into $HOTGRAFT_E2E_DIR
+// (default: the user cache directory) and are left unmodified.
+package e2e
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// root is the hotgraft checkout.
+var root = func() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	return filepath.Dir(wd)
+}()
+
+// goBin is the toolchain the programs are built and patched with.
+func goBin() string {
+	if g := os.Getenv("GO"); g != "" {
+		return g
+	}
+	return filepath.Join(runtime.GOROOT(), "bin", "go")
+}
+
+// env is the environment for every command: never switch toolchains.
+func env() []string { return append(os.Environ(), "GOTOOLCHAIN=local") }
+
+var (
+	hgoOnce sync.Once
+	hgoPath string
+	hgoErr  error
+)
+
+// hgo builds cmd/hgo once per test binary.
+func hgo(t *testing.T) string {
+	t.Helper()
+	hgoOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "hotgraft-e2e-")
+		if err != nil {
+			hgoErr = err
+			return
+		}
+		hgoPath = filepath.Join(dir, "hgo")
+		hgoErr = run(root, goBin(), "build", "-o", hgoPath, "./cmd/hgo")
+	})
+	if hgoErr != nil {
+		t.Fatal(hgoErr)
+	}
+	return hgoPath
+}
+
+func run(dir, name string, args ...string) error {
+	c := exec.Command(name, args...)
+	c.Dir, c.Env = dir, env()
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out)
+	}
+	return nil
+}
+
+// Session is one program running under `hgo run`.
+type Session struct {
+	t     *testing.T
+	dir   string // the package hgo runs; edits are relative to it
+	cmd   *exec.Cmd
+	lines chan string
+	log   *strings.Builder
+	logMu sync.Mutex
+	base  string // http://host:port
+}
+
+// Start runs `hgo run <pkg> args...` in module dir and waits until hgo
+// watches the program. The source files under dir/pkg are restored when the
+// test ends, and the program is stopped.
+func Start(t *testing.T, moduleDir, pkg, addr string, args ...string) *Session {
+	t.Helper()
+	s := &Session{t: t, dir: filepath.Join(moduleDir, pkg), lines: make(chan string, 1024),
+		log: new(strings.Builder), base: "http://" + addr}
+	restoreSources(t, s.dir)
+
+	s.cmd = exec.Command(hgo(t), append([]string{"run", "-go", goBin(), pkg}, args...)...)
+	s.cmd.Dir, s.cmd.Env = moduleDir, env()
+	out, err := s.cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.cmd.Stderr = s.cmd.Stdout
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		sc := bufio.NewScanner(out)
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		for sc.Scan() {
+			s.logMu.Lock()
+			s.log.WriteString(sc.Text() + "\n")
+			s.logMu.Unlock()
+			s.lines <- sc.Text()
+		}
+		close(s.lines)
+	}()
+	t.Cleanup(s.stop)
+	if _, ok := s.Wait(regexp.MustCompile(`^hgo: watching`), 3*time.Minute); !ok {
+		t.Fatalf("program did not start:\n%s", s.Log())
+	}
+	time.Sleep(300 * time.Millisecond)
+	return s
+}
+
+func (s *Session) stop() {
+	_ = s.cmd.Process.Signal(syscall.SIGINT)
+	done := make(chan struct{})
+	go func() { _ = s.cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		_ = s.cmd.Process.Kill()
+		<-done
+		s.t.Errorf("hgo did not exit within 15s of SIGINT")
+	}
+	if s.t.Failed() {
+		s.t.Logf("hgo output:\n%s", s.Log())
+	}
+}
+
+// Log is everything hgo and the program printed so far.
+func (s *Session) Log() string {
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	return s.log.String()
+}
+
+// Wait returns the next output line matching re.
+func (s *Session) Wait(re *regexp.Regexp, timeout time.Duration) (string, bool) {
+	deadline := time.After(timeout)
+	for {
+		select {
+		case line, ok := <-s.lines:
+			if !ok {
+				return "", false
+			}
+			if re.MatchString(line) {
+				return line, true
+			}
+		case <-deadline:
+			return "", false
+		}
+	}
+}
+
+// Verdict is what hgo did with a save.
+type Verdict string
+
+const (
+	Patched  Verdict = "patched"
+	Restart  Verdict = "restart"
+	NoChange Verdict = "no change"
+	Refused  Verdict = "refused" // compile error or other refusal; the program keeps running
+	Missed   Verdict = "not noticed"
+)
+
+var verdictLine = regexp.MustCompile(`^hgo: (\d+ function\(s\) live|restarting|saved, no function bodies changed|(?:compile errors|.*error).*)`)
+
+// Verdict waits for hgo's answer to a save; after a restart it also waits
+// until the new program is watched.
+func (s *Session) Verdict() (Verdict, string) {
+	line, ok := s.Wait(verdictLine, 2*time.Minute)
+	switch {
+	case !ok:
+		return Missed, ""
+	case strings.Contains(line, "live"):
+		return Patched, strings.TrimPrefix(line, "hgo: ")
+	case strings.Contains(line, "restarting"):
+		if _, ok := s.Wait(regexp.MustCompile(`^hgo: watching`), 3*time.Minute); !ok {
+			s.t.Fatalf("program did not come back after a restart:\n%s", s.Log())
+		}
+		time.Sleep(300 * time.Millisecond)
+		return Restart, ""
+	case strings.Contains(line, "no function bodies"):
+		return NoChange, ""
+	}
+	return Refused, strings.TrimPrefix(line, "hgo: ")
+}
+
+// Get fetches path and returns the status, headers and body (status 0 when
+// the request fails).
+func (s *Session) Get(path string) (int, http.Header, string) {
+	c := http.Client{Timeout: 5 * time.Second}
+	resp, err := c.Get(s.base + path)
+	if err != nil {
+		return 0, nil, err.Error()
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, string(b)
+}
+
+// Body is Get's body.
+func (s *Session) Body(path string) string { _, _, b := s.Get(path); return b }
+
+// JSON decodes path's body into a map (empty on error).
+func (s *Session) JSON(path string) map[string]any {
+	m := map[string]any{}
+	_ = json.Unmarshal([]byte(s.Body(path)), &m)
+	return m
+}
+
+// Replace is one text replacement in a file of the watched package.
+type Replace struct{ File, Old, New string }
+
+// Save applies the replacements (or undoes them) as one atomic save per file,
+// the way most editors save.
+func (s *Session) Save(rs []Replace, undo bool) {
+	s.t.Helper()
+	files := map[string]string{}
+	var order []string
+	for _, r := range rs {
+		p := filepath.Join(s.dir, r.File)
+		src, ok := files[p]
+		if !ok {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				s.t.Fatal(err)
+			}
+			src = string(b)
+			order = append(order, p)
+		}
+		old, new := r.Old, r.New
+		if undo {
+			old, new = new, old
+		}
+		if n := strings.Count(src, old); n != 1 {
+			s.t.Fatalf("%s: text to replace found %d times, want 1: %q", r.File, n, old)
+		}
+		files[p] = strings.Replace(src, old, new, 1)
+	}
+	for _, p := range order {
+		writeAtomic(s.t, p, files[p])
+	}
+}
+
+func writeAtomic(t *testing.T, path, data string) {
+	t.Helper()
+	tmp := path + ".e2e-tmp"
+	if err := os.WriteFile(tmp, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// restoreSources puts every .go file under dir back as it was when the test
+// ends, whatever happened.
+func restoreSources(t *testing.T, dir string) {
+	orig := map[string][]byte{}
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") {
+			orig[p], _ = os.ReadFile(p)
+		}
+		return nil
+	})
+	t.Cleanup(func() {
+		for p, b := range orig {
+			if cur, _ := os.ReadFile(p); string(cur) != string(b) {
+				_ = os.WriteFile(p, b, 0o644)
+			}
+		}
+	})
+}
+
+// Edit is one change a developer might save, and what should happen.
+type Edit struct {
+	Name  string
+	Saves []Replace
+	Want  Verdict     // Patched, Restart, NoChange or Refused
+	Also  Verdict     // optional second acceptable verdict (e.g. a package that needs init only on some Go versions)
+	Check func() bool // after the save: is the change visible? (nil: nothing to check)
+	State func() int  // optional: a counter that must keep growing across a patch (-1: unknown)
+}
+
+// result is one row of the report.
+type result struct {
+	name, want, got, visible, state, revert, detail string
+	ok                                              bool
+}
+
+// RunEdits applies each edit as a subtest: save, wait for the verdict, check,
+// revert, wait for the revert's verdict. With $HOTGRAFT_E2E_REPORT set, a
+// markdown table of the results is written there.
+func RunEdits(t *testing.T, s *Session, edits []Edit) {
+	var rows []result
+	for _, e := range edits {
+		t.Run(e.Name, func(t *testing.T) {
+			s.t = t
+			before := -1
+			if e.State != nil {
+				before = e.State()
+			}
+			s.Save(e.Saves, false)
+			got, detail := s.Verdict()
+			r := result{name: e.Name, want: string(e.Want), got: string(got), detail: detail}
+			if e.Check != nil && (got == Patched || got == Restart) {
+				r.visible = "no"
+				if e.Check() {
+					r.visible = "yes"
+				}
+			}
+			if e.State != nil {
+				after := e.State()
+				switch {
+				case got == Restart:
+					r.state = "lost (restart)"
+				case before >= 0 && after > before:
+					r.state = "kept"
+				default:
+					r.state = fmt.Sprintf("? (%v -> %v)", before, after)
+				}
+			}
+			s.Save(e.Saves, true)
+			back, _ := s.Verdict()
+			r.revert = string(back)
+			r.ok = got == e.Want || (e.Also != "" && got == e.Also)
+			rows = append(rows, r)
+
+			if got != e.Want && (e.Also == "" || got != e.Also) {
+				t.Errorf("hgo: %s %s, want %s", got, detail, e.Want)
+			}
+			if r.visible == "no" {
+				t.Errorf("the change is not visible")
+			}
+			if back == Missed || back == Refused {
+				t.Errorf("revert: %s", back)
+			}
+			if !t.Failed() {
+				t.Logf("%s %s", got, detail)
+			}
+		})
+	}
+	s.t = t
+	if p := os.Getenv("HOTGRAFT_E2E_REPORT"); p != "" {
+		writeReport(t, p, rows)
+	}
+}
+
+func writeReport(t *testing.T, path string, rows []result) {
+	var b strings.Builder
+	b.WriteString("| Edit | Expected | Result | Change visible | State | Revert | Detail |\n|---|---|---|---|---|---|---|\n")
+	good := 0
+	for _, r := range rows {
+		if (r.got == r.want || r.ok) && r.visible != "no" {
+			good++
+		}
+		cells := []string{r.name, r.want, r.got, r.visible, r.state, r.revert, r.detail}
+		for i := range cells {
+			cells[i] = strings.ReplaceAll(cells[i], "|", `\|`)
+		}
+		b.WriteString("| " + strings.Join(cells, " | ") + " |\n")
+	}
+	fmt.Fprintf(&b, "\n%d/%d as expected.\n", good, len(rows))
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "## %s\n\n%s\n", t.Name(), b.String())
+}
+
+// freeAddr returns a free 127.0.0.1 address.
+func freeAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	return addr
+}

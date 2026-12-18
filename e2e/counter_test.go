@@ -1,0 +1,161 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// envInt reads an integer setting from the environment.
+func envInt(name string, def int) int {
+	if v, err := strconv.Atoi(os.Getenv(name)); err == nil {
+		return v
+	}
+	return def
+}
+
+// buildCounter builds examples/counter the way hgo builds programs.
+func buildCounter(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "counter")
+	if err := run(root, goBin(), "build", "-gcflags=all=-l", "-ldflags=-checklinkname=0", "-o", bin, "./examples/counter"); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// TestSoak flips the Render -> RenderV2 trampoline $HOTGRAFT_FLIPS times
+// (default 20000) while 8 goroutines call Render and the GC runs in a loop.
+func TestSoak(t *testing.T) {
+	bin := buildCounter(t)
+	flips := envInt("HOTGRAFT_FLIPS", 20000)
+	c := exec.Command(bin, "-flip", strconv.Itoa(flips), "-interval", "1ms", "-workers", "8", "-gc", "-quiet")
+	c.Env = append(env(), "GOGC=10", "HOTGRAFT=off")
+	out, err := c.CombinedOutput()
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if err != nil {
+		t.Fatalf("counter: %v\n%s", err, crashExcerpt(string(out)))
+	}
+	t.Log(lines[len(lines)-1])
+}
+
+// TestGraft runs the counter with goroutines calling Render in a tight loop
+// and the GC under pressure, and patches Render $HOTGRAFT_ROUNDS times
+// (default 40) with `hgo patch`, rotating four bodies that write a global,
+// add a closure, allocate, and range over a map. $HOTGRAFT_DURATION (seconds)
+// patches for that long instead, as a soak.
+func TestGraft(t *testing.T) {
+	bin := buildCounter(t)
+	hg := hgo(t)
+	src := filepath.Join(root, "examples", "counter", "main.go")
+	restoreSources(t, filepath.Dir(src))
+	orig, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var log bytes.Buffer
+	app := exec.Command(bin, "-interval", "20ms", "-workers", strconv.Itoa(envInt("HOTGRAFT_WORKERS", 8)), "-gc", "-quiet")
+	app.Env = append(env(), "GOGC=10")
+	app.Stdout, app.Stderr = &log, &log
+	if err := app.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- app.Wait() }()
+	defer func() {
+		if app.ProcessState == nil {
+			_ = app.Process.Kill()
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+
+	bodies := []func(int) string{
+		func(i int) string {
+			return fmt.Sprintf(`renders.Add(1); return fmt.Sprintf("vA%d tick=%%d renders=%%d mood=%%s", s.Ticks, renders.Load(), mood(s.Ticks))`, i)
+		},
+		func(i int) string {
+			return fmt.Sprintf(`double := func(n int) int { return n * 2 + %d }; return fmt.Sprintf("vB%d double=%%d", double(s.Ticks))`, i, i)
+		},
+		func(i int) string {
+			return fmt.Sprintf(`parts := make([]string, 0, 16); for i := 0; i < 16; i++ { parts = append(parts, fmt.Sprintf("%%d", i*%d)) }; return "vC%d " + strings.Join(parts, ",")`, i, i)
+		},
+		func(i int) string {
+			return fmt.Sprintf(`m := map[string]int{"a": s.Ticks}; for k, v := range s.Seen { m[k] = v }; return fmt.Sprintf("vD%d keys=%%d", len(m))`, i)
+		},
+	}
+	marker := regexp.MustCompile(`(?s)(// hotgraft:body\n).*?(\n\t// hotgraft:end)`)
+	rounds := envInt("HOTGRAFT_ROUNDS", 40)
+	end := time.Now().Add(time.Duration(envInt("HOTGRAFT_DURATION", 0)) * time.Second)
+	soak := envInt("HOTGRAFT_DURATION", 0) > 0
+
+	i := 1
+	for ; soak && time.Now().Before(end) || !soak && i <= rounds; i++ {
+		body := bodies[i%4](i)
+		next := marker.ReplaceAllStringFunc(string(orig), func(m string) string {
+			sub := marker.FindStringSubmatch(m)
+			return sub[1] + "\t" + body + sub[2]
+		})
+		writeAtomic(t, src, next)
+		p := exec.Command(hg, "patch", "-pid", strconv.Itoa(app.Process.Pid), "-funcs", "main.Render", "-go", goBin(), "./examples/counter")
+		p.Dir, p.Env = root, env()
+		out, err := p.CombinedOutput()
+		if err != nil {
+			t.Fatalf("round %d: hgo patch: %v\n%s", i, err, out)
+		}
+		if !soak || i%100 == 0 {
+			t.Logf("round %d: %s", i, lastLine(string(out)))
+		}
+		time.Sleep(time.Duration(envInt("HOTGRAFT_PAUSE_MS", 300)) * time.Millisecond)
+		select {
+		case err := <-exited:
+			t.Fatalf("counter died after round %d: %v\n%s", i, err, crashExcerpt(log.String()))
+		default:
+		}
+	}
+	t.Logf("rounds: %d", i-1)
+
+	_ = app.Process.Signal(syscall.SIGINT)
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("counter exited with %v\n%s", err, crashExcerpt(log.String()))
+		}
+	case <-time.After(10 * time.Second):
+		_ = app.Process.Signal(syscall.SIGQUIT)
+		<-exited
+		t.Fatalf("counter did not exit within 10s of SIGINT; goroutines:\n%s", tail(log.String(), 80))
+	}
+}
+
+func lastLine(s string) string {
+	l := strings.Split(strings.TrimSpace(s), "\n")
+	return l[len(l)-1]
+}
+
+func tail(s string, n int) string {
+	l := strings.Split(s, "\n")
+	if len(l) > n {
+		l = l[len(l)-n:]
+	}
+	return strings.Join(l, "\n")
+}
+
+// crashExcerpt returns the start of a Go crash report in out, or its tail.
+func crashExcerpt(out string) string {
+	if i := regexp.MustCompile(`(?m)^(fatal|panic|runtime: |unexpected)`).FindStringIndex(out); i != nil {
+		end := min(len(out), i[0]+4000)
+		return out[i[0]:end]
+	}
+	return tail(out, 20)
+}
