@@ -16,6 +16,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"runtime/debug"
 )
 
 func main() {
@@ -28,6 +29,11 @@ func main() {
 		err = runCmd(os.Args[2:])
 	case "patch":
 		err = patchCmd(os.Args[2:])
+	case "version", "-version", "--version":
+		fmt.Println("hgo", version())
+		return
+	case "help", "-h", "-help", "--help":
+		usage()
 	default:
 		usage()
 	}
@@ -38,8 +44,20 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage:
-  hgo run [-go GO] DIR [ARGS...]
-  hgo patch -pid PID [-funcs pkg.F,...] [-go GO] DIR`)
+	fmt.Fprintln(os.Stderr, `hgo: hot reload for Go programs (https://github.com/hamdiwanis/hotgraft)
+
+usage:
+  hgo run [-go GO] [-poll 50ms] PKG [ARGS...]   build, run and hot-patch PKG
+  hgo patch -pid PID [-funcs pkg.F,...] PKG     patch a running program once
+  hgo version                                   print the version`)
 	os.Exit(2)
+}
+
+// version is the module version hgo was installed at ("devel" when built
+// from a checkout).
+func version() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "devel"
 }
