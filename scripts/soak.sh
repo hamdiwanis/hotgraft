@@ -3,7 +3,7 @@
 # goroutines call Render and the GC runs in a loop. Exits non-zero on a crash.
 #
 #   GO=go1.25.14 FLIPS=20000 ./scripts/soak.sh
-set -eu
+set -euo pipefail
 FLIPS=${FLIPS:-20000}
 GO=${GO:-go}
 export GOTOOLCHAIN=local
