@@ -48,9 +48,13 @@ type pkgInfo struct {
 // Builder compiles packages with one toolchain and caches go list results in
 // memory and under the user cache dir.
 type Builder struct {
-	Go    string // go command; must be the toolchain the program was built with
-	mu    sync.Mutex
-	cache map[string]*pkgInfo
+	Go string // go command; must be the toolchain the program was built with
+	// ListFlags are the build flags the program was built with besides the
+	// compiler's (-overlay, -modfile, ...): go list needs them to report the
+	// same packages and archives.
+	ListFlags []string
+	mu        sync.Mutex
+	cache     map[string]*pkgInfo
 }
 
 // Compile compiles the package in dir into outDir.
@@ -152,14 +156,14 @@ func (b *Builder) cacheDir() string {
 }
 
 func (b *Builder) cachePath(dir string) string {
-	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + dir))
+	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + strings.Join(b.ListFlags, " ") + "\x00" + dir))
 	return filepath.Join(b.cacheDir(), "pkg-"+hex.EncodeToString(h[:8])+".json")
 }
 
 // list runs go list twice: once for the package, once for the export data of
 // its dependencies (which builds them if needed).
 func (b *Builder) list(dir string) (*pkgInfo, error) {
-	out, err := run(dir, b.Go, "list", "-json=ImportPath,Name,Dir,GoFiles,IgnoredGoFiles,Imports", ".")
+	out, err := run(dir, b.Go, append(append([]string{"list"}, b.ListFlags...), "-json=ImportPath,Name,Dir,GoFiles,IgnoredGoFiles,Imports", ".")...)
 	if err != nil {
 		return nil, err
 	}
@@ -173,8 +177,8 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	}
 	// Same compiler flags as the host's dev build, so these are the very
 	// archives the host was linked from: patches may load code from them.
-	cfg, err := run(dir, b.Go, "list", "-export", "-deps", "-gcflags=all=-l",
-		"-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", ".")
+	cfg, err := run(dir, b.Go, append(append([]string{"list"}, b.ListFlags...), "-export", "-deps", "-gcflags=all=-l",
+		"-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", ".")...)
 	if err != nil {
 		return nil, err
 	}
@@ -184,12 +188,19 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 			lines = append(lines, l)
 		}
 	}
-	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + dir))
+	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + strings.Join(b.ListFlags, " ") + "\x00" + dir))
 	cfgPath := filepath.Join(b.cacheDir(), "importcfg-"+hex.EncodeToString(h[:8]))
 	if err := os.WriteFile(cfgPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return nil, err
 	}
 
+	// Files that exist only in an -overlay (hgo's agent import) are not
+	// compiled into patches: they never change, and patches need not import
+	// the agent.
+	p.GoFiles = slices.DeleteFunc(p.GoFiles, func(f string) bool {
+		_, err := os.Stat(filepath.Join(p.Dir, f))
+		return err != nil
+	})
 	all := append(slices.Clone(p.GoFiles), p.IgnoredGoFiles...)
 	slices.Sort(all)
 	imports, err := parseImports(p.Dir, p.GoFiles)

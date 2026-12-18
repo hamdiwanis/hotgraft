@@ -124,13 +124,15 @@ type runner struct {
 	app             *exec.Cmd
 	exited          chan error
 	builder         *build.Builder
+	dev             *devBuild
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
 }
 
 func (r *runner) build() error {
 	fmt.Fprintf(os.Stderr, "hgo: building %s\n", r.dir)
-	b := exec.Command(r.goBin, append(append([]string{"build"}, devFlags...), "-o", r.bin, ".")...)
+	args := append(append(append([]string{"build"}, devFlags...), r.dev.Flags...), "-o", r.bin, ".")
+	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
 	if err := b.Run(); err != nil {
 		return fmt.Errorf("build failed: %w", err)
@@ -141,6 +143,11 @@ func (r *runner) build() error {
 // start builds and starts the program, records the baseline object and waits
 // for the agent.
 func (r *runner) start() error {
+	dev, err := prepareDevBuild(r.goBin, r.dir)
+	if err != nil {
+		return err
+	}
+	r.dev = dev
 	if err := r.build(); err != nil {
 		return err
 	}
@@ -152,11 +159,18 @@ func (r *runner) start() error {
 	exited := make(chan error, 1)
 	r.exited = exited
 	go func(c *exec.Cmd) { exited <- c.Wait() }(r.app)
+	started := false
+	defer func() {
+		if !started { // do not leave the program running if hgo gives up
+			_ = r.app.Process.Kill()
+			<-exited
+		}
+	}()
 
 	if r.builder == nil {
-		r.builder = &build.Builder{Go: r.goBin}
+		r.builder = &build.Builder{Go: r.goBin, ListFlags: r.dev.Flags}
 	}
-	dirs, err := localPackages(r.goBin, r.dir)
+	dirs, err := localPackages(r.goBin, r.dir, r.dev.Flags)
 	if err != nil {
 		return err
 	}
@@ -183,6 +197,7 @@ func (r *runner) start() error {
 	if err := waitForAgent(r.app.Process.Pid, r.exited); err != nil {
 		return err
 	}
+	started = true
 	fmt.Fprintf(os.Stderr, "hgo: watching %s, %d package(s) (pid %d)\n", r.dir, len(r.dirs), r.app.Process.Pid)
 	return nil
 }
@@ -209,9 +224,9 @@ func (r *runner) cleanup() {
 // localPackages returns the directories of the packages the program is built
 // from that belong to its own module: the code a developer edits. hotgraft's
 // agent and what it imports are left out.
-func localPackages(goBin, dir string) ([]string, error) {
+func localPackages(goBin, dir string, flags []string) ([]string, error) {
 	list := func(args ...string) ([]string, error) {
-		c := exec.Command(goBin, append([]string{"list"}, args...)...)
+		c := exec.Command(goBin, append(append([]string{"list"}, flags...), args...)...)
 		c.Dir, c.Stderr = dir, os.Stderr
 		out, err := c.Output()
 		if err != nil {

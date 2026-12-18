@@ -37,9 +37,9 @@ type Response struct {
 	Unresolved []string `json:"unresolved,omitempty"`
 	// NeedsRestart means the patch can never be applied to this process, for
 	// example because it needs a package whose initialization never ran.
-	NeedsRestart bool `json:"needs_restart,omitempty"`
-	Steps  []string `json:"steps,omitempty"`
-	Micros int64    `json:"micros"`
+	NeedsRestart bool     `json:"needs_restart,omitempty"`
+	Steps        []string `json:"steps,omitempty"`
+	Micros       int64    `json:"micros"`
 }
 
 // SocketPath is where the agent of process pid listens.

@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	_ "github.com/hamdiwanis/hotgraft/agent"
 )
 
 // Rule decides whether a cell lives in the next generation, given whether it

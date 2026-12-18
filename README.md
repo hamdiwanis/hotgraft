@@ -30,11 +30,13 @@ Or the demo, a coloured Game of Life in the terminal:
 
 Edit `Rule` (try `return n == 3 || n == 6`), `Glyph` (colours) or `Title` in `examples/life/main.go` and save: the change is live in about 50 ms, and the board and generation count carry on.
 
-In your own program, import the agent:
+Your own program needs no changes:
 
-```go
-import _ "github.com/hamdiwanis/hotgraft/agent"
+```sh
+hgo run ./cmd/myapp [args...]
 ```
+
+`hgo` adds the agent to its dev build only, through `go build -overlay` and a copy of your `go.mod` passed with `-modfile`: your files and `go.mod` are never touched. (Importing `github.com/hamdiwanis/hotgraft/agent` yourself also works, for programs started some other way and patched with `hgo patch`.)
 
 `hgo run` builds with `-gcflags=all=-l -ldflags=-checklinkname=0`: no inlining (so every call reaches the patched function) and runtime linknames for the loader.
 

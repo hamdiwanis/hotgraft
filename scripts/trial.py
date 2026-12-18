@@ -167,7 +167,11 @@ def edit(path, pairs, undo=False):
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else None
-    subprocess.run(["git", "checkout", "-q", "examples/server"], cwd=ROOT, check=True)
+    originals = {}
+    for d, _, files in os.walk(APP):
+        for f in files:
+            if f.endswith(".go"):
+                originals[os.path.join(d, f)] = open(os.path.join(d, f)).read()
     hg = os.path.join(ROOT, "bin/hgo")
     subprocess.run([GO, "build", "-o", hg, "./cmd/hgo"], cwd=ROOT, check=True,
                    env={**os.environ, "GOTOOLCHAIN": "local"})
@@ -212,7 +216,9 @@ def main():
             proc.wait(10)
         except subprocess.TimeoutExpired:
             proc.kill()
-        subprocess.run(["git", "checkout", "-q", "examples/server"], cwd=ROOT)
+        for p, src in originals.items():
+            if open(p).read() != src:
+                open(p, "w").write(src)
     good = sum(r[-1] for r in rows)
     print(f"\n{good}/{len(rows)} as hoped; log: {LOG}")
     if out:

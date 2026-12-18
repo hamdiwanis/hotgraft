@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/hamdiwanis/hotgraft/agent"
 	"github.com/hamdiwanis/hotgraft/examples/server/store"
 )
 
