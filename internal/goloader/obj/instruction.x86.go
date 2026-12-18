@@ -7,12 +7,12 @@ import (
 	"fmt"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/sys"
-	"golang.org/x/arch/x86/x86asm"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/x86asm"
 )
 
 // hotgraft: upstream copied x86asm's types and found x86asm.decode1 in the
 // host binary by symbol name, which needed the toolchain's disassembler linked
-// in. The public golang.org/x/arch/x86/x86asm module does the same decoding.
+// in. ../x86asm, copied from golang.org/x/arch, does the same decoding.
 type (
 	Op   = x86asm.Op
 	Inst = x86asm.Inst

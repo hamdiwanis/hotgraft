@@ -43,6 +43,10 @@ Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
   `cmd/internal/obj`.
 - Files only built for Go versions before 1.25 or for platforms hotgraft does
   not support (windows, 386, arm, ...) were removed (61 files).
-- `obj/instruction.x86.go`: x86 decoding uses the public
-  `golang.org/x/arch/x86/x86asm` (pinned to the version Go 1.25.14 vendors)
-  instead of finding the toolchain's private copy in the host binary.
+- `obj/instruction.x86.go`: x86 decoding uses `x86asm/`, a copy of the
+  decoder from `golang.org/x/arch/x86/x86asm` (the version Go 1.25.14
+  vendors), instead of finding the toolchain's private copy in the host
+  binary. It is copied rather than required so the agent, which is added to
+  the user's build, brings no module dependencies: in a go.work workspace,
+  resolving one would make the go command load the whole workspace's module
+  graph.

@@ -5,7 +5,8 @@ package hotgraft
 
 import "embed"
 
-// Source holds go.mod, go.sum and the agent with everything it imports.
+// Source holds go.mod and the agent with everything it imports. The agent
+// has no module dependencies, so there is no go.sum to carry.
 //
-//go:embed go.mod go.sum agent internal
+//go:embed go.mod agent internal
 var Source embed.FS

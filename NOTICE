@@ -12,3 +12,7 @@ This product includes software developed by others:
   sources (cmd/internal/goobj, cmd/internal/objabi, ...),
   Copyright 2009 The Go Authors, licensed under a BSD-style licence
   (internal/goloader/toolchain/LICENSE).
+
+- internal/goloader/x86asm: decode.go, inst.go and tables.go from
+  golang.org/x/arch/x86/x86asm, Copyright 2014 The Go Authors, licensed
+  under a BSD-style licence (internal/goloader/x86asm/LICENSE).

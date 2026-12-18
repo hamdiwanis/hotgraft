@@ -100,10 +100,10 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	if err := copyFile(goMod, mod); err != nil {
 		return nil, err
 	}
-	sum, _ := os.ReadFile(strings.TrimSuffix(goMod, ".mod") + ".sum")
-	own, _ := fs.ReadFile(hotgraft.Source, "go.sum")
-	if err := os.WriteFile(filepath.Join(work, "go.sum"), append(sum, own...), 0o644); err != nil {
-		return nil, err
+	if sum, err := os.ReadFile(strings.TrimSuffix(goMod, ".mod") + ".sum"); err == nil {
+		if err := os.WriteFile(filepath.Join(work, "go.sum"), sum, 0o644); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := goOutput(goBin, dir, nil, "mod", "edit", "-modfile="+mod,
 		"-require="+hotgraftModule+"@v0.0.0", "-replace="+hotgraftModule+"="+src); err != nil {
