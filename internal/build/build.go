@@ -31,7 +31,7 @@ type Result struct {
 }
 
 // cacheVersion is part of every cache key; bump it when what is cached changes.
-const cacheVersion = "2" // 2: archives built with -gcflags=all=-l, like the host
+const cacheVersion = "3" // 2: archives built with -gcflags=all=-l, like the host; 3: embedcfg
 
 // pkgInfo is what go list tells us about a package. It stays valid while the
 // package's set of files and imports does not change.
@@ -43,6 +43,7 @@ type pkgInfo struct {
 	AllFiles   []string `json:"all_files"` // GoFiles plus files excluded by build constraints
 	Imports    []string `json:"imports"`
 	ImportCfg  string   `json:"importcfg"`
+	EmbedCfg   string   `json:"embedcfg,omitempty"` // for //go:embed, as go build writes it
 }
 
 // Builder compiles packages with one toolchain and caches go list results in
@@ -89,6 +90,9 @@ func (b *Builder) Compile(dir, outDir string) (*Result, error) {
 	// -l matches the host's dev build: with inlining on, a changed function
 	// would be copied into its callers and they would look changed too.
 	args := []string{"tool", "compile", "-p", res.PkgPath, "-l", "-importcfg", info.ImportCfg, "-o", res.Object}
+	if info.EmbedCfg != "" {
+		args = append(args, "-embedcfg", info.EmbedCfg)
+	}
 	for _, f := range info.GoFiles {
 		args = append(args, filepath.Join(info.Dir, f))
 	}
@@ -163,14 +167,15 @@ func (b *Builder) cachePath(dir string) string {
 // list runs go list twice: once for the package, once for the export data of
 // its dependencies (which builds them if needed).
 func (b *Builder) list(dir string) (*pkgInfo, error) {
-	out, err := run(dir, b.Go, append(append([]string{"list"}, b.ListFlags...), "-json=ImportPath,Name,Dir,GoFiles,IgnoredGoFiles,Imports", ".")...)
+	out, err := run(dir, b.Go, append(append([]string{"list"}, b.ListFlags...), "-json=ImportPath,Name,Dir,GoFiles,IgnoredGoFiles,Imports,EmbedPatterns,EmbedFiles", ".")...)
 	if err != nil {
 		return nil, err
 	}
 	var p struct {
-		ImportPath, Name, Dir   string
-		GoFiles, IgnoredGoFiles []string
-		Imports                 []string
+		ImportPath, Name, Dir     string
+		GoFiles, IgnoredGoFiles   []string
+		Imports                   []string
+		EmbedPatterns, EmbedFiles []string
 	}
 	if err := json.Unmarshal([]byte(out), &p); err != nil {
 		return nil, fmt.Errorf("build: parse go list: %w", err)
@@ -207,8 +212,19 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pkgInfo{ImportPath: p.ImportPath, Name: p.Name, Dir: p.Dir, GoFiles: p.GoFiles,
-		AllFiles: all, Imports: imports, ImportCfg: cfgPath}, nil
+	info := &pkgInfo{ImportPath: p.ImportPath, Name: p.Name, Dir: p.Dir, GoFiles: p.GoFiles,
+		AllFiles: all, Imports: imports, ImportCfg: cfgPath}
+	if len(p.EmbedPatterns) > 0 {
+		cfg, err := embedConfig(p.Dir, p.EmbedPatterns, p.EmbedFiles)
+		if err != nil {
+			return nil, err
+		}
+		info.EmbedCfg = filepath.Join(b.cacheDir(), "embedcfg-"+hex.EncodeToString(h[:8]))
+		if err := os.WriteFile(info.EmbedCfg, cfg, 0o644); err != nil {
+			return nil, err
+		}
+	}
+	return info, nil
 }
 
 // goSources lists the non-test .go files in dir, sorted.
@@ -299,4 +315,42 @@ func SymbolPackage(sym string) string {
 // relPaths shortens absolute file paths under dir in compiler output.
 func relPaths(msg, dir string) string {
 	return strings.ReplaceAll(msg, dir+string(filepath.Separator), "")
+}
+
+// embedConfig builds the -embedcfg file go build gives the compiler for
+// //go:embed: each pattern with the files it matches, and each file's path.
+// go list reports the patterns and the final file list (after its rules on
+// hidden files, modules and symlinks); the pattern-to-files map is rebuilt
+// from them.
+func embedConfig(dir string, patterns, files []string) ([]byte, error) {
+	cfg := struct {
+		Patterns map[string][]string
+		Files    map[string]string
+	}{map[string][]string{}, map[string]string{}}
+	for _, f := range files {
+		cfg.Files[f] = filepath.Join(dir, f)
+	}
+	for _, pat := range patterns {
+		glob := strings.TrimPrefix(pat, "all:")
+		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(glob)))
+		if err != nil {
+			return nil, fmt.Errorf("embed pattern %q: %w", pat, err)
+		}
+		var list []string
+		for _, m := range matches {
+			rel, err := filepath.Rel(dir, m)
+			if err != nil {
+				return nil, err
+			}
+			rel = filepath.ToSlash(rel)
+			for _, f := range files {
+				if f == rel || strings.HasPrefix(f, rel+"/") {
+					list = append(list, f)
+				}
+			}
+		}
+		slices.Sort(list)
+		cfg.Patterns[pat] = slices.Compact(list)
+	}
+	return json.MarshalIndent(cfg, "", "\t")
 }

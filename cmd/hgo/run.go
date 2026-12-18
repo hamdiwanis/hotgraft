@@ -37,12 +37,15 @@ func runCmd(args []string) error {
 	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:],
 		bin: filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-app-%d", os.Getpid()))}
 	defer os.Remove(r.bin)
+	// Catch signals before starting the program: a program started while
+	// hgo still ignores SIGINT (as a background job of a script does) would
+	// inherit that and ignore Ctrl-C too.
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	if err := r.start(); err != nil {
 		return err
 	}
 	defer r.cleanup()
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 
 	last := snapshots(r.dirs)
 	tick := time.NewTicker(*poll)
@@ -52,8 +55,7 @@ func runCmd(args []string) error {
 		case err := <-r.exited:
 			return err
 		case sig := <-sigs:
-			_ = r.app.Process.Signal(sig)
-			return <-r.exited
+			return r.stop(sig, sigs)
 		case <-tick.C:
 		}
 		cur := snapshots(r.dirs)
@@ -200,6 +202,21 @@ func (r *runner) start() error {
 	started = true
 	fmt.Fprintf(os.Stderr, "hgo: watching %s, %d package(s) (pid %d)\n", r.dir, len(r.dirs), r.app.Process.Pid)
 	return nil
+}
+
+// stop passes sig on to the program and waits for it to exit. A second
+// signal, or 5 seconds, kills it.
+func (r *runner) stop(sig os.Signal, sigs <-chan os.Signal) error {
+	_ = r.app.Process.Signal(sig)
+	select {
+	case err := <-r.exited:
+		return err
+	case <-sigs:
+	case <-time.After(5 * time.Second):
+		fmt.Fprintln(os.Stderr, "hgo: program did not exit, killing it")
+	}
+	_ = r.app.Process.Kill()
+	return <-r.exited
 }
 
 // restart stops the program and starts a fresh build of it.
