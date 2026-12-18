@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // checkout returns a clean clone of repo at commit, in $HOTGRAFT_E2E_DIR (or
@@ -39,7 +40,21 @@ func checkout(t *testing.T, repo, commit string) string {
 			t.Fatal(err)
 		}
 		git("init", "-q")
-		git("fetch", "-q", "--depth", "1", repo, commit)
+		// Retry the network step: CI runners lose connections now and then.
+		var err error
+		for try := range 3 {
+			time.Sleep(time.Duration(try*try) * 5 * time.Second)
+			c := exec.Command("git", "fetch", "-q", "--depth", "1", repo, commit)
+			c.Dir = dir
+			var out []byte
+			if out, err = c.CombinedOutput(); err == nil {
+				break
+			}
+			t.Logf("git fetch %s (try %d): %v\n%s", repo, try+1, err, out)
+		}
+		if err != nil {
+			t.Fatalf("could not fetch %s", repo)
+		}
 		git("checkout", "-q", "FETCH_HEAD")
 	}
 	if st := git("status", "--porcelain"); st != "" {
