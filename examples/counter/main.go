@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	_ "github.com/hamdiwanis/hotgraft/agent"
 	"github.com/hamdiwanis/hotgraft/internal/trampoline"
 )
 
@@ -36,14 +37,29 @@ type State struct {
 	Events []Event
 }
 
+// renders is a host global that patched code may read and write.
+var renders atomic.Int64
+
+// mood is a host function that patched code may call.
+//
+//go:noinline
+func mood(n int) string {
+	return [...]string{"calm", "busy", "sleepy"}[n%3]
+}
+
+// Render is the function the spike edits while the program runs. Scripts swap
+// the code between the hotgraft:body markers.
+//
 //go:noinline
 func Render(s *State) string {
+	// hotgraft:body
 	return fmt.Sprintf("v1 tick=%d events=%d", s.Ticks, len(s.Events))
+	// hotgraft:end
 }
 
 //go:noinline
 func RenderV2(s *State) string {
-	return fmt.Sprintf("v2 >>> tick=%d events=%d seen=%v <<<", s.Ticks, len(s.Events), s.Seen)
+	return fmt.Sprintf("v2 >>> tick=%d events=%d seen=%v mood=%s <<<", s.Ticks, len(s.Events), s.Seen, mood(s.Ticks))
 }
 
 // Label is deliberately small and has no //go:noinline. Without
@@ -66,7 +82,7 @@ func main() {
 	s := &State{Seen: map[string]int{}}
 
 	// Workers hammer the function while it is being patched.
-	var calls [2]atomic.Int64 // [0] = v1 results, [1] = v2 results
+	var calls [2]atomic.Int64 // [0] = original (v1) results, [1] = patched results
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	shared := &State{Ticks: 42, Seen: map[string]int{}}
@@ -86,10 +102,10 @@ func main() {
 				} else {
 					out = Render(shared)
 				}
-				if strings.Contains(out, "v2") {
-					calls[1].Add(1)
-				} else {
+				if strings.Contains(out, "v1") {
 					calls[0].Add(1)
+				} else {
+					calls[1].Add(1)
 				}
 			}
 		}()
@@ -209,6 +225,6 @@ func main() {
 }
 
 func summary(s *State, calls *[2]atomic.Int64) {
-	fmt.Printf("== done ticks=%d events=%d seen=%v worker-calls v1=%d v2=%d\n",
-		s.Ticks, len(s.Events), s.Seen, calls[0].Load(), calls[1].Load())
+	fmt.Printf("== done ticks=%d events=%d renders=%d seen=%v worker-calls original=%d patched=%d\n",
+		s.Ticks, len(s.Events), renders.Load(), s.Seen, calls[0].Load(), calls[1].Load())
 }

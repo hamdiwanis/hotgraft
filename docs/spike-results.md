@@ -36,3 +36,39 @@ The amd64 failure is most likely Rosetta: it write-protects pages it has transla
 ### Next (week 2)
 
 Edit `Render` in source, compile the changed package into an object, load it with goloader (or a minimal loader) so that it links against the host's symbols and globals, register its pclntab and GC metadata, and redirect with this trampoline.
+
+## Week 2: loading real compiled code (2026-12-18)
+
+Goal: edit `Render` in the source of a running program, compile only that package, load the new body in-process so it links against the host's globals, types and functions, and redirect the old function to it.
+
+Code: `agent` (in-process, one-line import), `internal/build` (compiles the package with `go tool compile`), `cmd/hotgraft patch`, `internal/goloader` (vendored goloader with hotgraft changes, see `internal/goloader/HOTGRAFT.md`), `scripts/graft-test.sh`.
+
+Setup: Go 1.25.14 with `$GOROOT/src/cmd/objfile` (a copy of `cmd/internal`, which goloader needs). Host built with `-gcflags=all=-l -ldflags=-checklinkname=0`.
+
+### Results (macOS arm64)
+
+- **It works end to end.** Edit the source, run `hotgraft patch -pid N -funcs main.Render ./examples/counter`, and the running program prints the new output on the next tick. Counter, events slice and map are intact, with the same PID.
+- **Stress:** 40 consecutive patches of 4 different bodies while 8 goroutines call `Render` and the GC loops (`GOGC=10`). About 422M calls ran through loaded code, with no crash and correct output from every variant. The new bodies write a host global, call a host function, create closures, and allocate slices and maps.
+- **Latency:** 0.51-0.63 s from save to patched, of which compiling is about 0.4-0.55 s (`go list -export -deps` plus `go tool compile`). The agent side (read object, load, register, redirect) takes 1.5-25 ms; the first patch pays about 12 ms to read the host symbol table.
+- **Panics** in patched code show the right function and `file:line` in the stack trace.
+
+### Bugs found and fixed
+
+1. **goloader skipped the host's `main.*` symbols** because it was built to load a new `main`. Patched code needs the host's globals, so they are registered now.
+2. **MAP_JIT thread mix-up (goloader, darwin/arm64).** `Load` switched one OS thread to JIT write mode and could switch a different one back, when the goroutine migrated between threads. Any goroutine later scheduled on the first thread got SIGBUS on loaded code. Fixed with `runtime.LockOSThread` around `Load`.
+3. **Funcdata at offset 0 read as "absent"**, giving `fatal error: missing stackmap` on the first GC that scanned a patched frame. My `ReadObjFuncs` skipped goloader's segment prelude, which reserves the first word. Fixed.
+4. **Name collisions with per-compile symbols.** `main..stmp_N` (boxed constants) and closures such as `Render.func1` are numbered per compilation, so the patch's names resolved to unrelated host symbols: `Sprintf("%d", 4)` printed 30. The patched package's `pkg..*` symbols and the patched functions' own closures and wrappers are now always loaded from the new object.
+
+### Limitations found
+
+- **Calling a function the host never linked fails.** The linker drops unused code, so a patch that calls, for example, `fmt.Sprint` when the original program never did gets `unresolved symbols: [fmt.Sprint]`. The agent refuses the patch cleanly. Options for later: keep the whole package in dev builds, or load the missing function from its package archive too.
+- Functions to patch are named by hand (`-funcs`). Detecting changed functions is next.
+- Only one package (the one compiled) can change per patch. New functions, type changes and global changes are out of scope, as planned.
+- Not yet tested on Linux. `internal/goloader` builds for Linux, but the agent and loader have only run on macOS arm64.
+
+### Next (week 3)
+
+- Run the week-2 test on Linux arm64 (native container) and real Linux amd64 (CI, manual trigger).
+- Cut compile time: cache the importcfg (`go list` costs a large share) and keep the toolchain warm.
+- Detect changed functions automatically (diff function bodies between the previous and new object).
+- `hotgraft run`: build in dev mode, start the program, watch files, patch on save.
