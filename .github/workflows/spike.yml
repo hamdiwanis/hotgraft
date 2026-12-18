@@ -19,7 +19,6 @@ jobs:
           go-version: "1.25.x"
           cache: false
       - run: go version && uname -m
-      - run: ./scripts/setup-goroot.sh
       - run: go test -count=1 -gcflags=all=-l -v ./internal/trampoline
       - run: FLIPS=20000 ./scripts/soak.sh
       - run: ROUNDS=40 WORKERS=8 ./scripts/graft-test.sh

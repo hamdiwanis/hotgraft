@@ -3,7 +3,7 @@
 
 package reloctype
 
-import "cmd/objfile/obj"
+import "github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/obj"
 
 // copy from $GOROOT/src/cmd/internal/obj/link.go
 const (

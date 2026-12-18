@@ -3,7 +3,7 @@
 
 package obj
 
-import "cmd/objfile/objabi"
+import "github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objabi"
 
 func PathToPrefix(s string) string {
 	str := objabi.PathToPrefix(s)

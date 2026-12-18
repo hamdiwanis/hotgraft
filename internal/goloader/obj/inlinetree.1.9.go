@@ -4,7 +4,7 @@
 package obj
 
 import (
-	"cmd/objfile/goobj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/goobj"
 )
 
 func initInline(objFunc *goobj.Func, Func *FuncInfo, pkgPath string, fd *readAtSeeker) (err error) {

@@ -4,7 +4,7 @@
 package link
 
 import (
-	"cmd/objfile/objabi"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objabi"
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"

@@ -18,7 +18,6 @@ Scope: function bodies only (new helper functions are fine; no type, signature o
 Requires Go 1.25.x, which must also be the toolchain used for the program.
 
 ```sh
-GO=go1.25.14 ./scripts/setup-goroot.sh   # once: makes cmd/objfile available to the vendored loader
 go1.25.14 build -o bin/hotgraft ./cmd/hotgraft
 ./bin/hotgraft run -go go1.25.14 ./examples/counter
 ```

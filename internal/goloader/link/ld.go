@@ -1,7 +1,7 @@
 package link
 
 import (
-	"cmd/objfile/sys"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/sys"
 	"encoding/binary"
 	"errors"
 	"fmt"

@@ -4,7 +4,7 @@
 package tls
 
 import (
-	"cmd/objfile/objabi"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objabi"
 	"runtime"
 )
 

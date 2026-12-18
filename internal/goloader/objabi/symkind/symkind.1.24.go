@@ -3,7 +3,7 @@
 
 package symkind
 
-import "cmd/objfile/objabi"
+import "github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objabi"
 
 // copy from $GOROOT/src/cmd/internal/objabi/symkind.go
 const (

@@ -4,7 +4,7 @@
 package tls
 
 import (
-	"cmd/objfile/sys"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/sys"
 	"fmt"
 	"runtime"
 )

@@ -4,7 +4,7 @@
 package obj
 
 import (
-	"cmd/objfile/goobj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/goobj"
 	"encoding/json"
 	"fmt"
 	"io"

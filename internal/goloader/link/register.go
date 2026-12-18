@@ -1,7 +1,7 @@
 package link
 
 import (
-	"cmd/objfile/objfile"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objfile"
 	"fmt"
 	"os"
 	"reflect"

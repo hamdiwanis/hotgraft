@@ -4,34 +4,25 @@
 package obj
 
 import (
-	"cmd/objfile/sys"
 	"fmt"
 
-	_ "unsafe"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/sys"
+	"golang.org/x/arch/x86/x86asm"
 )
 
-//see:src/cmd/vendor/golang.org/x/arch/x86/x86asm
-type Op uint32
+// hotgraft: upstream copied x86asm's types and found x86asm.decode1 in the
+// host binary by symbol name, which needed the toolchain's disassembler linked
+// in. The public golang.org/x/arch/x86/x86asm module does the same decoding.
+type (
+	Op   = x86asm.Op
+	Inst = x86asm.Inst
+)
 
-// Prefixes is an array of prefixes associated with a single instruction.
-// The prefixes are listed in the same order as found in the instruction:
-// each prefix byte corresponds to one slot in the array. The first zero
-// in the array marks the end of the prefixes.
-type Prefixes [14]Prefix
+// Decode decodes one instruction in 32- or 64-bit mode.
+func Decode(src []byte, mode int) (Inst, error) { return x86asm.Decode(src, mode) }
 
-// A Prefix represents an Intel instruction prefix.
-// The low 8 bits are the actual prefix byte encoding,
-// and the top 8 bits contain distinguishing bits and metadata.
-type Prefix uint16
-
-// An Arg is a single instruction argument,
-// one of these types: Reg, Mem, Imm, Rel.
-type Arg interface {
-	String() string
-	isArg()
-}
-
-func (op Op) String() string { return OpString(op) }
+// AddInstLinkName is kept for upstream callers; nothing needs resolving now.
+func AddInstLinkName(symPtr map[string]uintptr) {}
 
 func MarkReloc(text []byte, relocs []Reloc, offset int, archName string) {
 	pc := 0

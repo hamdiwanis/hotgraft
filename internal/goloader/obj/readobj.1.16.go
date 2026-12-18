@@ -4,10 +4,10 @@
 package obj
 
 import (
-	"cmd/objfile/archive"
-	"cmd/objfile/goobj"
-	"cmd/objfile/obj"
-	"cmd/objfile/objabi"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/archive"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/goobj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/obj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/objabi"
 	"encoding/json"
 	"fmt"
 	"os"

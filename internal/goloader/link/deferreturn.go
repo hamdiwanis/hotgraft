@@ -4,7 +4,7 @@
 package link
 
 import (
-	"cmd/objfile/sys"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/cmd/sys"
 	"fmt"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
