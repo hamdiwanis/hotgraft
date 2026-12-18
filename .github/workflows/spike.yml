@@ -1,0 +1,23 @@
+name: spike
+
+# Manual only for now: run it from the Actions tab or `gh workflow run spike`.
+on:
+  workflow_dispatch:
+
+jobs:
+  trampoline:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - run: go version && uname -m
+      - run: go vet ./... || true
+      - run: go test -count=1 -gcflags=all=-l -v ./internal/trampoline
+      - run: FLIPS=20000 ./scripts/soak.sh
