@@ -48,6 +48,7 @@ type session struct {
 	dir     string
 	builder *build.Builder
 	base    string // object matching the code now running; "" if unknown
+	cgo     bool   // the package uses cgo: changes restart instead of patching
 }
 
 func (s *session) basePath() string {
@@ -66,6 +67,10 @@ func (s *session) outDir() string {
 // baseline compiles the package as it is now and records it as running code.
 func (s *session) baseline() error {
 	res, err := s.builder.Compile(s.dir, s.outDir())
+	if errors.Is(err, build.ErrCgo) {
+		s.cgo = true // every change to it restarts the program
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -82,6 +87,10 @@ var errNeedsRestart = errors.New("change needs a restart")
 // patch compiles the package and patches funcs, or the changed functions if
 // funcs is empty. It returns the patched function names.
 func (s *session) patch(funcs []string) ([]string, error) {
+	if s.cgo {
+		fmt.Printf("  %s uses cgo, which cannot be patched\n", s.dir)
+		return nil, errNeedsRestart
+	}
 	t0 := time.Now()
 	res, err := s.builder.Compile(s.dir, s.outDir())
 	if err != nil {

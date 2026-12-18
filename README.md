@@ -74,12 +74,18 @@ More: [docs/spike-results.md](docs/spike-results.md) has the design, the numbers
 ## Commands
 
 ```
-hgo run [-go GO] [-poll 50ms] PKG [ARGS...]   build, run and hot-patch PKG
-hgo patch -pid PID [-funcs pkg.F,...] PKG     patch an already running program once
-hgo version                                   print the version
+hgo run [flags] PKG [ARGS...]               build, run and hot-patch PKG
+    -go GO            toolchain to build and patch with (default go)
+    -tags T           build tags, as for go build
+    -ldflags F        extra linker flags, e.g. -X main.version=dev
+    -poll D           how often to look for saves (default 20ms)
+hgo patch -pid PID [-funcs pkg.F,...] PKG   patch an already running program once
+hgo version                                 print the version
 ```
 
-`-go` picks the toolchain (default `go`). The program must be built and patched with the same one. `hgo patch` needs the program to import `github.com/hamdiwanis/hotgraft/agent` itself.
+The program must be built and patched with the same toolchain. `hgo patch` needs the program to import `github.com/hamdiwanis/hotgraft/agent` itself.
+
+**Workspaces** (`go.work`) work too: hgo uses a temporary copy of the workspace file with its agent added, and patches code in every module of the workspace. **cgo:** packages with cgo files can't be compiled on their own, so a change to one restarts the program; the rest of the program still patches live. **`-race`** is refused, because patches would not be race-instrumented.
 
 ## Limitations
 
@@ -104,6 +110,7 @@ The end-to-end tests run real programs under hgo and check every edit over HTTP:
 | `TestGraft` | patches a hot function 40 times under the same load |
 | `TestServer` | 24 typical edits to `examples/server`, checking that state survives each patch |
 | `TestNewGlobal` | adds a global, then edits its user: the value must carry on |
+| `TestWorkspace`, `TestBuildFlags`, `TestCgo`, `TestRace` | a `go.work` workspace of two modules, `-tags` and `-ldflags -X`, a cgo main package (restarts), and `-race` (refused) |
 | `TestPoolFull` | fills the code pool and checks that hgo restarts and patching goes on |
 | `TestGoHTTPBin`, `TestGlance` | edits to two open-source programs, cloned unmodified at pinned commits |
 

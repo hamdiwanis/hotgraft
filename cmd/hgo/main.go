@@ -47,7 +47,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `hgo: hot reload for Go programs (https://github.com/hamdiwanis/hotgraft)
 
 usage:
-  hgo run [-go GO] [-poll 50ms] PKG [ARGS...]   build, run and hot-patch PKG
+  hgo run [-go GO] [-tags T] [-ldflags F] PKG [ARGS...]   build, run and hot-patch PKG
   hgo patch -pid PID [-funcs pkg.F,...] PKG     patch a running program once
   hgo version                                   print the version`)
 	os.Exit(2)

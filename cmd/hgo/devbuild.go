@@ -22,12 +22,25 @@ const hotgraftModule = "github.com/hamdiwanis/hotgraft"
 // copy of its go.mod (passed with -modfile) requires it from a local copy of
 // the agent's source. Flags go to every go build and go list for the program,
 // so patches are compiled against exactly what the program was built from.
+//
+// In a go.work workspace, where -modfile is not allowed, a copy of go.work
+// (passed with GOWORK) adds the agent's module instead.
 type devBuild struct {
-	Flags []string
+	Flags []string // for go build and go list
+	Env   []string // for every go command (GOWORK)
 }
 
-func prepareDevBuild(goBin, dir string) (*devBuild, error) {
-	out, err := goOutput(goBin, dir, nil, "list", "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}{{end}}", ".")
+// devOptions are go build flags the user passed to hgo run.
+type devOptions struct {
+	Tags string // -tags
+}
+
+func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
+	var base []string
+	if opts.Tags != "" {
+		base = append(base, "-tags="+opts.Tags)
+	}
+	out, err := goOutput(goBin, dir, nil, append(append([]string{"list"}, base...), "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}{{end}}", ".")...)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +72,7 @@ func prepareDevBuild(goBin, dir string) (*devBuild, error) {
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		return nil, err
 	}
-	b := &devBuild{Flags: []string{"-overlay=" + overlayFile}}
+	b := &devBuild{Flags: append(base, "-overlay="+overlayFile)}
 
 	if modPath == hotgraftModule {
 		return b, nil // hotgraft's own examples: the agent is in the module
@@ -70,6 +83,18 @@ func prepareDevBuild(goBin, dir string) (*devBuild, error) {
 	src, err := extractSource()
 	if err != nil {
 		return nil, err
+	}
+	gowork, err := goOutput(goBin, dir, nil, "env", "GOWORK")
+	if err != nil {
+		return nil, err
+	}
+	if gowork = strings.TrimSpace(gowork); gowork != "" && gowork != "off" {
+		w, err := workspaceCopy(goBin, dir, gowork, src, filepath.Join(work, "go.work"))
+		if err != nil {
+			return nil, fmt.Errorf("workspace: %w", err)
+		}
+		b.Env = []string{"GOWORK=" + w}
+		return b, nil
 	}
 	mod := filepath.Join(work, "go.mod")
 	if err := copyFile(goMod, mod); err != nil {
@@ -163,4 +188,77 @@ func goOutput(goBin, dir string, env []string, args ...string) (string, error) {
 		return "", fmt.Errorf("go %s: %v\n%s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return string(out), nil
+}
+
+// workspaceCopy writes a copy of the workspace file work to dst with every
+// path made absolute and the agent's module (src) added, for GOWORK.
+func workspaceCopy(goBin, dir, work, src, dst string) (string, error) {
+	if err := copyFile(work, dst); err != nil {
+		return "", err
+	}
+	if sum, err := os.ReadFile(work + ".sum"); err == nil {
+		if err := os.WriteFile(dst+".sum", sum, 0o644); err != nil {
+			return "", err
+		}
+	}
+	js, err := goOutput(goBin, dir, nil, "work", "edit", "-json", dst)
+	if err != nil {
+		return "", err
+	}
+	var w struct {
+		Go      string
+		Use     []struct{ DiskPath string }
+		Replace []struct {
+			Old struct{ Path, Version string }
+			New struct{ Path, Version string }
+		}
+	}
+	if err := json.Unmarshal([]byte(js), &w); err != nil {
+		return "", err
+	}
+	root := filepath.Dir(work)
+	abs := func(p string) string {
+		if filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(root, p)
+	}
+	args := []string{"work", "edit"}
+	for _, u := range w.Use {
+		if !filepath.IsAbs(u.DiskPath) {
+			args = append(args, "-dropuse="+u.DiskPath, "-use="+abs(u.DiskPath))
+		}
+	}
+	for _, r := range w.Replace {
+		if r.New.Version == "" && !filepath.IsAbs(r.New.Path) && (strings.HasPrefix(r.New.Path, ".") || strings.HasPrefix(r.New.Path, "/")) {
+			old := r.Old.Path
+			if r.Old.Version != "" {
+				old += "@" + r.Old.Version
+			}
+			args = append(args, "-dropreplace="+old, "-replace="+old+"="+abs(r.New.Path))
+		}
+	}
+	args = append(args, "-use="+src)
+	// The agent's module needs a go line at least as new as its own.
+	if w.Go != "" && versionLess(w.Go, "1.25") {
+		args = append(args, "-go=1.25")
+	}
+	if _, err := goOutput(goBin, dir, nil, append(args, dst)...); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// versionLess compares two go versions of the form 1.N[.M].
+func versionLess(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) && i < len(pb); i++ {
+		var x, y int
+		fmt.Sscan(pa[i], &x)
+		fmt.Sscan(pb[i], &y)
+		if x != y {
+			return x < y
+		}
+	}
+	return len(pa) < len(pb)
 }

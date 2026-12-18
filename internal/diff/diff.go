@@ -173,12 +173,7 @@ func fingerprints(syms map[string]*obj.ObjSymbol, pkgPath string) map[string][32
 			h.Write(buf[:])
 			binary.LittleEndian.PutUint64(buf[:], uint64(r.Add))
 			h.Write(buf[:])
-			target := r.SymName
-			if t, ok := syms[target]; ok && strings.HasPrefix(target, local) && !symkind.IsText(t.Kind) {
-				sum := sha256.Sum256(t.Data)
-				target = "local:" + string(sum[:])
-			}
-			h.Write([]byte(target))
+			h.Write([]byte(relocTarget(syms, local, r.SymName, 0)))
 			h.Write([]byte{0})
 		}
 		var sum [32]byte
@@ -186,6 +181,35 @@ func fingerprints(syms map[string]*obj.ObjSymbol, pkgPath string) map[string][32
 		out[name] = sum
 	}
 	return out
+}
+
+// relocTarget names a relocation target for fingerprinting. Compiler-made
+// local data (pkg..stmp_N, pkg..dict, ...) is numbered per compilation, so it
+// is identified by its content instead: its bytes and, recursively, what it
+// points to. A string literal is reached that way (code -> pkg..stmp_N ->
+// string bytes), so editing it changes the fingerprint even when the length
+// stays the same. Content-addressed symbols (no name, or go:string...) are
+// hashed by content too.
+func relocTarget(syms map[string]*obj.ObjSymbol, local, name string, depth int) string {
+	t, ok := syms[name]
+	if !ok || symkind.IsText(t.Kind) || depth > 8 {
+		return name
+	}
+	if !(strings.HasPrefix(name, local) || name == "" || strings.HasPrefix(name, "go:string") || strings.HasPrefix(name, "go:")) {
+		return name
+	}
+	h := sha256.New()
+	h.Write(t.Data)
+	var buf [8]byte
+	for _, r := range t.Reloc {
+		binary.LittleEndian.PutUint64(buf[:], uint64(r.Offset)<<32|uint64(r.Type)<<16|uint64(r.Size))
+		h.Write(buf[:])
+		binary.LittleEndian.PutUint64(buf[:], uint64(r.Add))
+		h.Write(buf[:])
+		h.Write([]byte(relocTarget(syms, local, r.SymName, depth+1)))
+		h.Write([]byte{0})
+	}
+	return "content:" + string(h.Sum(nil))
 }
 
 // initWrites reports whether the package's init function (or a function it

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,7 +26,13 @@ func runCmd(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	goBin := fs.String("go", "go", "go command used to build and patch")
 	poll := fs.Duration("poll", 20*time.Millisecond, "how often to check files for changes")
+	tags := fs.String("tags", "", "build tags, as for go build")
+	ldflags := fs.String("ldflags", "", "linker flags, as for go build (e.g. -X main.version=dev)")
+	race := fs.Bool("race", false, "not supported: race-instrumented code cannot be patched")
 	_ = fs.Parse(args)
+	if *race {
+		return errors.New("-race is not supported: patches would not be race-instrumented; use go run -race for race testing")
+	}
 	if fs.NArg() < 1 {
 		usage()
 	}
@@ -34,7 +41,7 @@ func runCmd(args []string) error {
 		return err
 	}
 
-	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:],
+	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], opts: devOptions{Tags: *tags}, ldflags: *ldflags,
 		bin: filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-app-%d", os.Getpid()))}
 	defer os.Remove(r.bin)
 	// Catch signals before starting the program: a program started while
@@ -134,15 +141,26 @@ type runner struct {
 	exited          chan error
 	builder         *build.Builder
 	dev             *devBuild
+	opts            devOptions
+	ldflags         string              // the user's, added to hgo's own
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
 }
 
 func (r *runner) build() error {
 	fmt.Fprintf(os.Stderr, "hgo: building %s\n", r.dir)
-	args := append(append(append([]string{"build"}, devFlags...), r.dev.Flags...), "-o", r.bin, ".")
+	flags := slices.Clone(devFlags)
+	if r.ldflags != "" {
+		for i, f := range flags {
+			if strings.HasPrefix(f, "-ldflags=") {
+				flags[i] = f + " " + r.ldflags
+			}
+		}
+	}
+	args := append(append(append([]string{"build"}, flags...), r.dev.Flags...), "-o", r.bin, ".")
 	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
+	b.Env = append(os.Environ(), r.dev.Env...)
 	if err := b.Run(); err != nil {
 		return fmt.Errorf("build failed: %w", err)
 	}
@@ -152,7 +170,7 @@ func (r *runner) build() error {
 // start builds and starts the program, records the baseline object and waits
 // for the agent.
 func (r *runner) start() error {
-	dev, err := prepareDevBuild(r.goBin, r.dir)
+	dev, err := prepareDevBuild(r.goBin, r.dir, r.opts)
 	if err != nil {
 		return err
 	}
@@ -177,9 +195,9 @@ func (r *runner) start() error {
 	}()
 
 	if r.builder == nil {
-		r.builder = &build.Builder{Go: r.goBin, ListFlags: r.dev.Flags}
+		r.builder = &build.Builder{Go: r.goBin, ListFlags: r.dev.Flags, Env: r.dev.Env}
 	}
-	dirs, err := localPackages(r.goBin, r.dir, r.dev.Flags)
+	dirs, err := localPackages(r.goBin, r.dir, r.dev.Flags, r.dev.Env)
 	if err != nil {
 		return err
 	}
@@ -248,9 +266,10 @@ func (r *runner) cleanup() {
 // localPackages returns the directories of the packages the program is built
 // from that belong to its own module: the code a developer edits. hotgraft's
 // agent and what it imports are left out.
-func localPackages(goBin, dir string, flags []string) ([]string, error) {
+func localPackages(goBin, dir string, flags, env []string) ([]string, error) {
 	list := func(args ...string) ([]string, error) {
 		c := exec.Command(goBin, append(append([]string{"list"}, flags...), args...)...)
+		c.Env = append(os.Environ(), env...)
 		c.Dir, c.Stderr = dir, os.Stderr
 		out, err := c.Output()
 		if err != nil {

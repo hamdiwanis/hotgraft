@@ -101,11 +101,18 @@ type Session struct {
 // test ends, and the program is stopped.
 func Start(t *testing.T, moduleDir, pkg, addr string, args ...string) *Session {
 	t.Helper()
+	return StartFlags(t, moduleDir, pkg, addr, nil, args...)
+}
+
+// StartFlags is Start with flags for hgo run itself (-tags, -ldflags, ...).
+func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, args ...string) *Session {
+	t.Helper()
 	s := &Session{t: t, dir: filepath.Join(moduleDir, pkg), lines: make(chan string, 1024),
 		log: new(strings.Builder), base: "http://" + addr}
 	restoreSources(t, s.dir)
 
-	s.cmd = exec.Command(hgo(t), append([]string{"run", "-go", goBin(), pkg}, args...)...)
+	cmdArgs := append(append([]string{"run", "-go", goBin()}, hgoFlags...), pkg)
+	s.cmd = exec.Command(hgo(t), append(cmdArgs, args...)...)
 	s.cmd.Dir, s.cmd.Env = moduleDir, env()
 	out, err := s.cmd.StdoutPipe()
 	if err != nil {

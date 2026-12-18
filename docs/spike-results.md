@@ -199,3 +199,12 @@ Measured on glance's 10,000-line package (Apple M-series, Go 1.27). A patch take
 Saves are noticed sooner too: hgo now polls every 20 ms instead of 50 ms. Noticing a save takes one poll, and confirming the file stopped changing takes another, so this saves up to about 60 ms before the patch even starts.
 
 Correctness fix found on the way: patches are now compiled with `-lang` set from the module's `go` version, as `go build` does. Without it, a module declaring Go 1.21 got Go 1.22's per-iteration loop variables in patched code but not in its build.
+
+## More of go run
+
+- **`-tags` and `-ldflags`** are passed to the build, and `-tags` to every `go list`. Patches are therefore compiled from the same files, and a `-X` value stays set: patched code uses the program's own variable.
+- **Workspaces.** In workspace mode `-modfile` isn't allowed. Instead hgo writes a copy of `go.work` with absolute paths and its agent's module added, and sets `GOWORK` for every go command. The user's `go.work` and `go.mod` files are untouched, and code in any workspace module patches live.
+- **cgo.** A package with cgo files can't be compiled by `go tool compile` alone, because cgo generates part of its Go code during `go build`. A save in such a package restarts the program; other packages still patch.
+- **`-race`** is refused with an explanation.
+
+A bug found on the way: a string literal changed to another of the same length (`"v1"` to `"v2"`) was not seen as a change. Code reaches a string through a per-compilation header symbol (`pkg..stmp_N`). The fingerprint hashed that header's bytes (a pointer slot and the length) but not the string it points to. Local data is now fingerprinted by its content, recursively. `internal/diff/diff_test.go` covers it.
