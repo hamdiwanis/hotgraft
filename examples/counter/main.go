@@ -1,6 +1,7 @@
-// Command counter is the spike's test program: a loop with in-memory state
-// that calls Render on every tick. Week 1 redirects Render to RenderV2, which
-// is already compiled into the binary, and checks that state survives.
+// Command counter is the stress-test program for TestSoak and TestGraft: a
+// loop with in-memory state that calls Render on every tick. It can redirect
+// Render to RenderV2, which is already compiled into the binary, and checks
+// that state survives.
 //
 // Build it in dev mode:
 //
@@ -47,8 +48,8 @@ func mood(n int) string {
 	return [...]string{"calm", "busy", "sleepy"}[n%3]
 }
 
-// Render is the function the spike edits while the program runs. Scripts swap
-// the code between the hotgraft:body markers.
+// Render is the function the tests edit while the program runs. They swap the
+// code between the hotgraft:body markers.
 //
 //go:noinline
 func Render(s *State) string {

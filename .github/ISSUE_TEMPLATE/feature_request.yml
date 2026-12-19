@@ -1,0 +1,20 @@
+name: Feature request
+description: A change that should patch live but restarts, or something hgo should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The edit or workflow, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Alternatives you've tried, links, examples.

@@ -1,0 +1,40 @@
+# Memory and safety
+
+## The code pool
+
+Loaded code must sit within direct-call range of the program's code: ±128 MiB for an arm64 `BL`, ±2 GiB for an amd64 `CALL`. Far calls would need extra instructions, and those break Go's assumptions about preemption and stack growth.
+
+So the agent reserves a **48 MiB array in the program's own BSS**. It costs no file size and no memory until used, and the linker places it right after the code. On first use its pages are replaced with memory that can be made executable. Every patch takes one 16 KiB page, which gives **about 3,000 patches per run**.
+
+When the pool fills, the agent refuses the patch and asks for a restart; `hgo run` restarts the program and the pool starts empty again.
+
+## Why old code is never freed
+
+A loaded module could only be freed once nothing uses its code or data any more:
+
+- no goroutine is running in it or will return into it,
+- no closure or method value it created is stored anywhere,
+- no string, type or itab it holds is referenced from the heap.
+
+The Go garbage collector doesn't track memory outside its heap, so proving all that would mean scanning every stack, global and heap object ourselves. A mistake would crash the program much later, far from its cause. For a development tool, a bounded pool and an automatic restart are the safer trade.
+
+## Running code is never hurt
+
+- A goroutine inside an old function when it is patched keeps running the old code, which stays valid.
+- The jump is written with the world stopped (or, on Apple silicon, by swapping the whole page atomically), so no goroutine is ever caught in a half-written instruction.
+- Patched code is registered with the runtime before any jump points to it, so the GC and stack unwinder know about it before it can run.
+
+The end-to-end tests check this under load: 20,000 redirects while 8 goroutines call the function and the GC runs constantly, and 40 consecutive patches of a hot function. See [Testing](../project/testing.md).
+
+## The agent's socket
+
+Anyone who can connect to the agent can load code into your program. The socket therefore lives in a folder only you can open:
+
+- `$XDG_RUNTIME_DIR/hotgraft` when that's set (Linux desktop and SSH sessions set it, private to you), otherwise
+- `hotgraft-<uid>` in the temp directory.
+
+The agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting.
+
+## Development only
+
+Dev builds run without inlining, which makes them slower than release builds, and they let the agent load code. Don't ship them, and don't run the agent in production. A program that imports the agent can switch it off with `HOTGRAFT=off`.

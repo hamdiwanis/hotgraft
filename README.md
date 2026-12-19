@@ -1,15 +1,30 @@
-<p align="center"><img src="docs/assets/logo.svg" alt="hotgraft" width="480"></p>
+<p align="center">
+  <a href="https://hamdiwanis.github.io/hotgraft/">
+    <img src="docs/assets/logo.svg" alt="hotgraft" width="440">
+  </a>
+</p>
+
+<h3 align="center">Hot reload for Go</h3>
 
 <p align="center">
-  <b>Hot reload for Go.</b> Save a file and your running program picks up the new code in about 50 ms,<br>
+  Save a file and your running program picks up the new code in about 50 ms,<br>
   with every goroutine, connection and in-memory value still in place.
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/hamdiwanis/hotgraft/actions/workflows/ci.yml"><img src="https://github.com/hamdiwanis/hotgraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/hamdiwanis/hotgraft/releases/latest"><img src="https://img.shields.io/github/v/release/hamdiwanis/hotgraft?color=ff7900" alt="Release"></a>
+  <a href="https://pkg.go.dev/github.com/hamdiwanis/hotgraft"><img src="https://pkg.go.dev/badge/github.com/hamdiwanis/hotgraft.svg" alt="Go Reference"></a>
   <img src="https://img.shields.io/badge/go-1.25%20%7C%201.26%20%7C%201.27-00ADD8" alt="Go 1.25, 1.26, 1.27">
-  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20(amd64%2C%20arm64)-lightgrey" alt="Platforms">
-  <img src="https://img.shields.io/badge/status-alpha-orange" alt="Status: alpha">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+</p>
+
+<p align="center">
+  <a href="https://hamdiwanis.github.io/hotgraft/"><b>Documentation</b></a> ·
+  <a href="https://hamdiwanis.github.io/hotgraft/getting-started/">Getting started</a> ·
+  <a href="https://hamdiwanis.github.io/hotgraft/internals/how-it-works/">How it works</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 ---
@@ -23,103 +38,121 @@ patched main.(*Server).hello: compile 36ms, cached, diff 1ms, apply 5ms, total 4
 hgo: 1 function(s) live in 44ms
 ```
 
-Tools like `air` or `watchexec` rebuild and restart your program on every save. That's simple and safe, but each restart throws away whatever the program had built up: caches, sessions, websocket connections, a game's world, the state you clicked through to reach a bug. **hotgraft patches the running process instead.** It compiles only the package you changed, loads the new function bodies into the program, and redirects the old ones to them.
+## Why hotgraft?
 
-## Quick start
+Restart-on-save tools rebuild and restart your program on every change. That's simple, but each restart throws away whatever the program had built up: caches, sessions, open connections, a game's world, the state you clicked through to reach a bug.
 
-Requires Go 1.25, 1.26 or 1.27, on macOS or Linux (amd64 or arm64).
+**hotgraft patches the running process instead.** It compiles only the package you changed, loads the new function bodies into the program, and points the old functions at them.
+
+| | Restart on save | **hotgraft** |
+|---|---|---|
+| Save to running new code | a full build and startup | **40–100 ms** typical |
+| In-memory state, connections, goroutines | lost | **kept** |
+| Process | new PID | **same PID** |
+| Changes it can't patch (a struct's layout) | restart | restart, automatically |
+
+## Features
+
+- **Fast.** One package compile, a function-level diff and a few milliseconds to load: most patches land in 40–100 ms.
+- **State survives.** Same process, same goroutines, same sockets and caches. Only the code changes.
+- **Zero setup.** `hgo run` instead of `go run`. Your source files, `go.mod` and `go.work` are never modified.
+- **Real Go.** Methods, closures (even ones built at startup), generics, constants, new functions, new imports, new globals, and code in any package of your module or workspace.
+- **Never worse than a restart.** When a change can't be patched, hgo says why and restarts the program for you.
+- **Runtime-aware.** Patched code is registered with the Go runtime: stack traces, `panic`/`recover`, profilers and the GC all work in it.
+- **Tested hard.** 20,000 live redirects under load, real open-source programs edited unmodified, and the full suite on every platform and Go version in CI.
+
+## Installation
 
 ```sh
 go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest
+```
+
+Requires Go 1.25, 1.26 or 1.27.
+
+## Quick start
+
+```sh
 cd your/module
 hgo run ./cmd/yourapp [args...]
 ```
 
-Then edit and save. Your program needs no changes: hgo adds its agent to the dev build through `go build -overlay` and a temporary copy of your `go.mod`. Your files and `go.mod` are never touched.
-
-To see it on something visual, try the coloured Game of Life in this repo:
+Edit any function, save, and the running program uses the new code. To try it on something visual, run the Game of Life demo from this repository and change its `Rule` function while it runs:
 
 ```sh
 git clone https://github.com/hamdiwanis/hotgraft && cd hotgraft
 hgo run ./examples/life
 ```
 
-Change `Rule` in `examples/life/main.go` (try `return n == 3 || n == 6`), or `Glyph` or `Title`, and save. The new rule takes over mid-game, and the board keeps evolving.
+`hgo run` also accepts `-tags` and `-ldflags`, and works inside `go.work` workspaces. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli/).
 
-## What patches live, what restarts
+## What patches live
 
 | Change | Result |
 |---|---|
-| Function and method bodies, closures, anonymous structs, `defer`/`recover` | live |
-| Generic functions and methods of generic types | live |
-| Constants (every function using them is re-patched) | live |
-| New functions and methods, new calls into std or module packages | live |
-| New global variables with a constant or zero initial value (they keep their value across later patches) | live |
-| Imports of packages the program never linked, including ones with `init` code (it runs once, as at startup) | live |
-| Code running in background goroutines, and middleware closures built at startup | live (next call) |
-| New or changed struct fields, new globals whose initial value is computed (`var x = f()`) | **automatic restart** |
-| Compile errors | shown; the program keeps running the last good code |
+| Function and method bodies, closures, generics, constants | ✅ live |
+| New functions, new imports (including packages with `init`), new globals with a constant value | ✅ live |
+| Code in any package of your module or workspace | ✅ live |
+| New or changed struct fields, globals with a computed initial value, cgo packages | 🔄 automatic restart |
+| Compile errors | ⚠️ shown; the program keeps running the last good code |
 
-hgo restarts by itself when it must, so `hgo run` is never worse than a restart-on-save tool. Each restart is reported in one line. The details: [docs/real-app-trial.md](docs/real-app-trial.md) (22 typical edits) and [docs/third-party-trial.md](docs/third-party-trial.md) (go-httpbin and glance, unmodified).
+Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live/).
 
 ## How it works
 
-1. **Dev build.** `hgo run` builds with inlining off (`-gcflags=all=-l`), so every call goes through the function it names. A small agent in the program listens on a local socket.
-2. **Compile on save.** hgo watches your module's packages. On a save it recompiles the changed package with `go tool compile` against the program's own export data, and compares the object code with the last version, function by function.
-3. **Load.** The agent links the changed functions into the running process with a modified copy of [goloader](https://github.com/pkujhd/goloader). The new code resolves its calls to the program's own functions and globals, so it shares their state. The new code is also registered with the runtime, so stack traces, the GC and `panic`/`recover` work in patched code.
-4. **Redirect.** The first instruction of each old function becomes a jump to the new one: one `B` on arm64, one `JMP` on amd64. On amd64 the jump is written with the world stopped, so no goroutine is paused inside the bytes being replaced. On Apple silicon the page is swapped atomically, since a page there is never writable and executable at once. Goroutines in the middle of the old code are never hurt.
-
-More: [docs/spike-results.md](docs/spike-results.md) has the design, the numbers and the bugs found along the way.
-
-## Commands
-
-```
-hgo run [flags] PKG [ARGS...]               build, run and hot-patch PKG
-    -go GO            toolchain to build and patch with (default go)
-    -tags T           build tags, as for go build
-    -ldflags F        extra linker flags, e.g. -X main.version=dev
-    -poll D           how often to look for saves (default 20ms)
-hgo patch -pid PID [-funcs pkg.F,...] PKG   patch an already running program once
-hgo version                                 print the version
+```mermaid
+flowchart LR
+    A[save] --> B["go tool compile<br/>(changed package only)"]
+    B --> C["diff against<br/>running code"]
+    C -->|changed functions| D["agent loads them<br/>into the process"]
+    D --> E["old functions<br/>jump to new code"]
+    C -->|type layout changed| F[rebuild and restart]
 ```
 
-The program must be built and patched with the same toolchain. `hgo patch` needs the program to import `github.com/hamdiwanis/hotgraft/agent` itself.
+1. **Dev build.** `hgo run` builds your program with inlining off and adds a small agent through `go build -overlay`, without touching your files.
+2. **Compile on save.** The changed package is compiled on its own against your program's own dependencies, typically in 30–50 ms.
+3. **Diff.** Function-level fingerprints of the machine code find exactly what changed, and decide when a restart is needed instead.
+4. **Load.** The agent links the new code into the process (using a modified [goloader](https://github.com/pkujhd/goloader)), resolving every reference to the program's own globals and functions, and registers it with the runtime.
+5. **Redirect.** Each old function's first instruction becomes a jump to the new code, written so that no running goroutine is ever caught mid-instruction.
 
-**Workspaces** (`go.work`) work too: hgo uses a temporary copy of the workspace file with its agent added, and patches code in every module of the workspace. **cgo:** packages with cgo files can't be compiled on their own, so a change to one restarts the program; the rest of the program still patches live. **`-race`** is refused, because patches would not be race-instrumented.
+The full story: [How it works](https://hamdiwanis.github.io/hotgraft/internals/how-it-works/) and [Memory and safety](https://hamdiwanis.github.io/hotgraft/internals/memory-and-safety/).
 
-## Limitations
+## Platform support
 
-- **Development only.** Dev builds turn off inlining, and loaded code is never freed: a patch takes one 16 KiB page, so a process takes about 3,000 patches before hgo restarts it. Don't use it on production processes.
-- **Go 1.25–1.27.** Each Go release changes the object format a little. A new release needs a small generated table (see [internal/goloader/toolchain](internal/goloader/toolchain/README.md)).
-- **Platforms.** macOS and Linux, on amd64 and arm64. Not Windows yet: see [docs/platforms.md](docs/platforms.md).
-- **Not live yet:** type layout changes and new globals with a computed initial value restart the program. Assembly functions are not patched.
+| | amd64 | arm64 |
+|---|---|---|
+| **Linux** | ✅ | ✅ |
+| **macOS** | ✅ Intel | ✅ Apple silicon |
+| **Windows** | planned | planned |
 
-## Tests
+Every supported combination runs the full test suite in CI with Go 1.25, 1.26 and 1.27. See [Platforms](https://hamdiwanis.github.io/hotgraft/internals/platforms/).
 
-```sh
-go test ./...                               # unit tests
-go test -tags e2e -v ./e2e                  # end to end: real programs under hgo
-GO=go1.26.12 go test -tags e2e -v ./e2e     # with another toolchain
-```
+## Documentation
 
-The end-to-end tests run real programs under hgo and check every edit over HTTP:
-
-| Test | What it does |
+| | |
 |---|---|
-| `TestSoak` | flips a trampoline 20,000 times while 8 goroutines call the function and the GC runs |
-| `TestGraft` | patches a hot function 40 times under the same load |
-| `TestServer` | 24 typical edits to `examples/server`, checking that state survives each patch |
-| `TestNewGlobal` | adds a global, then edits its user: the value must carry on |
-| `TestWorkspace`, `TestBuildFlags`, `TestCgo`, `TestRace` | a `go.work` workspace of two modules, `-tags` and `-ldflags -X`, a cgo main package (restarts), and `-race` (refused) |
-| `TestPoolFull` | fills the code pool and checks that hgo restarts and patching goes on |
-| `TestGoHTTPBin`, `TestGlance` | edits to two open-source programs, cloned unmodified at pinned commits |
+| [Getting started](https://hamdiwanis.github.io/hotgraft/getting-started/) | Install, first patch, using it on your project |
+| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects/) | Workspaces, build tags, `-ldflags`, cgo, embedded files |
+| [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli/) | Every flag, message and environment variable |
+| [Troubleshooting](https://hamdiwanis.github.io/hotgraft/guide/troubleshooting/) | When an edit doesn't show up, or something restarts |
+| [Internals](https://hamdiwanis.github.io/hotgraft/internals/how-it-works/) | Loading, redirecting, the code pool, Go version support |
 
-`HOTGRAFT_FLIPS`, `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION` (graft soak, in seconds) and `HOTGRAFT_E2E_REPORT` (a markdown file for the results) adjust them. CI runs the suite on macOS (Apple silicon and Intel), Linux amd64 and Linux arm64 with each supported Go version.
+## Status
+
+hotgraft is **alpha** and meant for development only: dev builds run without inlining, and patched code is never freed (a process holds about 3,000 patches before hgo restarts it). Don't use it on production processes.
+
+On the roadmap: Windows support, patching globals with computed initial values, and watching edits to embedded files.
 
 ## Contributing
 
-Issues and pull requests are welcome. Bug reports are most useful with the `hgo` output and a small program that shows the problem. Run `go test ./...` and the e2e suite before sending a change.
+Bug reports, fixes and tests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
+
+```sh
+go test ./internal/build ./internal/diff ./internal/proto
+go test -tags e2e -v ./e2e      # end to end: real programs, real edits
+```
 
 ## License
 
-[Apache-2.0](LICENSE). `internal/goloader` is a modified copy of [pkujhd/goloader](https://github.com/pkujhd/goloader) (Apache-2.0), and `internal/goloader/toolchain` is generated from the Go sources (BSD-3-Clause). See [NOTICE](NOTICE).
+hotgraft is licensed under the [Apache License 2.0](LICENSE).
+
+It includes a modified copy of [pkujhd/goloader](https://github.com/pkujhd/goloader) (Apache-2.0) and code from the [Go](https://go.dev) toolchain and `golang.org/x/arch` (BSD-3-Clause). See [NOTICE](NOTICE).

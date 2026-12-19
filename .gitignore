@@ -30,3 +30,6 @@ go.work.sum
 *.swp
 .DS_Store
 __pycache__/
+
+# Docs site build output
+/site/

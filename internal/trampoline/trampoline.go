@@ -1,9 +1,8 @@
 // Package trampoline redirects calls from one Go function to another by
 // overwriting the first instructions of the old function with a jump.
 //
-// It is the week-1 piece of the feasibility spike: the target function must
-// not be inlined (build with -gcflags=all=-l or mark it //go:noinline), and
-// both functions must have the same signature.
+// The target function must not be inlined (build with -gcflags=all=-l or
+// mark it //go:noinline), and both functions must have the same signature.
 package trampoline
 
 import (

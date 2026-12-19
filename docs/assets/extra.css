@@ -1,0 +1,35 @@
+:root {
+  --md-primary-fg-color: #ff7900;
+  --md-primary-fg-color--light: #ff9a3d;
+  --md-primary-fg-color--dark: #d86400;
+  --md-accent-fg-color: #ff7900;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #ff7900;
+  --md-accent-fg-color: #ffa04d;
+}
+
+.hg-hero {
+  text-align: center;
+  margin: 1.5rem 0 2rem;
+}
+
+.hg-hero img {
+  max-width: 460px;
+  width: 100%;
+}
+
+.hg-hero .hg-tagline {
+  font-size: 1.25rem;
+  margin: 0.8rem 0 1.4rem;
+}
+
+.md-typeset .grid.cards > ul > li {
+  border-radius: 8px;
+}
+
+/* The home page's logo is its title. */
+.md-content__inner:has(.hg-hero) > h1:first-of-type {
+  display: none;
+}

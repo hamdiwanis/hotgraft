@@ -1,0 +1,54 @@
+name: Bug report
+description: Something patched wrongly, crashed, or didn't work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Security problems: please use [private reporting](https://github.com/hamdiwanis/hotgraft/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you edited, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: hgo output
+      description: Run with `HOTGRAFT_VERBOSE=1` if you can.
+      render: console
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest program and edit that show it
+      description: A short program, or a public repository and the edit.
+  - type: input
+    id: hgo
+    attributes:
+      label: hgo version
+      placeholder: hgo v0.2.0
+    validations:
+      required: true
+  - type: input
+    id: go
+    attributes:
+      label: go version
+      placeholder: go version go1.27.5 darwin/arm64
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS, Apple silicon
+        - macOS, Intel
+        - Linux, amd64
+        - Linux, arm64
+        - Other
+    validations:
+      required: true
