@@ -1,103 +1,72 @@
 <script setup lang="ts">
-// The mascot drawn inline so its head burns. Behind the head, three copies
-// of its flame shape (deep red, orange, yellow-white) are pushed around by
-// noise that scrolls upward, the way heat rises, so their edges lick and
-// tear like fire. The head flickers and sways from its base, and embers
-// and a pulsing glow rise from it.
+// The mascot drawn inline so its flame moves like a cartoon flame. The head
+// stays still; above it the flame is cut into stacked bands, each nested in
+// the one below. Every band sways a little from its own base, slightly later
+// than the one below, so the bends add up: the tips swing furthest and
+// follow through, like a flame in an animated film.
 import raw from '../../public/mascot.svg?raw'
 
 const path = (id: string) => raw.match(new RegExp(`id="${id}"[^>]* d="([^"]+)"`))![1]
 const head = path('mascot')
 const face = path('face')
-const place = 'translate(30 30) scale(1.15)'
 
-// Embers: [left %, delay s, duration s, size px, drift px, hue].
-const embers = Array.from({ length: 4 }, (_, i) => {
-  const r = (n: number) => ((i * 9301 + n * 49297) % 233280) / 233280
-  return [
-    30 + r(1) * 42,
-    r(2) * 6,
-    4 + r(3) * 3,
-    2 + Math.round(r(4) * 5),
-    -30 + r(5) * 60,
-    r(6) > 0.6 ? 'hot' : r(6) > 0.25 ? 'warm' : 'red',
-  ] as const
-})
+const cx = 163 // the flame's centre line, in the logo's own coordinates
+const dur = 2.4 // seconds for one full sway, left and back
+const spline = '0.45 0 0.55 1' // ease in and out
+
+// Bands bottom to top: base and top edge (the face starts at y=183),
+// sway angle in degrees, vertical stretch, and how far behind the band below.
+const bands = [
+  { lo: 178, hi: 140, skew: 1.6, stretch: 1.015, lag: 0 },
+  { lo: 140, hi: 100, skew: 2.6, stretch: 1.03, lag: 0.18 },
+  { lo: 100, hi: 55, skew: 3.6, stretch: 1.05, lag: 0.36 },
+  { lo: 55, hi: -40, skew: 5, stretch: 1.07, lag: 0.54 },
+]
+
+const piece = (clip: string) => `<path d="${head}" fill="#FF7900" fill-rule="evenodd" clip-path="url(#${clip})"/>`
+
+// band i, with every band above it nested inside: pivot at its base, sway
+// (skewX) and stretch (scale), then draw its slice of the flame.
+function band(i: number): string {
+  if (i === bands.length) return ''
+  const b = bands[i]
+  const begin = `-${b.lag}s`
+  const sway = `<animateTransform attributeName="transform" type="skewX" dur="${dur}s" begin="${begin}" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.25;0.5;0.75;1" keySplines="${spline};${spline};${spline};${spline}" values="0;${-b.skew};0;${b.skew};0"/>`
+  const stretch = `<animateTransform attributeName="transform" type="scale" dur="${dur / 2}s" begin="${begin}" repeatCount="indefinite" calcMode="spline" keyTimes="0;0.5;1" keySplines="${spline};${spline}" values="1 1;1 ${b.stretch};1 1"/>`
+  return `<g transform="translate(${cx} ${b.lo})"><g>${sway}<g>${stretch}<g transform="translate(${-cx} ${-b.lo})">${piece(`hg-band-${i}`)}${band(i + 1)}</g></g></g></g>`
+}
+
+const clips =
+  `<clipPath id="hg-base" clipPathUnits="userSpaceOnUse"><rect x="-50" y="${bands[0].lo}" width="450" height="400"/></clipPath>` +
+  // 0.6 of overlap so no hairline shows at a seam
+  bands
+    .map((b, i) => `<clipPath id="hg-band-${i}" clipPathUnits="userSpaceOnUse"><rect x="-80" y="${b.hi}" width="510" height="${b.lo - b.hi + 0.6}"/></clipPath>`)
+    .join('')
+
+const svg =
+  `<defs>${clips}</defs>` +
+  `<g transform="translate(30 30) scale(1.15)">` +
+  `<path d="${face}" fill="#FFFFFF"/>` +
+  piece('hg-base') +
+  band(0) +
+  `</g>`
+
+// Embers: [left %, delay s, duration s, size px, drift px].
+const embers = [
+  [44, 0, 4.6, 4, -14],
+  [56, 1.6, 5.2, 3, 12],
+  [50, 3.1, 4.8, 4, -6],
+]
 </script>
 
 <template>
   <div class="hero-mascot">
     <div class="glow" />
-    <div class="glow core" />
-    <svg class="flame" viewBox="-30 -90 500 590" role="img" aria-label="hotgraft mascot">
-      <defs>
-        <!-- Rising noise: the turbulence is scrolled up, then bends the shape. -->
-        <filter id="hg-fire-1" x="-25%" y="-45%" width="150%" height="170%">
-          <feTurbulence type="fractalNoise" baseFrequency="0.011 0.028" numOctaves="3" seed="2" stitchTiles="stitch" result="n" />
-          <feOffset in="n" dy="0" result="m">
-            <animate attributeName="dy" from="0" to="-600" dur="11s" repeatCount="indefinite" />
-          </feOffset>
-          <feDisplacementMap in="SourceGraphic" in2="m" scale="12" xChannelSelector="R" yChannelSelector="G" />
-          <feGaussianBlur stdDeviation="4" />
-        </filter>
-        <filter id="hg-fire-2" x="-25%" y="-45%" width="150%" height="170%">
-          <feTurbulence type="fractalNoise" baseFrequency="0.016 0.04" numOctaves="3" seed="7" stitchTiles="stitch" result="n" />
-          <feOffset in="n" dy="0" result="m">
-            <animate attributeName="dy" from="0" to="-600" dur="9s" repeatCount="indefinite" />
-          </feOffset>
-          <feDisplacementMap in="SourceGraphic" in2="m" scale="8" xChannelSelector="R" yChannelSelector="G" />
-          <feGaussianBlur stdDeviation="2" />
-        </filter>
-        <filter id="hg-fire-3" x="-25%" y="-45%" width="150%" height="170%">
-          <feTurbulence type="fractalNoise" baseFrequency="0.022 0.055" numOctaves="2" seed="13" stitchTiles="stitch" result="n" />
-          <feOffset in="n" dy="0" result="m">
-            <animate attributeName="dy" from="0" to="-600" dur="4.5s" repeatCount="indefinite" />
-          </feOffset>
-          <feDisplacementMap in="SourceGraphic" in2="m" scale="10" xChannelSelector="R" yChannelSelector="G" />
-          <feGaussianBlur stdDeviation="1" />
-        </filter>
-        <linearGradient id="hg-fire-red" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0" stop-color="#ff3d00" />
-          <stop offset="0.6" stop-color="#ff5a00" />
-          <stop offset="1" stop-color="#d81e00" stop-opacity="0.15" />
-        </linearGradient>
-        <linearGradient id="hg-fire-orange" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0" stop-color="#ffb020" />
-          <stop offset="0.55" stop-color="#ff8a00" />
-          <stop offset="1" stop-color="#ff5a00" stop-opacity="0.3" />
-        </linearGradient>
-        <linearGradient id="hg-fire-yellow" x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0" stop-color="#fff3b0" />
-          <stop offset="0.5" stop-color="#ffd24d" />
-          <stop offset="1" stop-color="#ffb020" stop-opacity="0.2" />
-        </linearGradient>
-        <radialGradient id="hg-head-heat" cx="0.5" cy="0.85" r="0.8">
-          <stop offset="0" stop-color="#ffcf4d" stop-opacity="0.3" />
-          <stop offset="1" stop-color="#ffcf4d" stop-opacity="0" />
-        </radialGradient>
-      </defs>
-
-      <g class="tongue red" filter="url(#hg-fire-1)">
-        <path :d="head" :transform="place" fill="url(#hg-fire-red)" />
-      </g>
-      <g class="tongue orange" filter="url(#hg-fire-2)">
-        <path :d="head" :transform="place" fill="url(#hg-fire-orange)" />
-      </g>
-      <g class="tongue yellow" filter="url(#hg-fire-3)">
-        <path :d="head" :transform="place" fill="url(#hg-fire-yellow)" />
-      </g>
-
-      <g class="head">
-        <path :d="face" :transform="place" fill="#FFFFFF" />
-        <path :d="head" :transform="place" fill="#FF7900" fill-rule="evenodd" />
-        <path class="heat" :d="head" :transform="place" fill="url(#hg-head-heat)" fill-rule="evenodd" />
-      </g>
-    </svg>
+    <svg class="flame" viewBox="-12 -30 466 514" role="img" aria-label="hotgraft mascot" v-html="svg" />
     <span
       v-for="(e, i) in embers"
       :key="i"
       class="ember"
-      :class="e[5]"
       :style="{
         left: e[0] + '%',
         animationDelay: e[1] + 's',
@@ -114,113 +83,53 @@ const embers = Array.from({ length: 4 }, (_, i) => {
 .hero-mascot {
   position: relative;
   width: 250px;
-  height: 295px;
+  height: 276px;
 }
 @media (min-width: 960px) {
-  .hero-mascot { width: 340px; height: 400px; }
+  .hero-mascot { width: 340px; height: 375px; }
 }
 .flame {
   position: relative;
   width: 100%;
   height: 100%;
   overflow: visible;
+  filter: drop-shadow(0 14px 26px rgba(255, 98, 0, 0.3));
   animation: float 6s ease-in-out infinite;
 }
-.flame g {
-  transform-box: fill-box;
-  transform-origin: 50% 100%;
-}
-
-/* The head sways from its base and its heat flickers. */
-.head {
-  animation: sway 6s ease-in-out infinite;
-  filter: drop-shadow(0 0 14px rgba(255, 110, 0, 0.4));
-}
-.heat {
-  mix-blend-mode: screen;
-  animation: heat-fade 3.5s ease-in-out infinite;
-}
-
-/* Tongues of fire, each licking upward at its own pace. */
-.tongue.red { opacity: 0.22; animation: lick-red 3.2s ease-in-out infinite; }
-.tongue.orange { opacity: 0.35; animation: lick-orange 2.4s ease-in-out infinite; }
-.tongue.yellow { display: none; opacity: 0.4; animation: lick-yellow 1.8s ease-in-out infinite; mix-blend-mode: screen; }
-
-/* Light thrown on the page */
 .glow {
   position: absolute;
-  inset: 10% 2% 0;
+  inset: 14% 6% 2%;
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 60%, rgba(255, 98, 0, 0.6), rgba(255, 150, 30, 0.18) 55%, transparent 72%);
+  background: radial-gradient(circle at 50% 60%, rgba(255, 110, 0, 0.5), rgba(255, 160, 40, 0.14) 55%, transparent 72%);
   filter: blur(42px);
-  animation: flicker 5s ease-in-out infinite;
+  animation: breathe 4.8s ease-in-out infinite;
 }
-.glow.core {
-  inset: 35% 22% 10%;
-  background: radial-gradient(circle, rgba(255, 210, 90, 0.55), transparent 70%);
-  filter: blur(28px);
-  animation: flicker 3.6s ease-in-out infinite reverse;
-}
-
-/* Embers rise, drift, cool and fade. */
 .ember {
   position: absolute;
-  bottom: 50%;
+  top: 18%;
   border-radius: 50%;
+  background: radial-gradient(circle, #ffe3a0, #ff8a00 60%, transparent 72%);
   opacity: 0;
   pointer-events: none;
   animation-name: rise;
-  animation-timing-function: cubic-bezier(0.3, 0.6, 0.5, 1);
+  animation-timing-function: ease-out;
   animation-iteration-count: infinite;
-  z-index: 2;
 }
-.ember.hot { background: radial-gradient(circle, #fffbe0, #ffd24d 50%, transparent 72%); box-shadow: 0 0 8px 2px rgba(255, 210, 77, 0.6); }
-.ember.warm { background: radial-gradient(circle, #ffd27a, #ff7900 60%, transparent 72%); box-shadow: 0 0 6px 1px rgba(255, 121, 0, 0.5); }
-.ember.red { background: radial-gradient(circle, #ff8a3d, #e03000 60%, transparent 72%); }
-
 @keyframes float {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-10px); }
+  50% { transform: translateY(-8px); }
 }
-@keyframes sway {
-  0%, 100% { transform: skewX(0deg) scale(1, 1); }
-  50% { transform: skewX(-0.3deg) scale(1, 1.004); }
-}
-@keyframes lick-red {
-  0%, 100% { transform: scale(1.035, 1.045) skewX(0deg); }
-  50% { transform: scale(1.03, 1.065) skewX(-0.6deg); }
-}
-@keyframes lick-orange {
-  0%, 100% { transform: scale(1.018, 1.022) skewX(0deg); }
-  50% { transform: scale(1.015, 1.04) skewX(0.5deg); }
-}
-@keyframes lick-yellow {
-  0%, 100% { transform: scale(0.94, 0.97) translateY(-1%) skewX(-0.5deg); }
-  50% { transform: scale(0.93, 1.01) translateY(-2%) skewX(0.8deg); }
-}
-@keyframes heat {
-  0% { opacity: 0.9; }
-  20% { opacity: 0.6; }
-  35% { opacity: 1; }
-  60% { opacity: 0.7; }
-  80% { opacity: 0.95; }
-}
-@keyframes heat-fade {
-  0%, 100% { filter: brightness(1); }
-  50% { filter: brightness(1.03); }
-}
-@keyframes flicker {
+@keyframes breathe {
   0%, 100% { opacity: 0.8; transform: scale(1); }
-  50% { opacity: 0.88; transform: scale(1.01); }
+  50% { opacity: 0.95; transform: scale(1.04); }
 }
 @keyframes rise {
   0% { opacity: 0; transform: translate(0, 0) scale(1); }
-  10% { opacity: 0.6; }
-  50% { transform: translate(calc(var(--drift) * 0.2), -65px) scale(0.8); }
-  100% { opacity: 0; transform: translate(calc(var(--drift) * 0.5), -130px) scale(0.2); }
+  15% { opacity: 0.7; }
+  100% { opacity: 0; transform: translate(var(--drift), -90px) scale(0.3); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .flame, .flame g, .glow, .heat { animation: none; }
-  .tongue, .ember { display: none; }
+  .flame, .glow { animation: none; }
+  .ember { display: none; }
 }
 </style>
