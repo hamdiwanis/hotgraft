@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
@@ -82,6 +83,16 @@ func serve(ln net.Listener) {
 				return
 			}
 			_ = json.NewEncoder(c).Encode(Apply(req))
+			// Close only once hgo has read the response and hung up. The
+			// decoder can leave bytes unread (the newline after the
+			// request), and on Windows closing a socket with unread data
+			// resets the connection, which can discard the response
+			// before hgo reads it.
+			if uc, ok := c.(*net.UnixConn); ok {
+				_ = uc.CloseWrite()
+			}
+			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_, _ = io.Copy(io.Discard, c)
 		}()
 	}
 }
