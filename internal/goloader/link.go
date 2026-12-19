@@ -5,6 +5,7 @@ import (
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/link"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/mmap"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
 )
 
 type Linker link.Linker
@@ -81,3 +82,8 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, runInit)
 	return (*Linker)(linker), needInit, err
 }
+
+// PathToPrefix is the symbol-name prefix of a package path: the compiler
+// escapes some characters, such as a dot in the last element ("yaml%2ev3").
+// A hotgraft addition.
+func PathToPrefix(pkgPath string) string { return obj.PathToPrefix(pkgPath) }

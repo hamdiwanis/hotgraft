@@ -62,6 +62,10 @@ type CodeModule struct {
 	// hotgraft addition): later modules must link to these copies, or each
 	// patch would start from a fresh, zeroed variable.
 	Globals   map[string]uintptr
+	// Types holds the type descriptors and itabs placed in this module (a
+	// hotgraft addition), for the same reason: a type a later patch loads
+	// again would be a different type to the runtime.
+	Types     map[string]uintptr
 	stringMap map[string]*string
 	module    *moduledata
 }
@@ -441,6 +445,8 @@ func (linker *Linker) addSymbolMap(symPtr map[string]uintptr, codeModule *CodeMo
 			symbolMap[name] = uintptr(sym.Offset + segment.dataBase)
 			if isGlobalVar(sym) {
 				codeModule.Globals[sym.Name] = symbolMap[name]
+			} else if isTypeName(sym.Name) || isItabName(sym.Name) {
+				codeModule.Types[sym.Name] = symbolMap[name]
 			}
 		}
 	}
@@ -584,6 +590,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	codeModule = &CodeModule{
 		Syms:    make(map[string]uintptr),
 		Globals: make(map[string]uintptr),
+		Types:   make(map[string]uintptr),
 		module: &moduledata{typemap: nil},
 	}
 
@@ -614,7 +621,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	dataSeg.dataOff = 0
 	dataByte, err := MmapData(dataSeg.maxLen)
 	if err != nil {
-		_ = Munmap(dataSeg.dataByte)
+		_ = Munmap(codeSeg.codeByte) // hotgraft: was dataSeg.dataByte, still nil here
 		return nil, err
 	}
 	dataSeg.dataByte = dataByte

@@ -34,6 +34,7 @@ func removeitabs(module *moduledata) bool {
 	lock(itabLock)
 	defer unlock(itabLock)
 
+	itabTable := *itabTablePtr
 	for i := uintptr(0); i < itabTable.size; i++ {
 		p := (**itab)(add(unsafe.Pointer(&itabTable.entries), i*constants.PtrSize))
 		m := (*itab)(loadp(unsafe.Pointer(p)))

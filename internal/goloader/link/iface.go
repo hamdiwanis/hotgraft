@@ -30,7 +30,9 @@ func getTypeNameByItab(name string) (string, string) {
 
 //go:inline
 func getItabName(it *itab) string {
-	return constants.ItabPrefix + it._type.String() + "," + it.inter.typ.String()
+	// hotgraft: the linker's spelling (full import paths), not reflect's short
+	// one, or host itabs never match the names in a patch's object.
+	return constants.ItabPrefix + resolveTypeName(it._type) + "," + resolveTypeName(&it.inter.typ)
 }
 
 func getUnimplementedInterfaceType(symbol *obj.Sym, symPtr map[string]uintptr) []string {

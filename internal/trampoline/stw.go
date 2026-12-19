@@ -3,9 +3,9 @@ package trampoline
 import _ "unsafe" // go:linkname
 
 // Stopping the world while code is rewritten (amd64 needs it; see
-// stw_linux.go for why). Every goroutine is parked at a safe point, and
-// function prologues are never safe points, so no goroutine is paused inside
-// the bytes being replaced.
+// stw_linux.go for why). Every goroutine is parked at a safe point. That
+// alone does not keep goroutines out of the bytes being replaced: see
+// quiesce.go for the check made before writing.
 
 type stwReason uint8
 

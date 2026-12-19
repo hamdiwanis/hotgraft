@@ -36,7 +36,9 @@ func regsiterItablinks(symPtr map[string]uintptr) {
 	end := p + module.itabsize
 	for p < end {
 		it := (*itab)(unsafe.Pointer(p))
-		symPtr[getItabName(it)] = p
+		if name := getItabName(it); symPtr[name] == 0 {
+			symPtr[name] = p
+		}
 		p += uintptr(it.Size())
 	}
 }

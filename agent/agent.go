@@ -1,14 +1,14 @@
-// Package agent runs inside the program being developed. Import it for its
-// side effect:
+// Package agent runs inside the program being developed. hgo run adds it to
+// the program's dev build; a program can also import it for its side effect:
 //
 //	import _ "github.com/hamdiwanis/hotgraft/agent"
 //
-// and build the program with
+// and be built with
 //
 //	-gcflags=all=-l -ldflags=-checklinkname=0
 //
 // It listens on a Unix socket (see proto.SocketPath) for patch requests from
-// the hotgraft command. Set HOTGRAFT=off to disable it.
+// hgo. Set HOTGRAFT=off to disable it.
 package agent
 
 import (
@@ -31,10 +31,18 @@ var (
 	mu       sync.Mutex
 	hostSyms map[string]uintptr // host symbol table, read once
 	modules  []*goloader.CodeModule
-	// loadedGlobals are package-level variables that live in loaded modules
-	// rather than the program; initedPkgs are packages whose init ran in one.
-	loadedGlobals = map[string]uintptr{}
-	initedPkgs    = map[string]bool{}
+	// shared are symbols earlier patches placed in their own modules that
+	// later patches must use rather than load again: package-level
+	// variables (their state carries on), type descriptors and itabs (a
+	// second copy would be a different type to the runtime).
+	shared = map[string]uintptr{}
+	// loadedFuncs are the entries of every function earlier patches loaded,
+	// by name. A patch of a function redirects these copies too, so code
+	// that still calls one (an older patch, a method table) runs the new
+	// body, and a function a patch added can be patched again.
+	loadedFuncs = map[string][]uintptr{}
+	// initedPkgs are packages whose init ran in a loaded module.
+	initedPkgs = map[string]bool{}
 )
 
 func init() {
@@ -89,6 +97,14 @@ func Apply(req proto.Request) (resp proto.Response) {
 	defer func() { resp.Micros = time.Since(t0).Microseconds() }()
 	mu.Lock()
 	defer mu.Unlock()
+	// The loader works on the runtime's own tables; if it panics, report
+	// it instead of taking the program down, and ask for a restart since
+	// the process may hold a half-registered module.
+	defer func() {
+		if r := recover(); r != nil {
+			resp = proto.Response{Error: fmt.Sprintf("loader panic: %v", r), NeedsRestart: true, Steps: resp.Steps}
+		}
+	}()
 
 	fail := func(err error) proto.Response {
 		return proto.Response{Error: err.Error(), Steps: resp.Steps}
@@ -98,29 +114,41 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 
 	if hostSyms == nil {
-		hostSyms = make(map[string]uintptr)
-		if err := goloader.RegSymbol(hostSyms); err != nil {
-			hostSyms = nil
-			return fail(fmt.Errorf("read host symbols: %w", err))
+		syms := make(map[string]uintptr)
+		if err := goloader.RegSymbol(syms); err != nil {
+			resp = fail(fmt.Errorf("read host symbols: %w", err))
+			resp.NeedsRestart = true
+			return resp
 		}
+		hostSyms = syms
 		step("read %d host symbols", len(hostSyms))
 	}
 
 	symPtr := maps.Clone(hostSyms)
-	// Globals that earlier patches brought in (new variables, packages the
-	// program never linked) are shared, not reloaded: their state carries on.
-	for name, addr := range loadedGlobals {
-		symPtr[name] = addr
-	}
-	for _, f := range req.Funcs {
-		if _, ok := hostSyms[f]; !ok {
-			return fail(fmt.Errorf("%s: not in the running binary (new functions are not supported)", f))
+	maps.Copy(symPtr, shared)
+	// Functions earlier patches added (the binary has no copy): a patch of
+	// another package may call them. Any copy will do, since patching one
+	// redirects them all.
+	for name, addrs := range loadedFuncs {
+		if _, ok := symPtr[name]; !ok {
+			symPtr[name] = addrs[len(addrs)-1]
 		}
 	}
+	prefix := goloader.PathToPrefix(req.PkgPath)
 	for name := range symPtr {
-		if mustLoadFresh(name, req.PkgPath, req.Funcs) {
+		if mustLoadFresh(name, prefix, req.Funcs) {
 			delete(symPtr, name)
 		}
+	}
+
+	// Where each function runs now: its entry in the binary, if it has
+	// one, and every copy an earlier patch loaded.
+	targets := map[string][]uintptr{}
+	for _, f := range req.Funcs {
+		if addr, ok := hostSyms[f]; ok {
+			targets[f] = append(targets[f], addr)
+		}
+		targets[f] = append(targets[f], loadedFuncs[f]...)
 	}
 
 	var extra [][2]string
@@ -161,10 +189,15 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return fail(fmt.Errorf("load: %w", err))
 	}
 	modules = append(modules, mod)
-	for name, addr := range mod.Globals {
-		if _, ok := loadedGlobals[name]; !ok {
-			loadedGlobals[name] = addr
+	for _, m := range []map[string]uintptr{mod.Globals, mod.Types} {
+		for name, addr := range m {
+			if _, ok := shared[name]; !ok {
+				shared[name] = addr
+			}
 		}
+	}
+	for name, addr := range mod.Syms {
+		loadedFuncs[name] = append(loadedFuncs[name], addr)
 	}
 	for _, pkg := range needInit {
 		initedPkgs[pkg] = true
@@ -174,33 +207,59 @@ func Apply(req proto.Request) (resp proto.Response) {
 	resp.PoolUsed, resp.PoolSize = int64(used), int64(size)
 	step("loaded and registered (code pool %d KiB of %d MiB)", used>>10, size>>20)
 
+	// Check every redirect before writing any, and undo the ones written
+	// if a later one fails, so a patch is applied whole or not at all.
+	type redirect struct {
+		name     string
+		from, to uintptr
+	}
+	var plan []redirect
 	for _, f := range req.Funcs {
 		to := mod.Syms[f]
 		if to == 0 {
 			return fail(fmt.Errorf("%s: missing from loaded module", f))
 		}
-		p, err := trampoline.RedirectAddr(hostSyms[f], to)
-		if err != nil {
-			return fail(fmt.Errorf("%s: %w", f, err))
+		for _, from := range targets[f] {
+			if err := trampoline.Check(from, to); err != nil {
+				return fail(fmt.Errorf("%s: %w", f, err))
+			}
+			plan = append(plan, redirect{f, from, to})
 		}
-		step("%s: %s", f, p.Info())
+	}
+	var done []*trampoline.Patch
+	for _, r := range plan {
+		p, err := trampoline.RedirectAddr(r.from, r.to)
+		if err != nil {
+			for i := len(done) - 1; i >= 0; i-- {
+				if uerr := done[i].Undo(); uerr != nil {
+					resp = fail(fmt.Errorf("%s: %w; undoing the earlier redirects also failed: %v", r.name, err, uerr))
+					resp.NeedsRestart = true
+					return resp
+				}
+			}
+			return fail(fmt.Errorf("%s: %w", r.name, err))
+		}
+		done = append(done, p)
+		step("%s: %s", r.name, p.Info())
 	}
 	resp.OK = true
 	return resp
 }
 
 // mustLoadFresh reports whether a symbol has to come from the new object even
-// though the host has a symbol of the same name: the patched functions
-// themselves, their closures and wrappers (F.func1, F.deferwrap1, ...), and
-// the package's compiler-generated symbols (pkg..stmp_0, pkg..dict, ...).
-// Those names are assigned per compilation, so the host's symbol of the same
-// name can hold something else entirely.
-func mustLoadFresh(name, pkgPath string, funcs []string) bool {
-	if strings.HasPrefix(name, pkgPath+"..") {
+// though the host (or an earlier patch) has a symbol of the same name: the
+// patched functions themselves, their closures, wrappers and range-over-func
+// bodies (F.func1, F.deferwrap1, F-range1, ...), and the package's
+// compiler-generated symbols (pkg..stmp_0, pkg..dict, ...). Those names are
+// assigned per compilation, so an existing symbol of the same name can hold
+// something else entirely. prefix is the package's symbol prefix
+// (goloader.PathToPrefix).
+func mustLoadFresh(name, prefix string, funcs []string) bool {
+	if strings.HasPrefix(name, prefix+"..") {
 		return true
 	}
 	for _, f := range funcs {
-		if name == f || strings.HasPrefix(name, f+".") {
+		if name == f || strings.HasPrefix(name, f+".") || strings.HasPrefix(name, f+"-range") {
 			return true
 		}
 	}

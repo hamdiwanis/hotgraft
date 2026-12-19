@@ -38,20 +38,30 @@ func Redirect(from, to any) (*Patch, error) {
 	return RedirectAddr(fv.Pointer(), tv.Pointer())
 }
 
-// RedirectAddr patches the code at from to jump to to.
-func RedirectAddr(from, to uintptr) (*Patch, error) {
+// Check reports whether RedirectAddr(from, to) can be applied, without
+// changing anything.
+func Check(from, to uintptr) error {
 	if from == 0 || to == 0 {
-		return nil, errors.New("trampoline: nil code address")
+		return errors.New("trampoline: nil code address")
 	}
 	jmp := jumpTo(from, to)
 	if f := runtime.FuncForPC(from); f == nil || f.Entry() != from {
-		return nil, fmt.Errorf("trampoline: %#x is not a function entry", from)
+		return fmt.Errorf("trampoline: %#x is not a function entry", from)
 	} else if g := runtime.FuncForPC(from + uintptr(len(jmp)) - 1); g == nil || g.Entry() != from {
-		return nil, fmt.Errorf("trampoline: %s is shorter than the %d-byte jump", f.Name(), len(jmp))
+		return fmt.Errorf("trampoline: %s is shorter than the %d-byte jump", f.Name(), len(jmp))
 	}
+	return nil
+}
+
+// RedirectAddr patches the code at from to jump to to.
+func RedirectAddr(from, to uintptr) (*Patch, error) {
+	if err := Check(from, to); err != nil {
+		return nil, err
+	}
+	jmp := jumpTo(from, to)
 	orig := make([]byte, len(jmp))
 	copy(orig, code(from, len(jmp)))
-	mode, err := writeCode(from, jmp)
+	mode, err := writeCode(from, jmp, covers(from, len(jmp)))
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +70,8 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 
 // Undo restores the original instructions of the patched function.
 func (p *Patch) Undo() error {
-	_, err := writeCode(p.from, p.orig)
+	// Only arm64's far jump spans instructions a goroutine can stop between.
+	_, err := writeCode(p.from, p.orig, runtime.GOARCH == "arm64" && len(p.orig) > 4)
 	return err
 }
 

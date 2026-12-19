@@ -10,19 +10,15 @@ import (
 var (
 	itabAdd func(m *itab) = nil
 
-	_itabTable uintptr
-	itabTable  *itabTableType = nil
-
-	_itabLock uintptr
-	itabLock  *mutex = nil
+	// hotgraft: pointers to the runtime's own variables. Upstream copied the
+	// lock word (so itabAdd ran under a private lock, racing the runtime's
+	// getitab) and the table pointer (which itabAdd replaces when it grows).
+	itabTablePtr **itabTableType = nil
+	itabLock     *mutex          = nil
 )
 
 func addIfaceLinkName(symPtr map[string]uintptr) {
 	*(*uintptr)(unsafe.Pointer(&itabAdd)) = getFuncPointer(symPtr, "runtime.itabAdd")
-
-	_itabTable = *(*uintptr)(getVarPointer(symPtr, "runtime.itabTable"))
-	itabTable = (*itabTableType)(unsafe.Pointer(_itabTable))
-
-	_itabLock = *(*uintptr)(getVarPointer(symPtr, "runtime.itabLock"))
-	itabLock = (*mutex)(unsafe.Pointer(&_itabLock))
+	itabTablePtr = (**itabTableType)(getVarPointer(symPtr, "runtime.itabTable"))
+	itabLock = (*mutex)(getVarPointer(symPtr, "runtime.itabLock"))
 }

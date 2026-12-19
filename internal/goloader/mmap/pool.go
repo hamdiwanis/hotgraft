@@ -27,11 +27,17 @@ var ErrPoolFull = errors.New("code pool full")
 // executable (BSS is never executable), and loaded code is carved from it.
 
 const (
-	poolSize  = 48 << 20 // keeps pool + a typical dev binary within arm64's +-128 MiB
-	poolAlign = 16 << 10 // page size on darwin/arm64, a multiple of it elsewhere
+	poolSize = 48 << 20 // keeps pool + a typical dev binary within arm64's +-128 MiB
+	// poolSlack leaves room to align the pool to the page size: 16 KiB on
+	// darwin/arm64, up to 64 KiB on linux/arm64.
+	poolSlack = 64 << 10
 )
 
-var codePool [poolSize + poolAlign]byte
+var codePool [poolSize + poolSlack]byte
+
+// poolAlign is the unit pool pages are carved in: the system page size, at
+// least 16 KiB.
+var poolAlign = uintptr(max(16<<10, os.Getpagesize()))
 
 var pool struct {
 	once            sync.Once
@@ -42,13 +48,16 @@ var pool struct {
 
 func poolAlloc(size int) ([]byte, error) {
 	pool.once.Do(func() {
-		pool.base = (uintptr(unsafe.Pointer(&codePool[0])) + poolAlign - 1) &^ (poolAlign - 1)
-		pool.next, pool.end = pool.base, pool.base+poolSize
-		pool.limit = poolSize
-		if n, err := strconv.Atoi(os.Getenv("HOTGRAFT_POOL_LIMIT")); err == nil && n > 0 && n < poolSize {
+		start := uintptr(unsafe.Pointer(&codePool[0]))
+		pool.base = (start + poolAlign - 1) &^ (poolAlign - 1)
+		pool.end = (start + uintptr(len(codePool))) &^ (poolAlign - 1)
+		pool.end = min(pool.end, pool.base+poolSize)
+		pool.next = pool.base
+		pool.limit = pool.end - pool.base
+		if n, err := strconv.Atoi(os.Getenv("HOTGRAFT_POOL_LIMIT")); err == nil && n > 0 && uintptr(n) < pool.limit {
 			pool.limit = uintptr(n)
 		}
-		pool.err = replacePool(pool.base, poolSize)
+		pool.err = replacePool(pool.base, pool.end-pool.base)
 	})
 	if pool.err != nil {
 		return nil, fmt.Errorf("mmap: code pool: %w", pool.err)

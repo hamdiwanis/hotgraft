@@ -260,13 +260,26 @@ func (linker *Linker) relocatePCREL(symAddr uintptr, loc obj.Reloc, segment *seg
 	return nil
 }
 
-func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segment) {
+func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segment) error {
 	byteOrder := linker.Arch.ByteOrder
 	add := loc.Add
 	if loc.Type == reloctype.R_CALLARM {
 		add = int(signext24(int64(loc.Add&0xFFFFFF)) * 4)
 	}
 	offset := (int(addr) + add - (segment.codeBase + loc.Offset)) / 4
+	// hotgraft: BL reaches +-128 MiB (a 26-bit word offset); upstream switched
+	// to the LDR X27/BR X27 stub past 32 MiB. That stub is not safe: a
+	// goroutine async-preempted on the BR resumes with X27 clobbered by
+	// asyncPreempt and branches to itself forever. Fail the load instead.
+	if loc.Type != reloctype.R_CALLARM {
+		if offset > 0x1FFFFFF || offset < -0x2000000 {
+			return fmt.Errorf("call to %s is out of branch range (%d MiB away); restart to continue patching", loc.SymName, offset*4>>20)
+		}
+		val := byteOrder.Uint32(segment.codeByte[loc.Offset:])
+		val |= uint32(offset) & 0x03FFFFFF
+		byteOrder.PutUint32(segment.codeByte[loc.Offset:], val)
+		return nil
+	}
 	if isOverflowInt24(offset) {
 		epilogueOffset := loc.Epilogue.Offset
 		off := uint32(epilogueOffset-loc.Offset) / 4
@@ -292,6 +305,7 @@ func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segm
 		}
 		byteOrder.PutUint32(segment.codeByte[loc.Offset:], val)
 	}
+	return nil
 }
 
 func (linker *Linker) relocate(codeModule *CodeModule, symbolMap, symPtr map[string]uintptr) (err error) {
@@ -324,7 +338,7 @@ func (linker *Linker) relocate(codeModule *CodeModule, symbolMap, symPtr map[str
 				case reloctype.R_PCREL:
 					err = linker.relocatePCREL(symAddr, loc, segment, relocByte, addrBase)
 				case reloctype.R_CALLARM, reloctype.R_CALLARM64, reloctype.R_CALLARM64 | reloctype.R_WEAK:
-					linker.relocateCALLARM(symbolMap[loc.SymName], loc, segment)
+					err = linker.relocateCALLARM(symbolMap[loc.SymName], loc, segment)
 				case reloctype.R_ADDRARM64, reloctype.R_ARM64_GOTPCREL,
 					reloctype.R_ARM64_PCREL_LDST8, reloctype.R_ARM64_PCREL_LDST16,
 					reloctype.R_ARM64_PCREL_LDST32, reloctype.R_ARM64_PCREL_LDST64:

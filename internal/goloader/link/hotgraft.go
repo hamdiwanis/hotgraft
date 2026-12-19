@@ -2,6 +2,7 @@ package link
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
@@ -57,19 +58,22 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 			return nil, nil, err
 		}
 	}
+	// uninitialized reports whether pkg has init work that never ran here.
+	// A package linked into the host was initialized at startup (the host
+	// may still lack its ..inittask symbol, which the linker drops when
+	// nothing in it needs to run).
+	uninitialized := func(pkg string) bool {
+		_, has := linker.ObjSymbolMap[obj.PathToPrefix(pkg)+"..inittask"]
+		return has && !inited[pkg] && !hostHasPackage(symPtr, pkg)
+	}
 	for _, e := range extra {
 		pkg := e[1]
-		if _, has := linker.ObjSymbolMap[pkg+"..inittask"]; !has {
+		if !uninitialized(pkg) {
 			continue
 		}
-		// A package linked into the host was initialized at startup (the
-		// host may still lack its ..inittask symbol, which the linker drops
-		// when nothing in it needs to run).
-		if inited[pkg] || hostHasPackage(symPtr, pkg) {
-			continue
-		}
+		prefix := obj.PathToPrefix(pkg) + "."
 		for name := range linker.SymMap {
-			if strings.HasPrefix(name, pkg+".") {
+			if strings.HasPrefix(name, prefix) {
 				needInit = append(needInit, pkg)
 				break
 			}
@@ -77,8 +81,16 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	}
 	if runInit {
 		for _, pkg := range needInit {
-			if _, err := linker.addSymbol(pkg+"..inittask", symPtr); err != nil {
+			if _, err := linker.addSymbol(obj.PathToPrefix(pkg)+"..inittask", symPtr); err != nil {
 				return nil, nil, fmt.Errorf("%s: init: %w", pkg, err)
+			}
+		}
+		// An init task pulls in the init tasks of the packages it depends on
+		// (R_INITORDER); those run too, so record them as initialized.
+		for _, e := range extra {
+			pkg := e[1]
+			if _, added := linker.SymMap[obj.PathToPrefix(pkg)+"..inittask"]; added && uninitialized(pkg) && !slices.Contains(needInit, pkg) {
+				needInit = append(needInit, pkg)
 			}
 		}
 	}
@@ -105,7 +117,7 @@ func ReadObjSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
 
 // hostHasPackage reports whether the host binary contains any symbol of pkg.
 func hostHasPackage(symPtr map[string]uintptr, pkg string) bool {
-	prefix := pkg + "."
+	prefix := obj.PathToPrefix(pkg) + "."
 	for name := range symPtr {
 		if strings.HasPrefix(name, prefix) {
 			return true

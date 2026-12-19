@@ -1,0 +1,86 @@
+package trampoline
+
+import (
+	"errors"
+	"time"
+	"unsafe"
+)
+
+// A jump that covers more than one instruction of the old function is only
+// safe if no goroutine is paused between those instructions: when it resumes
+// it would run the middle of the jump as code. Stopping the world does not
+// rule that out by itself. Goroutines stop at safe points, and the runtime
+// can preempt a goroutine asynchronously at almost any instruction of a
+// small leaf function, which has no stack-check prologue to make its first
+// instructions unsafe points (runtime/preempt.go, isAsyncSafePoint).
+//
+// So when the jump covers an instruction boundary that may be a safe point,
+// the patch is written only after checking, with the world stopped, that no
+// goroutine would resume inside it. Otherwise the world is started again
+// and the write retried a moment later.
+
+// Like stopTheWorld (stw.go), these need -ldflags=-checklinkname=0, which
+// every hotgraft dev build uses.
+
+//go:linkname forEachGRace runtime.forEachGRace
+func forEachGRace(fn func(gp unsafe.Pointer))
+
+//go:linkname gcallers runtime.gcallers
+func gcallers(gp unsafe.Pointer, skip int, pcbuf []uintptr) int
+
+// scan is filled in while the world is stopped. It does not allocate: its
+// state and its function are created up front.
+var scan struct {
+	lo, hi uintptr // resume PCs strictly inside (lo, hi) are unsafe
+	busy   bool
+	pcs    [32]uintptr
+}
+
+var scanG = func(gp unsafe.Pointer) {
+	if scan.busy {
+		return
+	}
+	// Skip this goroutine, the only one running: its saved state is stale.
+	// A g starts with its stack bounds (runtime.g.stack), and this
+	// function's own frame is on that stack.
+	var here byte
+	sp := uintptr(unsafe.Pointer(&here))
+	if bounds := (*[2]uintptr)(gp); bounds[0] <= sp && sp < bounds[1] {
+		return
+	}
+	n := gcallers(gp, 0, scan.pcs[:])
+	for _, pc := range scan.pcs[:n] {
+		// gcallers reports return addresses, and for a frame stopped by
+		// asynchronous preemption the stopped PC plus one. Either way a
+		// value in (lo+1, hi] is a goroutine that resumes inside the jump.
+		if pc > scan.lo+1 && pc <= scan.hi {
+			scan.busy = true
+			return
+		}
+	}
+}
+
+// busyIn reports whether a stopped goroutine would resume inside the first n
+// bytes of the function at from (its entry itself is fine). The world must
+// be stopped.
+func busyIn(from uintptr, n int) bool {
+	scan.lo, scan.hi, scan.busy = from, from+uintptr(n), false
+	forEachGRace(scanG)
+	return scan.busy
+}
+
+// errBusy is returned when goroutines kept being paused inside the code to
+// replace; in practice a later attempt succeeds.
+var errBusy = errors.New("trampoline: a goroutine stayed paused inside the function's first instructions; try again")
+
+// retry runs write until it reports that it wrote the code (true), sleeping
+// briefly between attempts, for at most about a second.
+func retry(write func() bool) error {
+	for i := 0; i < 1000; i++ {
+		if write() {
+			return nil
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return errBusy
+}

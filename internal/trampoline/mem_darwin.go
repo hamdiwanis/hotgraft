@@ -95,6 +95,11 @@ void hg_write_tramp(void *p) {
 	struct hg_write_args *a = p;
 	a->kr = hg_write_inplace(a->addr, a->src, a->n, &a->step);
 }
+
+void hg_remap_tramp(void *p) {
+	struct hg_write_args *a = p;
+	a->kr = hg_write(a->addr, a->src, a->n, &a->step);
+}
 */
 import "C"
 
@@ -109,28 +114,46 @@ var darwinSteps = map[C.int]string{1: "mach_vm_allocate", 2: "mach_vm_protect rx
 //go:linkname asmcgocall runtime.asmcgocall
 func asmcgocall(fn, arg unsafe.Pointer) int32
 
-func writeCode(addr uintptr, b []byte) (string, error) {
-	if runtime.GOARCH == "amd64" {
-		// A 5-byte JMP may cover more than one instruction, so no goroutine
-		// may be paused inside it: stop the world (as on Linux) and write in
-		// place from the system stack. Resuming from the stop goes through
-		// the kernel, which serializes each core before it runs the new
-		// bytes (Intel's rule for cross-modifying code).
-		pinned := make([]byte, len(b))
-		copy(pinned, b)
+func writeCode(addr uintptr, b []byte, check bool) (string, error) {
+	if runtime.GOARCH == "amd64" || check {
+		// amd64: a 5-byte JMP may cover more than one instruction, so no
+		// goroutine may be paused inside it: stop the world (as on Linux),
+		// check (quiesce.go) and write in place from the system stack.
+		// Resuming from the stop goes through the kernel, which serializes
+		// each core before it runs the new bytes (Intel's rule for
+		// cross-modifying code). arm64 takes this path only for the far
+		// jump, which covers five instructions, and swaps the page.
+		tramp, mode := C.hg_write_tramp, "darwin stop-the-world, vm_protect copy rwx then rx"
+		if runtime.GOARCH == "arm64" {
+			tramp, mode = C.hg_remap_tramp, "darwin stop-the-world, copy page + mach_vm_remap"
+		}
 		args := (*C.struct_hg_write_args)(C.malloc(C.size_t(unsafe.Sizeof(C.struct_hg_write_args{}))))
 		defer C.free(unsafe.Pointer(args))
 		src := C.malloc(C.size_t(len(b)))
 		defer C.free(src)
-		copy(unsafe.Slice((*byte)(src), len(b)), pinned)
+		copy(unsafe.Slice((*byte)(src), len(b)), b)
 		*args = C.struct_hg_write_args{addr: unsafe.Pointer(addr), src: src, n: C.size_t(len(b))}
-		w := stopTheWorld(0)
-		asmcgocall(unsafe.Pointer(C.hg_write_tramp), unsafe.Pointer(args))
-		startTheWorld(w)
+		err := retry(func() bool {
+			w := stopTheWorld(0)
+			if check && busyIn(addr, len(b)) {
+				startTheWorld(w)
+				return false
+			}
+			asmcgocall(unsafe.Pointer(tramp), unsafe.Pointer(args))
+			startTheWorld(w)
+			return true
+		})
+		if err != nil {
+			return "", err
+		}
 		if args.kr != C.KERN_SUCCESS {
+			if args.step == 5 {
+				// The jump is in place; only the page stays writable.
+				return mode + fmt.Sprintf(" (page left writable: kern_return_t %d)", int(args.kr)), nil
+			}
 			return "", fmt.Errorf("trampoline: %s failed: kern_return_t %d", darwinSteps[args.step], int(args.kr))
 		}
-		return "darwin stop-the-world, vm_protect copy rwx then rx", nil
+		return mode, nil
 	}
 	var step C.int
 	kr := C.hg_write(unsafe.Pointer(addr), unsafe.Pointer(&b[0]), C.size_t(len(b)), &step)

@@ -14,9 +14,10 @@ import (
 // jumped to the address in its first argument register. The documented way is
 // to keep other cores out of the code while it changes and have each one
 // serialize before running it again. Go can already do the first part: stop
-// the world parks every goroutine at a safe point, and function prologues are
-// never safe points, so no goroutine is paused inside the bytes being
-// replaced. membarrier(SYNC_CORE) does the second.
+// the world parks every goroutine at a safe point, and quiesce.go checks that
+// none of them is parked inside the bytes being replaced (small leaf
+// functions can be preempted between their first instructions).
+// membarrier(SYNC_CORE) does the second.
 //
 // arm64 explicitly permits swapping one B instruction under a running core,
 // so this is only required on amd64, but it is cheap and also used there.

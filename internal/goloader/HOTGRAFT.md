@@ -42,7 +42,8 @@ Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
 - `obj/abi.go`: the three ABI numbers previously taken from
   `cmd/internal/obj`.
 - Files only built for Go versions before 1.25 or for platforms hotgraft does
-  not support (windows, 386, arm, ...) were removed (61 files).
+  not support (386, arm, ...) were removed (61 files). Windows was among
+  them at first; its files are back now that hotgraft supports it.
 - `obj/instruction.x86.go`: x86 decoding uses `x86asm/`, a copy of the
   decoder from `golang.org/x/arch/x86/x86asm` (the version Go 1.25.14
   vendors), instead of finding the toolchain's private copy in the host
@@ -52,3 +53,44 @@ Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
   graph.
 - Upstream's `.gitignore` (editor and tool folders) was dropped; the
   repository's own `.gitignore` applies.
+- `link/iface.go` `getItabName`: itab names use the linker's spelling of
+  both types (full import paths, `resolveTypeName`) instead of
+  `reflect`'s short `String()`. Otherwise the host's itabs never matched the
+  `go:itab.*` names in a patch's object (seen with Go 1.27), and type
+  assertions in patched code used a second, unregistered itab.
+  `itablink.1.8.go` / `itablink.1.27.go` keep the first itab registered under
+  a name instead of overwriting it.
+- `link/linkname.iface.1.23.go`: `itabLock` points at the runtime's own lock
+  and `itabTablePtr` at the runtime's `itabTable` variable. Upstream copied
+  the lock word (so `itabAdd` ran under a private lock, racing `getitab`) and
+  the table pointer (which `itabAdd` replaces when the table grows).
+  `iface.1.10.go` reads the table through the pointer.
+- `link/relocate.go` `relocateCALLARM`: an arm64 `BL` beyond its ±128 MiB
+  range fails the load with an error that asks for a restart. Upstream
+  switched to an `LDR X27; BR X27` stub past 32 MiB, which is unsafe: a
+  goroutine async-preempted on the `BR` resumes with X27 clobbered and
+  branches to itself forever.
+- `link/ld.go`: `CodeModule.Types` records the type descriptors and itabs a
+  module placed (like `Globals` for variables), so later patches link to
+  them instead of loading a second copy, which the runtime would treat as a
+  different type. A failed data mapping in `Load` unmaps the code segment
+  (upstream unmapped the still-nil data segment).
+- `link/register.go` `RegSymbol`: on Linux the symbol table is read from
+  `/proc/self/exe`, the running image, even if the file at the program's path
+  was replaced. A failed read stops there, and `addLinkName`'s panic on
+  missing runtime symbols (a binary linked with `-s`) becomes an error
+  (`addLinkNameChecked`). `checkRunningImage` compares a sample of the file's
+  functions with `runtime.FuncForPC` and refuses a file that is not the
+  running program (rebuilt since it started).
+- `link/hotgraft.go`: package paths are escaped as in symbol names
+  (`obj.PathToPrefix`, e.g. `lib%2ev1` for `lib.v1`) when looking up
+  `..inittask` and package symbols, and packages whose init tasks are pulled
+  in through another package's (`R_INITORDER`) are recorded as initialized
+  too. `link.go` exports `PathToPrefix`.
+- `mmap/pool.go`: the pool is aligned to the system page size (at least
+  16 KiB; 64 KiB on some linux/arm64 systems) rather than a fixed 16 KiB,
+  with 64 KiB of slack in the reserved array.
+- `libdl/dl_nocgo.go` and `mmap/near_darwin_nocgo.go`: stubs for builds
+  without cgo, so `hgo` (which only reads objects) builds with
+  `CGO_ENABLED=0`. A program built that way on darwin cannot load code, and
+  without cgo no shared library can be opened.

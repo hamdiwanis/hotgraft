@@ -18,7 +18,9 @@ func additabs(module *moduledata) {
 func regsiterItablinks(symPtr map[string]uintptr) {
 	module := firstmoduledata
 	for _, it := range module.itablinks {
-		symPtr[getItabName(it)] = uintptr(unsafe.Pointer(it))
+		if name := getItabName(it); symPtr[name] == 0 {
+			symPtr[name] = uintptr(unsafe.Pointer(it))
+		}
 	}
 }
 

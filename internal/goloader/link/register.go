@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"unsafe"
 
@@ -60,11 +61,22 @@ func RegSymbol(symPtr map[string]uintptr) error {
 	if err != nil {
 		return err
 	}
-	err = regSymbol(symPtr, path, false)
-	addLinkName(symPtr)
+	if runtime.GOOS == "linux" {
+		// hotgraft: the running image itself, even if the file at its path
+		// was replaced or deleted since the program started.
+		path = "/proc/self/exe"
+	}
+	// hotgraft: stop on a failed read. addLinkName panics when runtime symbols
+	// are missing (a binary built with -ldflags=-s), which would kill the host.
+	if err = regSymbol(symPtr, path, false); err != nil {
+		return err
+	}
+	if err = addLinkNameChecked(symPtr); err != nil {
+		return err
+	}
 	typelinksRegister(symPtr)
 	regsiterItablinks(symPtr)
-	return err
+	return nil
 }
 
 func regSymbol(symPtr map[string]uintptr, path string, isIgnoreItab bool) error {
@@ -100,6 +112,13 @@ func regSymbol(symPtr map[string]uintptr, path string, isIgnoreItab bool) error 
 		}
 	}
 
+	// hotgraft: the file is read when the first patch arrives, which may be
+	// long after startup. Make sure it is still the image that is running: a
+	// rebuilt binary at the same path would give every address wrongly.
+	if err := checkRunningImage(symbols, addrOff); err != nil {
+		return err
+	}
+
 	// if only abi symbols in runtime environment, set abi internal symbol same as abi0
 	for symName, ptr := range symPtr {
 		if strings.HasSuffix(symName, constants.ABI0_SUFFIX) {
@@ -111,5 +130,49 @@ func regSymbol(symPtr map[string]uintptr, path string, isIgnoreItab bool) error 
 	}
 
 	registerTypeAssertInterfaceSwitchCache(symPtr)
+	return nil
+}
+
+// addLinkNameChecked is addLinkName, with its panic on a missing runtime
+// symbol turned into an error (a hotgraft addition).
+func addLinkNameChecked(symPtr map[string]uintptr) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%v (was the program linked with -s, which drops the symbol table?)", r)
+		}
+	}()
+	addLinkName(symPtr)
+	return nil
+}
+
+// checkRunningImage compares a sample of the file's Go functions with what
+// the runtime knows about the running image (a hotgraft addition). A rebuilt
+// file disagrees on most of them; a few odd names may differ in any build.
+func checkRunningImage(symbols []hostSym, addrOff int64) error {
+	checked, wrong := 0, 0
+	var example string
+	for i, sym := range symbols {
+		special := sym.Name == "main.main" || sym.Name == "runtime.main"
+		if strings.ToUpper(string(sym.Code)) != "T" || (i%61 != 0 && !special) ||
+			!strings.Contains(sym.Name, ".") || strings.HasPrefix(sym.Name, "_") {
+			continue
+		}
+		addr := uintptr(int64(sym.Addr) + addrOff)
+		f := runtime.FuncForPC(addr)
+		if f == nil {
+			continue // not a Go function (cgo, assembly without metadata)
+		}
+		checked++
+		if name := strings.TrimSuffix(sym.Name, constants.ABI0_SUFFIX); f.Entry() != addr || f.Name() != name {
+			wrong++
+			if special {
+				wrong += 1000
+			}
+			example = sym.Name
+		}
+	}
+	if wrong >= 1000 || (wrong >= 3 && wrong*4 > checked) {
+		return fmt.Errorf("the program file on disk is not the running program (rebuilt since it started?): %s is elsewhere in memory", example)
+	}
 	return nil
 }
