@@ -108,9 +108,12 @@ func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, ar
 	t.Helper()
 	s := &Session{t: t, dir: filepath.Join(moduleDir, pkg), lines: make(chan string, 1024),
 		log: new(strings.Builder), base: "http://" + addr}
-	restoreSources(t, s.dir)
+	// Tests also edit other packages of the module (s.dir can be moved).
+	checkClean(t, moduleDir)
+	restoreSources(t, moduleDir)
 
-	cmdArgs := append(append([]string{"run", "-go", goBin()}, hgoFlags...), pkg)
+	// -v: timings and code pool use, for the report.
+	cmdArgs := append(append([]string{"run", "-v", "-go", goBin()}, hgoFlags...), pkg)
 	s.cmd = exec.Command(hgo(t), append(cmdArgs, args...)...)
 	newGroup(s.cmd)
 	s.cmd.Dir, s.cmd.Env = moduleDir, env()
@@ -134,11 +137,39 @@ func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, ar
 		close(s.lines)
 	}()
 	t.Cleanup(s.stop)
-	if _, ok := s.Wait(regexp.MustCompile(`^hgo: watching`), 3*time.Minute); !ok {
+	if _, ok := s.Wait(watchingLine, 3*time.Minute); !ok {
 		t.Fatalf("program did not start:\n%s", s.Log())
 	}
-	time.Sleep(300 * time.Millisecond)
+	s.waitServing()
 	return s
+}
+
+// waitServing waits until the program answers HTTP requests.
+func (s *Session) waitServing() {
+	c := http.Client{Timeout: time.Second}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		if resp, err := c.Get(s.base + "/"); err == nil {
+			resp.Body.Close()
+			return
+		}
+	}
+	s.t.Fatalf("program does not answer on %s:\n%s", s.base, s.Log())
+}
+
+// checkClean stops the test if the hotgraft checkout's examples have
+// changes of their own: the tests edit them in place and restore them.
+func checkClean(t *testing.T, dir string) {
+	t.Helper()
+	if dir != root {
+		return
+	}
+	out, err := exec.Command("git", "-C", root, "status", "--porcelain", "--", "examples").Output()
+	if err != nil {
+		return // not a git checkout
+	}
+	if s := strings.TrimSpace(string(out)); s != "" {
+		t.Fatalf("examples/ has uncommitted changes, which the tests would overwrite; commit or stash them:\n%s", s)
+	}
 }
 
 func (s *Session) stop() {
@@ -195,7 +226,11 @@ const (
 	Missed   Verdict = "not noticed"
 )
 
-var verdictLine = regexp.MustCompile(`^hgo: (\d+ function\(s\) live|restarting|saved, no function bodies changed|(?:compile errors|.*error).*)`)
+// hgo's status lines are "hgo <mark> <text>"; ✗ marks every error.
+var (
+	watchingLine = regexp.MustCompile(`^hgo ● watching`)
+	verdictLine  = regexp.MustCompile(`^hgo (✓ patched|↻ restarting|· saved, no function bodies changed|✗ ).*`)
+)
 
 // Verdict waits for hgo's answer to a save; after a restart it also waits
 // until the new program is watched.
@@ -204,18 +239,18 @@ func (s *Session) Verdict() (Verdict, string) {
 	switch {
 	case !ok:
 		return Missed, ""
-	case strings.Contains(line, "live"):
-		return Patched, strings.TrimPrefix(line, "hgo: ")
-	case strings.Contains(line, "restarting"):
-		if _, ok := s.Wait(regexp.MustCompile(`^hgo: watching`), 3*time.Minute); !ok {
+	case strings.HasPrefix(line, "hgo ✓"):
+		return Patched, strings.TrimPrefix(line, "hgo ✓ ")
+	case strings.HasPrefix(line, "hgo ↻"):
+		if _, ok := s.Wait(watchingLine, 3*time.Minute); !ok {
 			s.t.Fatalf("program did not come back after a restart:\n%s", s.Log())
 		}
-		time.Sleep(300 * time.Millisecond)
+		s.waitServing()
 		return Restart, ""
-	case strings.Contains(line, "no function bodies"):
+	case strings.HasPrefix(line, "hgo ·"):
 		return NoChange, ""
 	}
-	return Refused, strings.TrimPrefix(line, "hgo: ")
+	return Refused, strings.TrimPrefix(line, "hgo ✗ ")
 }
 
 // Get fetches path and returns the status, headers and body (status 0 when
@@ -297,12 +332,25 @@ func writeAtomic(t *testing.T, path, data string) {
 func restoreSources(t *testing.T, dir string) {
 	orig := map[string][]byte{}
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && (d.Name() == "node_modules" || d.Name() == ".git") {
+			return filepath.SkipDir
+		}
 		if err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") {
 			orig[p], _ = os.ReadFile(p)
 		}
 		return nil
 	})
 	t.Cleanup(func() {
+		// Files a test created are removed.
+		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() && (d.Name() == "node_modules" || d.Name() == ".git") {
+				return filepath.SkipDir
+			}
+			if _, had := orig[p]; err == nil && !d.IsDir() && strings.HasSuffix(p, ".go") && !had {
+				_ = os.Remove(p)
+			}
+			return nil
+		})
 		for p, b := range orig {
 			if cur, _ := os.ReadFile(p); string(cur) != string(b) {
 				_ = os.WriteFile(p, b, 0o644)
@@ -319,6 +367,9 @@ type Edit struct {
 	Also  Verdict     // optional second acceptable verdict (e.g. a package that needs init only on some Go versions)
 	Check func() bool // after the save: is the change visible? (nil: nothing to check)
 	State func() int  // optional: a counter that must keep growing across a patch (-1: unknown)
+	// OwnState: the edit changes what the test's usual State measures, so
+	// it is not checked.
+	OwnState bool
 }
 
 // result is one row of the report.
@@ -357,6 +408,9 @@ func RunEdits(t *testing.T, s *Session, edits []Edit) {
 					r.state = "kept"
 				default:
 					r.state = fmt.Sprintf("? (%v -> %v)", before, after)
+					if got == Patched {
+						t.Errorf("state was not kept across the patch: %v -> %v", before, after)
+					}
 				}
 			}
 			s.Save(e.Saves, true)
@@ -381,7 +435,7 @@ func RunEdits(t *testing.T, s *Session, edits []Edit) {
 	}
 	s.t = t
 	if os.Getenv("HOTGRAFT_E2E_TIMES") != "" {
-		for _, l := range regexp.MustCompile(`(?m)^patched .*$`).FindAllString(s.Log(), -1) {
+		for _, l := range regexp.MustCompile(`(?m)^(hgo ✓ patched|      \S+: compile) .*$`).FindAllString(s.Log(), -1) {
 			t.Log(l)
 		}
 	}

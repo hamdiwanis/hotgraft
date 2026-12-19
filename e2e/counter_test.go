@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -45,7 +46,16 @@ func TestSoak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("counter: %v\n%s", err, crashExcerpt(string(out)))
 	}
-	t.Log(lines[len(lines)-1])
+	last := lines[len(lines)-1]
+	t.Log(last)
+	// Both bodies must have run, or the flips tested nothing.
+	m := regexp.MustCompile(`original=(\d+) patched=(\d+)`).FindStringSubmatch(last)
+	if m == nil {
+		t.Fatalf("no summary line: %q", last)
+	}
+	if m[1] == "0" || m[2] == "0" {
+		t.Errorf("one body never ran: %s", m[0])
+	}
 }
 
 // TestGraft runs the counter with goroutines calling Render in a tight loop
@@ -63,7 +73,7 @@ func TestGraft(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var log bytes.Buffer
+	var log syncBuffer
 	app := exec.Command(bin, "-interval", "20ms", "-workers", strconv.Itoa(envInt("HOTGRAFT_WORKERS", 8)), "-gc", "-quiet")
 	newGroup(app)
 	app.Env = append(env(), "GOGC=10")
@@ -117,6 +127,15 @@ func TestGraft(t *testing.T) {
 			t.Logf("round %d: %s", i, lastLine(string(out)))
 		}
 		time.Sleep(time.Duration(envInt("HOTGRAFT_PAUSE_MS", 300)) * time.Millisecond)
+		// The counter prints a line whenever Render's first word changes:
+		// this round's body ("vA7 ...") must be running.
+		key := fmt.Sprintf("\nv%c%d ", "ABCD"[i%4], i)
+		for deadline := time.Now().Add(5 * time.Second); !strings.Contains(log.String(), key) && time.Now().Before(deadline); {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !strings.Contains(log.String(), key) {
+			t.Fatalf("round %d: the new body never ran (no %q in the output):\n%s", i, strings.TrimSpace(key), tail(log.String(), 20))
+		}
 		select {
 		case err := <-exited:
 			t.Fatalf("counter died after round %d: %v\n%s", i, err, crashExcerpt(log.String()))
@@ -160,4 +179,22 @@ func crashExcerpt(out string) string {
 		return out[i[0]:end]
 	}
 	return tail(out, 20)
+}
+
+// syncBuffer is a bytes.Buffer a process writes to while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

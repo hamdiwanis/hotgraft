@@ -61,7 +61,7 @@ func TestServer(t *testing.T) {
 				r("util.go", "import (\n\t\"net/http\"", "import (\n\t\"net/http\"\n\t\"strings\""),
 				r("util.go", "func sum(", "func shout(s string) string { return strings.ToUpper(s) }\n\nfunc sum(")},
 			Want: NoChange},
-		{Name: "call a new helper",
+		{Name: "call a new helper", OwnState: true, // visits are counted under "alice!" now
 			Saves: []Replace{
 				r("main.go", "\t\tname = \"world\"\n\t}\n", "\t\tname = \"world\"\n\t}\n\tname = loud(name)\n"),
 				r("main.go", "func logging(", "func loud(s string) string { return s + \"!\" }\n\nfunc logging(")},
@@ -148,7 +148,9 @@ func TestServer(t *testing.T) {
 			Want:  Refused},
 	}
 	for i := range edits {
-		edits[i].State = func() int { return visits("alice") }
+		if !edits[i].OwnState {
+			edits[i].State = func() int { return visits("alice") }
+		}
 	}
 	RunEdits(t, s, edits)
 }
