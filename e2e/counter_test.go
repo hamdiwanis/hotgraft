@@ -74,7 +74,7 @@ func TestGraft(t *testing.T) {
 	}
 
 	var log syncBuffer
-	app := exec.Command(bin, "-interval", "20ms", "-workers", strconv.Itoa(envInt("HOTGRAFT_WORKERS", 8)), "-gc", "-quiet")
+	app := exec.Command(bin, "-interval", "20ms", "-workers", strconv.Itoa(envInt("HOTGRAFT_WORKERS", 8)), "-gc="+strconv.FormatBool(envInt("HOTGRAFT_GC", 1) != 0), "-quiet")
 	newGroup(app)
 	app.Env = append(env(), "GOGC=10")
 	app.Stdout, app.Stderr = &log, &log
@@ -104,7 +104,8 @@ func TestGraft(t *testing.T) {
 			return fmt.Sprintf(`m := map[string]int{"a": s.Ticks}; for k, v := range s.Seen { m[k] = v }; return fmt.Sprintf("vD%d keys=%%d", len(m))`, i)
 		},
 	}
-	marker := regexp.MustCompile(`(?s)(// hotgraft:body\n).*?(\n\t// hotgraft:end)`)
+	// \r?: Windows checkouts may have CRLF line endings.
+	marker := regexp.MustCompile(`(?s)(// hotgraft:body\r?\n).*?(\r?\n\t// hotgraft:end)`)
 	rounds := envInt("HOTGRAFT_ROUNDS", 40)
 	end := time.Now().Add(time.Duration(envInt("HOTGRAFT_DURATION", 0)) * time.Second)
 	soak := envInt("HOTGRAFT_DURATION", 0) > 0
@@ -116,15 +117,18 @@ func TestGraft(t *testing.T) {
 			sub := marker.FindStringSubmatch(m)
 			return sub[1] + "\t" + body + sub[2]
 		})
+		if next == string(orig) {
+			t.Fatalf("round %d: the hotgraft:body markers in %s were not found", i, src)
+		}
 		writeAtomic(t, src, next)
-		p := exec.Command(hg, "patch", "-pid", strconv.Itoa(app.Process.Pid), "-funcs", "main.Render", "-go", goBin(), "./examples/counter")
+		p := exec.Command(hg, "patch", "-v", "-pid", strconv.Itoa(app.Process.Pid), "-funcs", "main.Render", "-go", goBin(), "./examples/counter")
 		p.Dir, p.Env = root, env()
 		out, err := p.CombinedOutput()
 		if err != nil {
 			t.Fatalf("round %d: hgo patch: %v\n%s", i, err, out)
 		}
 		if !soak || i%100 == 0 {
-			t.Logf("round %d: %s", i, lastLine(string(out)))
+			t.Logf("round %d: %s", i, verdict(string(out)))
 		}
 		time.Sleep(time.Duration(envInt("HOTGRAFT_PAUSE_MS", 300)) * time.Millisecond)
 		// The counter prints a line whenever Render's first word changes:
@@ -134,7 +138,16 @@ func TestGraft(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		if !strings.Contains(log.String(), key) {
-			t.Fatalf("round %d: the new body never ran (no %q in the output):\n%s", i, strings.TrimSpace(key), tail(log.String(), 20))
+			// Stop the counter so its summary says whether it still ticks
+			// and which bodies ran.
+			if err := interrupt(app.Process); err == nil {
+				select {
+				case <-exited:
+				case <-time.After(5 * time.Second):
+					dumpGoroutines(app.Process)
+				}
+			}
+			t.Fatalf("round %d: the new body never ran (no %q in the output)\nhgo patch:\n%s\ncounter:\n%s", i, strings.TrimSpace(key), out, tail(log.String(), 40))
 		}
 		select {
 		case err := <-exited:
@@ -157,6 +170,16 @@ func TestGraft(t *testing.T) {
 		<-exited
 		t.Fatalf("counter did not exit within 10s of SIGINT; goroutines:\n%s", tail(log.String(), 80))
 	}
+}
+
+// verdict returns hgo's ✓ or ✗ line from out, or its last line.
+func verdict(s string) string {
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, "✓") || strings.Contains(l, "✗") {
+			return strings.TrimSpace(l)
+		}
+	}
+	return lastLine(s)
 }
 
 func lastLine(s string) string {
