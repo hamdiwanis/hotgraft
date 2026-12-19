@@ -36,12 +36,12 @@ Every push and pull request runs the whole suite on:
 
 | | Go 1.25 | Go 1.26 | Go 1.27 |
 |---|---|---|---|
-| Linux amd64 | :material-check: | :material-check: | :material-check: |
-| Linux arm64 | :material-check: | :material-check: | :material-check: |
-| macOS arm64 | :material-check: | :material-check: | :material-check: |
-| macOS amd64 | :material-check: | :material-check: | :material-check: |
-| Windows amd64 | :material-check: | :material-check: | :material-check: |
-| Windows arm64 | :material-check: | :material-check: | :material-check: |
+| Linux amd64 | ✅ | ✅ | ✅ |
+| Linux arm64 | ✅ | ✅ | ✅ |
+| macOS arm64 | ✅ | ✅ | ✅ |
+| macOS amd64 | ✅ | ✅ | ✅ |
+| Windows amd64 | ✅ | ✅ | ✅ |
+| Windows arm64 | ✅ | ✅ | ✅ |
 
 plus `gofmt`, `go vet`, and a check that the newest Go release still matches the shared object-format files.
 

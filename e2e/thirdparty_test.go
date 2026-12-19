@@ -4,9 +4,11 @@ package e2e
 
 import (
 	"fmt"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -81,11 +83,35 @@ func needGo(t *testing.T, minor int) {
 	}
 }
 
+// needModGo skips the test when the toolchain is older than the go line in
+// dir/go.mod: a project can raise it to a patch release a CI image hasn't
+// caught up with yet.
+func needModGo(t *testing.T, dir string) {
+	t.Helper()
+	mod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^go (\S+)`).FindSubmatch(mod)
+	if m == nil {
+		return
+	}
+	out, err := exec.Command(goBin(), "env", "GOVERSION").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	have := strings.TrimSpace(string(out))
+	if want := "go" + string(m[1]); version.Compare(have, want) < 0 {
+		t.Skipf("go.mod needs %s, have %s", want, have)
+	}
+}
+
 // TestGoHTTPBin runs github.com/mccutchen/go-httpbin, unmodified, under hgo:
 // handlers, helpers, middleware closures, generics, a subpackage and go:embed.
 func TestGoHTTPBin(t *testing.T) {
 	needGo(t, 26)
 	dir := checkout(t, "https://github.com/mccutchen/go-httpbin", "8b1bc1433750404fefd2a419cda3720d3088701b")
+	needModGo(t, dir)
 	addr := freeAddr(t)
 	host, port, _ := strings.Cut(addr, ":")
 	s := Start(t, dir, "./cmd/go-httpbin", addr, "-host", host, "-port", port)
@@ -154,6 +180,7 @@ func TestGoHTTPBin(t *testing.T) {
 func TestGlance(t *testing.T) {
 	needGo(t, 27)
 	dir := checkout(t, "https://github.com/glanceapp/glance", "15191dab615f29371f298e1c6bcf51e8c9395e76")
+	needModGo(t, dir)
 	addr := freeAddr(t)
 	host, port, _ := strings.Cut(addr, ":")
 	cfg := filepath.Join(t.TempDir(), "glance.yml")

@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://hamdiwanis.github.io/hotgraft/">
-    <img src="docs/assets/logo.svg" alt="hotgraft" width="440">
+    <img src="docs/public/logo.svg" alt="hotgraft" width="440">
   </a>
 </p>
 

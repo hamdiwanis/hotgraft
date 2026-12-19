@@ -41,6 +41,19 @@ gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto inte
 go vet ./agent ./cmd/... ./internal/build ./internal/diff ./internal/proto
 ```
 
+## Documentation
+
+The site in `docs/` is built with [VitePress](https://vitepress.dev) and needs Node.js 20 or newer:
+
+```sh
+cd docs
+npm ci
+npm run dev     # live preview at http://localhost:5173/hotgraft/
+npm run build   # what CI publishes
+```
+
+Pages are plain Markdown. The home page's animations live in `docs/.vitepress/theme`.
+
 ## Pull requests
 
 - Keep each pull request to one change, and describe what it fixes and how you checked it.

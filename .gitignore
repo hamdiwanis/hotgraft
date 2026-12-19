@@ -32,4 +32,3 @@ go.work.sum
 __pycache__/
 
 # Docs site build output
-/site/

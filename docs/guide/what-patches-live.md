@@ -6,21 +6,21 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 
 | Change | Result |
 |---|---|
-| Function and method bodies | :material-check: live |
-| Closures, including ones created at startup (middleware, handlers) | :material-check: live |
-| Generic functions and methods of generic types | :material-check: live |
-| Constants (every function using one is re-patched) | :material-check: live |
-| New functions and methods | :material-check: live |
-| New calls into std or module packages the program never used | :material-check: live |
-| New imports, including packages with `init` code (it runs once, as at startup) | :material-check: live |
-| New global variables with a constant or zero value | :material-check: live |
-| Anonymous struct types, `defer`/`recover`, new goroutines | :material-check: live |
-| Code in any package of your module or workspace | :material-check: live |
-| New or changed struct fields | :material-restart: restart |
-| New globals whose value is computed (`var cache = load()`) | :material-restart: restart |
-| Changing a global's type | :material-restart: restart |
-| Any change in a package that uses cgo | :material-restart: restart |
-| Compile errors | :material-alert: shown; the program keeps running the last good code |
+| Function and method bodies | <span class="chip live">live</span> |
+| Closures, including ones created at startup (middleware, handlers) | <span class="chip live">live</span> |
+| Generic functions and methods of generic types | <span class="chip live">live</span> |
+| Constants (every function using one is re-patched) | <span class="chip live">live</span> |
+| New functions and methods | <span class="chip live">live</span> |
+| New calls into std or module packages the program never used | <span class="chip live">live</span> |
+| New imports, including packages with `init` code (it runs once, as at startup) | <span class="chip live">live</span> |
+| New global variables with a constant or zero value | <span class="chip live">live</span> |
+| Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
+| Code in any package of your module or workspace | <span class="chip live">live</span> |
+| New or changed struct fields | <span class="chip restart">restart</span> |
+| New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
+| Changing a global's type | <span class="chip restart">restart</span> |
+| Any change in a package that uses cgo | <span class="chip restart">restart</span> |
+| Compile errors | <span class="chip error">shown</span> the program keeps running the last good code |
 
 A restart is what a restart-on-save tool would have done anyway, so `hgo run` is never worse than one.
 
