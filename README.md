@@ -137,7 +137,7 @@ On the roadmap: patching globals with computed initial values, and watching edit
 
 ## Contributing
 
-Bug reports, fixes and tests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
+Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions](https://github.com/hamdiwanis/hotgraft/discussions). Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```sh
 go test ./internal/build ./internal/diff ./internal/proto

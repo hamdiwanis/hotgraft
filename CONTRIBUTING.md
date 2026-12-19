@@ -12,6 +12,8 @@ Open an [issue](https://github.com/hamdiwanis/hotgraft/issues/new/choose) with:
 
 A failing edit that patches when it should restart, or the reverse, is a bug too.
 
+Questions, ideas and "how do I…" belong in [Discussions](https://github.com/hamdiwanis/hotgraft/discussions).
+
 Security problems: please don't open a public issue. See [SECURITY.md](https://github.com/hamdiwanis/hotgraft/blob/main/SECURITY.md).
 
 ## Development setup

@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Questions and ideas
+    url: https://github.com/hamdiwanis/hotgraft/discussions
+    about: Ask how to use hotgraft, share what you built, or float an idea.
   - name: Documentation
     url: https://hamdiwanis.github.io/hotgraft/
     about: Guides, command reference and troubleshooting.

@@ -16,6 +16,12 @@ export default defineConfig({
       ['meta', { property: 'og:type', content: 'website' }],
       ['meta', { property: 'og:title', content: 'hotgraft: hot reload for Go' }],
       ['meta', { property: 'og:description', content: 'Save a file and your running Go program picks up the new code in about 50 ms, with all its state.' }],
+      ['meta', { property: 'og:image', content: 'https://hamdiwanis.github.io/hotgraft/social-preview.png' }],
+      ['meta', { property: 'og:image:width', content: '1280' }],
+      ['meta', { property: 'og:image:height', content: '640' }],
+      ['meta', { property: 'og:url', content: 'https://hamdiwanis.github.io/hotgraft/' }],
+      ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+      ['meta', { name: 'twitter:image', content: 'https://hamdiwanis.github.io/hotgraft/social-preview.png' }],
     ],
     markdown: {
       theme: { light: 'github-light', dark: 'github-dark' },
