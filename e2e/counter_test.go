@@ -125,7 +125,8 @@ func TestGraft(t *testing.T) {
 		p.Dir, p.Env = root, env()
 		out, err := p.CombinedOutput()
 		if err != nil {
-			t.Fatalf("round %d: hgo patch: %v\n%s", i, err, out)
+			time.Sleep(200 * time.Millisecond) // let a crash report reach log
+			t.Fatalf("round %d: hgo patch: %v\n%s\ncounter:\n%s", i, err, out, crashExcerpt(log.String()))
 		}
 		if !soak || i%100 == 0 {
 			t.Logf("round %d: %s", i, verdict(string(out)))
@@ -147,7 +148,7 @@ func TestGraft(t *testing.T) {
 					dumpGoroutines(app.Process)
 				}
 			}
-			t.Fatalf("round %d: the new body never ran (no %q in the output)\nhgo patch:\n%s\ncounter:\n%s", i, strings.TrimSpace(key), out, tail(log.String(), 40))
+			t.Fatalf("round %d: the new body never ran (no %q in the output)\nhgo patch:\n%s\ncounter:\n%s", i, strings.TrimSpace(key), out, crashExcerpt(log.String()))
 		}
 		select {
 		case err := <-exited:
@@ -201,7 +202,7 @@ func crashExcerpt(out string) string {
 		end := min(len(out), i[0]+4000)
 		return out[i[0]:end]
 	}
-	return tail(out, 20)
+	return tail(out, 40)
 }
 
 // syncBuffer is a bytes.Buffer a process writes to while the test reads it.
