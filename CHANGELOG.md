@@ -2,6 +2,12 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
+## v0.3.1 — 2026-12-19
+
+### Fixed
+- `hgo help` lists `-poll`, and points to `hgo run -h` and `hgo patch -h` for every flag.
+- README links to the documentation site work again.
+
 ## v0.3.0 — 2026-12-19
 
 ### Added
