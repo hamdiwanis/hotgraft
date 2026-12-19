@@ -50,3 +50,5 @@ Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
   the user's build, brings no module dependencies: in a go.work workspace,
   resolving one would make the go command load the whole workspace's module
   graph.
+- Upstream's `.gitignore` (editor and tool folders) was dropped; the
+  repository's own `.gitignore` applies.
