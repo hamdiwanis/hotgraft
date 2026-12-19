@@ -2,7 +2,7 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## v0.4.1 — 2026-12-19
 
 ### Fixed
 - A patched function no longer gets a garbage argument when its old version ignored that argument. A goroutine paused in the old version's stack-growth check resumed by jumping into the new version with only the old version's argument registers restored. This rarely crashed busy programs, often inside a map or slice access in the new body. hgo now holds the patch until no goroutine is paused there. Patches between versions that read the same arguments are unaffected.
