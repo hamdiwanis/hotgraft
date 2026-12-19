@@ -90,7 +90,7 @@ export default defineConfig({
       },
       footer: {
         message: 'Released under the Apache-2.0 License.',
-        copyright: 'Copyright © 2026 Hamdy Abdulwanes',
+        copyright: 'Copyright © 2026 Hamdi Wanis',
       },
     },
   vite: { build: { chunkSizeWarningLimit: 4096 } },
