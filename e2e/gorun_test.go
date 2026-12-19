@@ -116,6 +116,11 @@ func TestCgo(t *testing.T) {
 		"main.go": strings.Replace(strings.Replace(serverMain, "%s)", ")", 1), "%s", `"cgo", add(2, 3)`, 1),
 		"c.go":    "package main\n\n// static int addc(int a, int b) { return a + b; }\nimport \"C\"\n\nfunc add(a, b int) int { return int(C.addc(C.int(a), C.int(b))) }\n",
 	})
+	// CGO_ENABLED=1 doesn't promise a C compiler for this target (Windows
+	// arm64 runners have only an x86 gcc): check that go build works first.
+	if err := run(dir, goBin(), "build", "-o", filepath.Join(t.TempDir(), "probe"+exe), "."); err != nil {
+		t.Skipf("no working C toolchain: %v", err)
+	}
 	addr := freeAddr(t)
 	s := Start(t, dir, ".", addr, addr)
 	RunEdits(t, s, []Edit{

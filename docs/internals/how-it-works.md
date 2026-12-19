@@ -61,7 +61,8 @@ How the jump is written safely, while other goroutines may be running the old fu
 |---|---|
 | arm64 (Linux) | Stop the world, write the instruction with one atomic store, flush the instruction cache. arm64 allows changing one `B` under a running core. |
 | arm64 (macOS) | Copy the page, patch the copy, and swap it over the original in one `mach_vm_remap`: on Apple silicon a page is never writable and executable at once. |
-| amd64 | Stop the world, so no goroutine is paused inside the 5 bytes; write; then serialize every core before it runs again (`membarrier` on Linux, the return from the kernel on macOS). |
+| amd64 | Stop the world, so no goroutine is paused inside the 5 bytes; write; then serialize every core before it runs again (`membarrier` on Linux, the return from the kernel on macOS and Windows). |
+| Windows (both) | Make the page writable with `VirtualProtect`, stop the world only for the store, restore the protection and flush the instruction cache. |
 
 Stopping the world parks every goroutine at a safe point, and a function's first instruction is never one, so no goroutine is ever caught halfway through the bytes being replaced. Goroutines already **inside** the old function finish on the old code, which stays in memory.
 

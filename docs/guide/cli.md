@@ -70,11 +70,11 @@ Prints the version of `hgo`.
 | `HOTGRAFT_VERBOSE=1` | hgo | Print the agent's step-by-step timings for each patch. |
 | `HOTGRAFT_NO_INIT=1` | agent | Restart instead of running the `init` code of packages a patch brings in. |
 | `HOTGRAFT_POOL_LIMIT=N` | agent | Use only `N` bytes of the code pool (for testing what happens when it fills). |
-| `XDG_RUNTIME_DIR` | both | When set, the agent's socket lives in `$XDG_RUNTIME_DIR/hotgraft`; otherwise in `hotgraft-<uid>` under the temp directory. |
+| `XDG_RUNTIME_DIR` | both | When set, the agent's socket lives in `$XDG_RUNTIME_DIR/hotgraft`; otherwise in `hotgraft-<uid>` under the temp directory (`%TEMP%\hotgraft` on Windows). |
 
 ## Files
 
 | Path | Contents |
 |---|---|
 | User cache dir`/hotgraft/` | Extracted agent source and per-package compile caches. Safe to delete. |
-| `$XDG_RUNTIME_DIR/hotgraft/` or `$TMPDIR/hotgraft-<uid>/` | One socket per running program, `<pid>.sock`. Private to you (mode 0700). |
+| `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`. Private to you. |

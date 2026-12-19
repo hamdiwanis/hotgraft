@@ -16,7 +16,7 @@ Security problems: please don't open a public issue. See [SECURITY.md](https://g
 
 ## Development setup
 
-You need Go 1.25 or newer on macOS or Linux, and git.
+You need Go 1.25 or newer on Linux, macOS or Windows, and git.
 
 ```sh
 git clone https://github.com/hamdiwanis/hotgraft
@@ -48,7 +48,7 @@ go vet ./agent ./cmd/... ./internal/build ./internal/diff ./internal/proto
 - `internal/goloader/toolchain` is generated: change `toolchain/gen` instead of the generated files.
 - Changes to `internal/goloader` should be listed in `internal/goloader/HOTGRAFT.md`, which records how this copy differs from upstream.
 
-CI runs the full suite on Linux and macOS, amd64 and arm64, with every supported Go version.
+CI runs the full suite on Linux, macOS and Windows, amd64 and arm64, with every supported Go version.
 
 ## Code of conduct
 

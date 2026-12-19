@@ -62,7 +62,7 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 
     ---
 
-    macOS and Linux on amd64 and arm64, with Go 1.25, 1.26 and 1.27. Tested in CI on every combination.
+    Linux, macOS and Windows on amd64 and arm64, with Go 1.25, 1.26 and 1.27. Tested in CI on every combination.
 
 </div>
 

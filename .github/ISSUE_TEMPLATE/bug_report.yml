@@ -49,6 +49,8 @@ body:
         - macOS, Intel
         - Linux, amd64
         - Linux, arm64
+        - Windows, amd64
+        - Windows, arm64
         - Other
     validations:
       required: true

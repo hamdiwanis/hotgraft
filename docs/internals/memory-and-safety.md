@@ -31,9 +31,9 @@ The end-to-end tests check this under load: 20,000 redirects while 8 goroutines 
 Anyone who can connect to the agent can load code into your program. The socket therefore lives in a folder only you can open:
 
 - `$XDG_RUNTIME_DIR/hotgraft` when that's set (Linux desktop and SSH sessions set it, private to you), otherwise
-- `hotgraft-<uid>` in the temp directory.
+- `hotgraft-<uid>` in the temp directory, or `%TEMP%\hotgraft` on Windows, where the temp directory is already inside your profile.
 
-The agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting.
+On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting.
 
 ## Development only
 

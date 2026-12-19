@@ -11,6 +11,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - hgo's compile cache is now keyed by the target (`GOOS`, `GOARCH`, `GOAMD64`, ...), so building for another architecture can't pick up archives built for the first.
 
 ### Added
+- **Windows support**, amd64 and arm64 (Windows 10 1803 or newer). The program `hgo run` starts is tied to `hgo` with a job object, so it ends when `hgo` does.
 - Documentation site, contributing guide, security policy and issue templates.
 
 ## v0.2.0 — 2026-12-19

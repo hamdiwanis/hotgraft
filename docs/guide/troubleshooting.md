@@ -21,7 +21,7 @@ Your Go version is newer (or older) than this release of hotgraft supports. Each
 
 ## Builds fail with `could not import ... (object is [go object ... amd64 ...] expected [... arm64 ...])`
 
-The compile cache holds archives built for another architecture. hotgraft 0.2.0 could do this after building with a different `GOARCH`; later versions key the cache by target. Delete the `hotgraft` folder in your user cache directory (`~/Library/Caches/hotgraft` on macOS, `~/.cache/hotgraft` on Linux).
+The compile cache holds archives built for another architecture. hotgraft 0.2.0 could do this after building with a different `GOARCH`; later versions key the cache by target. Delete the `hotgraft` folder in your user cache directory (`~/Library/Caches/hotgraft` on macOS, `~/.cache/hotgraft` on Linux, `%LocalAppData%\hotgraft` on Windows).
 
 ## The program restarts on every save
 

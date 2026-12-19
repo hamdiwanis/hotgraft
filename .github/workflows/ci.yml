@@ -13,12 +13,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
         go: ["1.25.x", "1.26.x", "1.27.x"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -28,7 +32,7 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
-      - run: go version && uname -m
+      - run: go version && go env GOOS GOARCH
       - run: go test -count=1 ./internal/build ./internal/diff ./internal/proto
       - run: go test -count=1 -gcflags=all=-l -ldflags=-checklinkname=0 -v ./internal/trampoline
       - run: go test -count=1 -tags e2e -v ./e2e

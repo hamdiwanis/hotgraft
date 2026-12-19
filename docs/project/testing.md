@@ -40,6 +40,8 @@ Every push and pull request runs the whole suite on:
 | Linux arm64 | :material-check: | :material-check: | :material-check: |
 | macOS arm64 | :material-check: | :material-check: | :material-check: |
 | macOS amd64 | :material-check: | :material-check: | :material-check: |
+| Windows amd64 | :material-check: | :material-check: | :material-check: |
+| Windows arm64 | :material-check: | :material-check: | :material-check: |
 
 plus `gofmt`, `go vet`, and a check that the newest Go release still matches the shared object-format files.
 

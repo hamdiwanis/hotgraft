@@ -5,9 +5,9 @@
 | | Supported |
 |---|---|
 | Go | 1.25, 1.26, 1.27 |
-| macOS | Apple silicon (arm64) and Intel (amd64) |
 | Linux | amd64 and arm64 |
-| Windows | not yet, see [Platforms](internals/platforms.md) |
+| macOS | Apple silicon (arm64) and Intel (amd64) |
+| Windows | 10 (1803) or newer, amd64 and arm64 |
 
 The program is built and patched with the same Go toolchain, so `hgo` uses whatever `go` is on your `PATH` unless you pass `-go`.
 

@@ -122,7 +122,7 @@ The full story: [How it works](https://hamdiwanis.github.io/hotgraft/internals/h
 |---|---|---|
 | **Linux** | ✅ | ✅ |
 | **macOS** | ✅ Intel | ✅ Apple silicon |
-| **Windows** | planned | planned |
+| **Windows** | ✅ | ✅ |
 
 Every supported combination runs the full test suite in CI with Go 1.25, 1.26 and 1.27. See [Platforms](https://hamdiwanis.github.io/hotgraft/internals/platforms/).
 
@@ -140,7 +140,7 @@ Every supported combination runs the full test suite in CI with Go 1.25, 1.26 an
 
 hotgraft is **alpha** and meant for development only: dev builds run without inlining, and patched code is never freed (a process holds about 3,000 patches before hgo restarts it). Don't use it on production processes.
 
-On the roadmap: Windows support, patching globals with computed initial values, and watching edits to embedded files.
+On the roadmap: patching globals with computed initial values, and watching edits to embedded files.
 
 ## Contributing
 
