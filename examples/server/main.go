@@ -1,6 +1,6 @@
 // Command server is a small HTTP service for trying hotgraft on realistic
 // code: methods, closures, generics, interfaces, a background goroutine, a
-// second file and a subpackage. Edit it while `hotgraft run` is serving it;
+// second file and a subpackage. Edit it while `hgo run` is serving it;
 // the visit counts survive every patch.
 package main
 

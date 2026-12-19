@@ -29,19 +29,24 @@ go build -o bin/hgo ./cmd/hgo
 ## Running tests
 
 ```sh
-go test ./internal/build ./internal/diff ./internal/proto
+go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
 go test -gcflags=all=-l -ldflags=-checklinkname=0 ./internal/trampoline
-go test -tags e2e -v ./e2e
+go test -timeout 30m -tags e2e -v ./e2e
 ```
 
-The end-to-end suite takes about 90 seconds and clones two small open-source programs the first time (cached afterwards). To test another toolchain, set `GO`, for example `GO=go1.26.12`.
+The end-to-end suite builds and runs many programs, so it gets a longer timeout than `go test`'s default 10 minutes, and clones two small open-source programs the first time (cached afterwards). To test another toolchain, set `GO`, for example `GO=go1.26.12`.
 
 Before sending a pull request, also run:
 
 ```sh
-gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/trampoline
-go vet ./agent ./cmd/... ./internal/build ./internal/diff ./internal/proto
+gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/trampoline source.go
+go vet -unsafeptr=false ./...
+go vet -unsafeptr=false -tags e2e ./e2e
+CGO_ENABLED=0 go build -o /dev/null ./cmd/hgo
+go build -gcflags=all=-l -ldflags=-checklinkname=0 -o /dev/null ./examples/...
 ```
+
+`-unsafeptr=false` because the loader and the trampoline turn addresses into pointers on purpose. `hgo` must build without cgo, and the examples must build in dev mode.
 
 ## Documentation
 
@@ -59,11 +64,11 @@ Pages are plain Markdown. The home page's animations live in `docs/.vitepress/th
 ## Pull requests
 
 - Keep each pull request to one change, and describe what it fixes and how you checked it.
-- Add or extend a test. For behaviour of `hgo run`, an edit in `e2e/server_test.go` is usually the right place.
+- Add or extend a test. For behaviour of `hgo run`, an edit in `e2e/server_test.go` is usually the right place; programs that need their own module (several packages, an old go line, assembly) go in `e2e/fixes_test.go`.
 - `internal/goloader/toolchain` is generated: change `toolchain/gen` instead of the generated files.
 - Changes to `internal/goloader` should be listed in `internal/goloader/HOTGRAFT.md`, which records how this copy differs from upstream.
 
-CI runs the full suite on Linux, macOS and Windows, amd64 and arm64, with every supported Go version.
+CI runs the unit and end-to-end tests on Linux, macOS and Windows, amd64 and arm64, with every supported Go version, on every push and pull request and once a week.
 
 ## Code of conduct
 

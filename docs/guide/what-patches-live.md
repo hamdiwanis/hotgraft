@@ -7,18 +7,26 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Change | Result |
 |---|---|
 | Function and method bodies | <span class="chip live">live</span> |
-| Closures, including ones created at startup (middleware, handlers) | <span class="chip live">live</span> |
+| Closures, including ones created at startup (middleware, handlers registered in `init`) | <span class="chip live">live</span> |
 | Generic functions and methods of generic types | <span class="chip live">live</span> |
-| Constants (every function using one is re-patched) | <span class="chip live">live</span> |
-| New functions and methods | <span class="chip live">live</span> |
+| Range-over-func loop bodies | <span class="chip live">live</span> |
+| Constants, including ones used by other packages (the packages that import it are recompiled and patched too) | <span class="chip live">live</span> |
+| New functions, including one called from another package in the same save | <span class="chip live">live</span> |
+| Editing a function an earlier patch added | <span class="chip live">live</span> |
+| New methods with a pointer receiver | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
 | Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
-| Code in any package of your module or workspace | <span class="chip live">live</span> |
-| New or changed struct fields | <span class="chip restart">restart</span> |
+| Functions that call assembly functions | <span class="chip live">live</span> |
+| Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
+| A function's or method's signature (parameter, result or receiver types), even with every caller updated | <span class="chip restart">restart</span> |
+| New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
+| New methods with a value receiver (they change the type's method set) | <span class="chip restart">restart</span> |
 | New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
-| Changing a global's type | <span class="chip restart">restart</span> |
+| Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
+| Changing a global's initial value (`var limit = 10` to `20`) | <span class="chip restart">restart</span> |
+| `init` functions and other package initialization code | <span class="chip restart">restart</span> |
 | Any change in a package that uses cgo | <span class="chip restart">restart</span> |
 | Compile errors | <span class="chip error">shown</span> the program keeps running the last good code |
 
@@ -64,12 +72,20 @@ func matcher() *regexp.Regexp {
 }
 ```
 
+The running program holds each global's current value, so changing the initial value of an existing global (`var limit = 10` to `var limit = 20`) can't take effect in it. It only applies at startup, so it restarts. The same goes for `init` functions and other package initialization code: it already ran, and a patch can't run it again. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package.
+
 ## Closures
 
-A closure created before a patch (middleware built once at startup, say) is redirected too, as long as its captured variables stay the same. If an edit changes what a closure captures, the enclosing function is patched, and closures it already created keep the old code until they are created again.
+A closure created before a patch (middleware built once at startup, say) is redirected too, as long as its captured variables stay the same. That includes closures created in `init`, such as handlers registered there: editing the handler's body patches live, while editing the rest of `init` restarts. If an edit changes what a closure captures, the enclosing function is patched, and closures it already created keep the old code until they are created again.
+
+## Signatures and packages
+
+Code compiled against one signature can't call a body built for another, so changing a function's or method's parameter, result or receiver types restarts the program, even when the same save updates every caller. If a caller isn't updated, it is a compile error, and the program keeps running.
+
+When a package's API changes (constants, types, the types of variables, signatures, the bodies of generic functions), hgo recompiles the program's packages that import it and patches them too. A save that touches several packages is applied all together or not at all: every changed package compiles first. If one doesn't compile, nothing is patched, and the packages of that save are tried again with the next one.
 
 ## What isn't watched
 
 - Packages outside your module or workspace, such as dependencies in the module cache.
-- Assembly functions (`.s` files): they are never patched.
+- Assembly functions (`.s` files): they are never patched. Go functions that call them patch normally.
 - Non-Go files, including files embedded with `//go:embed`. Restart to pick those up.

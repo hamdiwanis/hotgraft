@@ -5,13 +5,15 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ## Running the tests
 
 ```sh
-go test ./internal/build ./internal/diff ./internal/proto     # unit tests
+go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto    # unit tests
 go test -gcflags=all=-l -ldflags=-checklinkname=0 ./internal/trampoline
-go test -tags e2e -v ./e2e                                     # end to end
-GO=go1.26.12 go test -tags e2e -v ./e2e                        # with another toolchain
+go test -timeout 30m -tags e2e -v ./e2e                                # end to end
+GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with another toolchain
 ```
 
 The end-to-end suite builds `hgo`, starts each program under it, applies edits to the source, waits for hgo's verdict, checks the result over HTTP or the program's output, and reverts.
+
+The unit tests cover the diff's rules (restart warnings, closures created in `init`, dotted package paths, range-over-func bodies, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, export data, importcfg overrides, the `go.mod` stamp, import parsing) and `hgo`'s own helpers (exit codes, package order, messages). `TestRedirectLeafUnderLoad` in `internal/trampoline` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop.
 
 ## The suite
 
@@ -25,6 +27,11 @@ The end-to-end suite builds `hgo`, starts each program under it, applies edits t
 | `TestBuildFlags` | `-tags` selects the right files and an `-ldflags -X` value survives patches. |
 | `TestCgo` | A cgo package restarts and runs the new code. |
 | `TestRace` | `-race` is refused with an explanation. |
+| `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), and restarts for a field swap, an `init` change and a signature change. |
+| `TestOldGoLine` | A `go 1.21` module keeps one loop variable per loop, before and after a patch. |
+| `TestAssembly` | A function that calls an assembly function patches. |
+| `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
+| `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |
 | `TestPoolFull` | A full code pool restarts the program, and patching continues. |
 | `TestGoHTTPBin`, `TestGlance` | Edits to two open-source programs, cloned unmodified at pinned commits. |
 
@@ -32,7 +39,7 @@ Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`
 
 ## Continuous integration
 
-Every push and pull request runs the whole suite on:
+Every push and pull request, and a weekly run, runs the unit and end-to-end tests on:
 
 | | Go 1.25 | Go 1.26 | Go 1.27 |
 |---|---|---|---|
@@ -43,7 +50,7 @@ Every push and pull request runs the whole suite on:
 | Windows amd64 | ✅ | ✅ | ✅ |
 | Windows arm64 | ✅ | ✅ | ✅ |
 
-plus `gofmt`, `go vet`, and a check that the newest Go release still matches the shared object-format files.
+plus `gofmt`, `go vet` on the whole module, a build of `hgo` without cgo, a dev-mode build of the examples, and a check that the newest Go release still matches the shared object-format files.
 
 ## Third-party programs
 
@@ -61,3 +68,4 @@ A few of the problems these tests found, to show what they guard against:
 - **Far-call stubs and preemption.** When loaded code ended up far from the program, the loader routed calls through a register that Go's async preemption doesn't save, and a preempted goroutine jumped to garbage after ten minutes of patching. Fixed by the in-binary code pool, so calls are always direct.
 - **Same-length string edits** (`"v1"` to `"v2"`) were invisible to the diff, because it fingerprinted a string header rather than the string. Fixed by fingerprinting local data by content.
 - **Saves during a patch** were sometimes lost. Fixed by comparing against the snapshot a patch was built from.
+- **Preempted leaf functions.** Stopping the world was thought to keep goroutines out of a function's first bytes, but the runtime can preempt a small leaf function between its first instructions, and a goroutine resumed inside the new jump. `TestRedirectLeafUnderLoad` crashed amd64 within a few cycles; fixed by checking goroutine stacks before writing.

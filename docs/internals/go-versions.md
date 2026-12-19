@@ -27,7 +27,7 @@ go run ./internal/goloader/toolchain/gen -check -goroot "$(go1.N.P env GOROOT)"
 If `-check` reports shared files that changed, read the diff. A new object format or a new field also needs `-shared`. Then add the version to the CI matrix and run the end-to-end suite with it:
 
 ```sh
-GO=go1.N.P go test -tags e2e -v ./e2e
+GO=go1.N.P go test -timeout 30m -tags e2e -v ./e2e
 ```
 
 The `toolchain-drift` CI job checks the newest Go release against the shared files, so a new release that needs work shows up there first.

@@ -2,9 +2,9 @@
 
 ## The code pool
 
-Loaded code must sit within direct-call range of the program's code: ±128 MiB for an arm64 `BL`, ±2 GiB for an amd64 `CALL`. Far calls would need extra instructions, and those break Go's assumptions about preemption and stack growth.
+Loaded code must sit within direct-call range of the program's code: ±128 MiB for an arm64 `BL`, ±2 GiB for an amd64 `CALL`. Far calls would need extra instructions, and those break Go's assumptions about preemption and stack growth. If a call of loaded code would still be out of range, the patch fails and the agent asks for a restart; it never falls back to a stub.
 
-So the agent reserves a **48 MiB array in the program's own BSS**. It costs no file size and no memory until used, and the linker places it right after the code. On first use its pages are replaced with memory that can be made executable. Every patch takes one 16 KiB page, which gives **about 3,000 patches per run**.
+So the agent reserves a **48 MiB array in the program's own BSS**. It costs no file size and no memory until used, and the linker places it right after the code. On first use its pages are replaced with memory that can be made executable. The pool is carved in units of the system page size, at least 16 KiB (64 KiB on Linux arm64 systems with 64 KiB pages). A typical patch takes one 16 KiB page, which gives **about 3,000 patches per run**.
 
 When the pool fills, the agent refuses the patch and asks for a restart; `hgo run` restarts the program and the pool starts empty again.
 
@@ -22,9 +22,12 @@ The Go garbage collector doesn't track memory outside its heap, so proving all t
 
 - A goroutine inside an old function when it is patched keeps running the old code, which stays valid.
 - The jump is written with the world stopped (or, on Apple silicon, by swapping the whole page atomically), so no goroutine is ever caught in a half-written instruction.
+- A stopped goroutine isn't always at a function's entry: the runtime can preempt a small leaf function between its first instructions. When a jump covers more than one old instruction, the agent checks every goroutine's stack with the world stopped and writes only if none would resume inside the jump, retrying for up to a second.
+- A patch is applied whole or not at all: every redirect is checked first, and the ones written are undone if a later one fails.
+- If the program file on disk is no longer the running program, or has no symbol table, the agent refuses to patch instead of resolving symbols to wrong addresses.
 - Patched code is registered with the runtime before any jump points to it, so the GC and stack unwinder know about it before it can run.
 
-The end-to-end tests check this under load: 20,000 redirects while 8 goroutines call the function and the GC runs constantly, and 40 consecutive patches of a hot function. See [Testing](../project/testing.md).
+The tests check this under load: 20,000 redirects while 8 goroutines call the function and the GC runs constantly, 40 consecutive patches of a hot function, and 2,000 redirects of a frameless leaf function while goroutines spin on it. See [Testing](../project/testing.md).
 
 ## The agent's socket
 
@@ -33,7 +36,7 @@ Anyone who can connect to the agent can load code into your program. The socket 
 - `$XDG_RUNTIME_DIR/hotgraft` when that's set (Linux desktop and SSH sessions set it, private to you), otherwise
 - `hotgraft-<uid>` in the temp directory, or `%TEMP%\hotgraft` on Windows, where the temp directory is already inside your profile.
 
-On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting.
+On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting, and removes the socket when the program exits.
 
 ## Development only
 

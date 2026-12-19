@@ -2,6 +2,44 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Fixed
+- Changes that used to patch and then behave wrongly now restart: a function or method signature change (even with every caller updated), a type change that only moves fields around (two fields swapped, `*A` to `*B`), a global that changes type at the same size, a changed initial value of a package-level variable, and changed `init` or package initialization code. Closures created during initialization (handlers registered in `init`) still patch live.
+- Packages are compiled against the program's latest code of its own packages, so a function another package gained in the same session no longer fails with `undefined`.
+- A save across several packages is applied whole or not at all: every changed package is compiled first. A package that failed to compile is tried again with the next save, so its edits are no longer lost.
+- If the build for a restart fails, hgo waits for the next save instead of exiting.
+- A program that exits before its agent starts no longer hangs hgo.
+- Ctrl-C in a terminal reaches the program once (it was delivered twice), and SIGTERM sent to hgo is passed on to the program.
+- Functions in packages whose last path element has a dot (`example.com/lib.v1`) patch.
+- Functions that call assembly functions patch: hgo passes `-symabis` to the compiler, as `go build` does.
+- Range-over-func loop bodies count as part of their function.
+- On amd64, a jump that covers more than one instruction is written only when no stopped goroutine would resume inside it. Small leaf functions can be preempted between their first instructions, which crashed under load. The far jump on arm64 is checked the same way.
+- arm64: a call out of `BL` range (±128 MiB) fails the patch and asks for a restart, instead of a stub that could hang a preempted goroutine.
+- Go 1.27: type assertions in patched code (itab names).
+- A patch's redirects are applied together; if one fails, the ones already written are undone.
+- Types and itabs a patch loaded are reused by later patches instead of being loaded again.
+- The agent refuses a patch and asks for a restart when the program file on disk is not the running program (rebuilt since it started) or has no symbol table, instead of crashing. A panic in the loader is reported instead of taking the program down.
+- The code pool is aligned to the system page size (64 KiB pages on some linux/arm64 systems).
+- Modules whose go line is older than 1.25 keep their own language rules (loop variables are per-loop before Go 1.22): hgo builds them through a generated `go.work` instead of raising the go line.
+- Cached `go list` results are dropped when `go.mod`, `go.sum` or `go.work` change.
+- No more `hotgraft-<pid>-*` and `hotgraft-app-<pid>` leftovers in the temp directory: each run uses its own temporary folder and removes it on exit. The agent's socket is removed when the program exits.
+- A stuck program can't hang hgo: connecting to the agent and waiting for its answer time out.
+
+### Changed
+- New output: one line per event, `hgo <mark> <text>`, with details indented under it, and short names (`store.Name`). Colors only on a terminal; `NO_COLOR` turns them off, `FORCE_COLOR` on.
+- When a package's API changes (constants, types, variable types, signatures, generic function bodies), the program's packages that import it are recompiled and patched too. Changing an exported constant now updates its users live.
+- hgo exits with the program's exit code (128 + signal number if a signal killed it), without an error message of its own.
+- `hgo run` takes a directory or an import path; `.go` files are refused with a hint. `-poll` must be greater than zero.
+- `-ldflags "-s"` is overridden with `-s=false`, with a warning: patching needs the symbol table.
+- Importing the agent needs `-ldflags=-checklinkname=0` on every platform, arm64 included. `hgo run` always passes it.
+- `hgo` itself builds with `CGO_ENABLED=0`.
+
+### Added
+- `-v` for `hgo run` and `hgo patch`: per-package timings, new functions, packages loaded for a patch and code pool use.
+- A function a patch added can be patched again, and called from later patches of other packages.
+- Tests for the fixes above, unit tests for `cmd/hgo`, and a trampoline test that redirects a leaf function while goroutines call it. CI vets the whole module, checks that `hgo` builds without cgo and that the examples build in dev mode, and runs once a week.
+
 ## v0.3.1 — 2026-12-19
 
 ### Fixed

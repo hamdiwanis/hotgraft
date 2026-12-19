@@ -14,7 +14,7 @@ const visits = ref(1284)
 const uptime = ref(2 * 3600 + 17 * 60 + 41)
 const lines = ref<{ id: number; text: string; kind: string }[]>([
   { id: 1, text: '$ hgo run ./cmd/server', kind: 'cmd' },
-  { id: 2, text: 'hgo: watching ./cmd/server, 5 package(s) (pid 41210)', kind: 'dim' },
+  { id: 2, text: 'hgo ● watching ./cmd/server · 5 packages · pid 41210', kind: 'dim' },
 ])
 
 let seq = 3
@@ -62,9 +62,7 @@ async function cycle() {
     log('# saved main.go', 'note')
     await wait(300)
     const ms = 38 + Math.floor(Math.random() * 20)
-    log(`patched main.hello: compile ${ms - 8}ms, diff 1ms, apply 5ms`)
-    await wait(180)
-    log(`hgo: 1 function(s) live in ${ms}ms`, 'ok')
+    log(`hgo ✓ patched main.hello · ${ms}ms`, 'ok')
     live.value = target
     flash.value = true
     await wait(900)

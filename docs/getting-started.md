@@ -11,6 +11,8 @@
 
 The program is built and patched with the same Go toolchain, so `hgo` uses whatever `go` is on your `PATH` unless you pass `-go`.
 
+`hgo` itself needs no C compiler. On macOS the agent it adds to your program uses cgo, so programs are built with a C compiler there (the Xcode command line tools).
+
 ## Install
 
 ```sh
@@ -52,12 +54,12 @@ cd your/module
 hgo run ./cmd/server -addr :8080
 ```
 
-Everything after the package is passed to your program. hgo:
+The package is a directory or an import path; everything after it is passed to your program. hgo:
 
-1. builds a dev binary with inlining off and its agent added (through `go build -overlay` and a temporary copy of `go.mod`),
+1. builds a dev binary with inlining off and its agent added (through `go build -overlay` and a temporary copy of `go.mod`, or a generated `go.work`),
 2. starts it and waits for the agent to listen,
 3. watches every package of your module (or workspace) that the program uses,
-4. on each save, compiles the changed package, works out which functions changed, and patches them into the running process.
+4. on each save, compiles the changed packages, works out which functions changed, and patches them into the running process.
 
 Here it is on `examples/server`, the repository's small HTTP service. The greeting is changed twice while a curl loop calls the server; each save is live in under 50 ms, and the visit count keeps climbing because it's still the same process:
 
@@ -66,12 +68,14 @@ Here it is on `examples/server`, the repository's small HTTP service. The greeti
 Each patch prints one line with its timing. When a change can't be patched, hgo says why and restarts the program:
 
 ```console
-  type changed (not supported): main.Config
-hgo: restarting (state is lost)
-hgo: building /src/myapp/cmd/server
+hgo ✓ patched main.(*Server).hello · 44ms
+hgo ↻ restarting (state is lost)
+      type changed: main.Config
+hgo › building ./cmd/server
+hgo ● watching ./cmd/server · 5 packages · pid 41388
 ```
 
-Compile errors are shown and the program keeps running the last good code.
+Compile errors are shown and the program keeps running the last good code. Add `-v` to see where the time goes. When you stop it, hgo exits with the program's exit code.
 
 ## Patch a program you started yourself
 
@@ -87,7 +91,7 @@ go build -gcflags=all=-l -ldflags=-checklinkname=0 -o app ./cmd/app
 hgo patch -pid $! -funcs main.handler ./cmd/app      # after an edit
 ```
 
-`hgo patch` compiles the package, patches the functions you name and exits. It can't work out what changed by itself, because it has no record of the code the program started with; `hgo run` keeps that record, which is why it is the usual way.
+`hgo patch` compiles the package, patches the functions you name and exits. The first time, it can't work out what changed by itself, because it has no record of the code the program started with. It keeps the object of each patch, so later runs against the same process can leave out `-funcs`. `hgo run` keeps that record from the start, restarts when needed and handles several packages, which is why it is the usual way.
 
 ## Next steps
 

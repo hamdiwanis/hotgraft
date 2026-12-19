@@ -1,10 +1,12 @@
 # Real projects
 
-`hgo run` takes the same package arguments as `go run` and works with the usual shapes of Go project.
+`hgo run` takes a main package, as a directory (`./cmd/server`) or an import path (`example.com/app/cmd/server`), followed by the program's arguments. Unlike `go run`, it doesn't take a list of `.go` files: it needs a package to watch. It works with the usual shapes of Go project.
 
 ## Several packages
 
-hgo watches every package of your module that the program imports, not just `main`. Each saved package is compiled on its own and patched under its import path. A save that touches several packages patches all of them before reporting.
+hgo watches every package of your module that the program imports, not just `main`. Each saved package is compiled on its own and patched under its import path, against the code the program is running now for its other packages.
+
+A save that touches several packages is applied all together or not at all: each changed package is compiled first, dependencies before the packages that import them, and nothing is patched unless all of them compile. When a package's API changes (a constant, a type, a signature, a generic function), the packages that import it are recompiled and patched too, so changing an exported constant updates every user of it.
 
 ## Workspaces (`go.work`)
 
@@ -15,6 +17,10 @@ cd ~/src/myworkspace/app
 hgo run .            # edits in ../lib patch live too
 ```
 
+## Modules with an older go line
+
+A module whose `go.mod` says `go 1.21` keeps Go 1.21's language rules, such as one loop variable per loop instead of one per iteration (Go 1.22). Adding the agent's module (which needs Go 1.25) to such a module would raise its go line and change those rules, so hgo instead writes a `go.work` that uses both modules and points `GOWORK` at it. Your `go.mod` stays as it is, and patches are compiled with the module's own language version.
+
 ## Build tags and linker flags
 
 ```sh
@@ -22,8 +28,12 @@ hgo run -tags dev,sqlite -ldflags "-X main.version=dev" ./cmd/server
 ```
 
 - `-tags` is passed to the build and to every `go list`, so patches are compiled from the same files.
-- `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable.
+- `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable. `-s` is overridden with `-s=false`, with a warning: patching needs the symbol table.
 - `-race` is refused: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports.
+
+## Assembly
+
+Functions in `.s` files are never patched, but Go functions that call them are: hgo gives the compiler the assembly functions' ABIs (`-symabis`), as `go build` does.
 
 ## Embedded files
 
@@ -33,9 +43,11 @@ Packages with `//go:embed` patch normally. hgo gives the compiler the same embed
 
 A package with cgo files can't be compiled on its own, because cgo generates part of its Go code during `go build`. A save in such a package restarts the program. Other packages still patch live, so keep cgo in a small package of its own.
 
+On macOS the agent itself uses cgo, so the program needs a C compiler (the Xcode command line tools) even if your code has no cgo. `hgo` itself needs none.
+
 ## Environment
 
-hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal. Ctrl-C stops the program and hgo; if the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it.
+hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code.
 
 ## Larger packages
 

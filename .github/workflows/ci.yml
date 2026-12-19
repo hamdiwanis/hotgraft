@@ -5,13 +5,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1" # weekly: new Go releases and toolchain drift
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded runs of a pull request; let every run on main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -27,23 +30,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
           cache: false
       - run: go version && go env GOOS GOARCH
-      - run: go test -count=1 ./internal/build ./internal/diff ./internal/proto
+      - run: go test -count=1 ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
       - run: go test -count=1 -gcflags=all=-l -ldflags=-checklinkname=0 -v ./internal/trampoline
-      - run: go test -count=1 -tags e2e -v ./e2e
+      - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
 
   vet:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.27.x"
           cache: false
@@ -51,8 +55,14 @@ jobs:
         run: |
           out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/trampoline source.go)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
-      - run: go vet ./agent ./cmd/... ./internal/build ./internal/diff ./internal/proto
-      - run: go vet -tags e2e ./e2e
+      # unsafeptr is off: the loader and trampoline turn addresses into
+      # pointers on purpose.
+      - run: go vet -unsafeptr=false ./...
+      - run: go vet -unsafeptr=false -tags e2e ./e2e
+      - name: hgo builds without cgo
+        run: CGO_ENABLED=0 go build -o /dev/null ./cmd/hgo
+      - name: examples build in dev mode
+        run: go build -gcflags=all=-l -ldflags=-checklinkname=0 -o /dev/null ./examples/...
 
   # Does the newest Go release still match the shared object-format files?
   # When a new minor release ships, the build stops with
@@ -60,9 +70,10 @@ jobs:
   # generated; this job shows whether the shared files need a look too.
   toolchain-drift:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
           check-latest: true

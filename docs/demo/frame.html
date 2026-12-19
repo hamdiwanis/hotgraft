@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 1200px; height: 624px; background: #0b0d10; overflow: hidden; }
+  body { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-size: 15.5px; color: #e6edf3; }
+  .pane { position: absolute; background: #161b22; border: 1px solid #2a313b; border-radius: 9px; overflow: hidden; }
+  .bar { height: 30px; position: relative; border-bottom: 1px solid #222a33; background: #1b2129; }
+  .dots { position: absolute; left: 13px; top: 10px; }
+  .dots i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; }
+  .title { text-align: center; line-height: 30px; font-family: -apple-system, "Helvetica Neue", sans-serif; font-size: 12.5px; color: #9aa4b2; }
+  .dirty { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #d0d7de; margin-left: 8px; vertical-align: 0px; }
+  .body { padding: 14px 16px; white-space: pre; line-height: 21px; }
+  .ln { color: #6e7681; display: inline-block; width: 30px; }
+  .cur { background: rgba(240, 136, 62, .16); margin: 0 -16px; padding: 0 16px; }
+  .kw { color: #f0883e; } .ty { color: #79c0ff; } .st { color: #a5d6ff; } .cm { color: #8b949e; }
+  .caret { display: inline-block; width: 2px; height: 17px; background: #e6edf3; vertical-align: -3px; margin-left: -1px; }
+  .dim { color: #8b949e; } .prompt { color: #7ee787; } .green { color: #7ee787; } .cyan { color: #56d4dd; }
+  .hot { color: #f0883e; font-weight: 700; background: rgba(240, 136, 62, .16); margin: 0 -16px; padding: 0 16px; display: inline-block; width: 100%; }
+  .bold { font-weight: 700; }
+  .line { height: 21px; }
+</style>
+</head>
+<body>
+<div class="pane" style="left:16px;top:16px;width:560px;height:590px">
+  <div class="bar"><span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>
+    <div class="title" id="edtitle">main.go</div></div>
+  <div class="body" id="editor"></div>
+</div>
+<div class="pane" style="left:592px;top:16px;width:592px;height:250px">
+  <div class="bar"><span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>
+    <div class="title">hgo run ./examples/server</div></div>
+  <div class="body" id="hgo"></div>
+</div>
+<div class="pane" style="left:592px;top:282px;width:592px;height:324px">
+  <div class="bar"><span class="dots"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></span>
+    <div class="title">curl, every 0.6 s</div></div>
+  <div class="body" id="curl"></div>
+</div>
+<script>
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const KW = /\b(const|type|interface|struct|func|if|return|var|for|range)\b/g;
+const TY = /\b(string|int|bool|map|Backend|Ring|sync\.Mutex|time\.Time|http\.ResponseWriter|http\.Request)\b/g;
+function hl(src) {
+  if (/^\s*\/\//.test(src)) return '<span class="cm">' + esc(src) + '</span>';
+  // split strings out first
+  let out = '', rest = src;
+  const re = /"(?:[^"\\]|\\.)*"?/g;
+  let last = 0, m;
+  while ((m = re.exec(src))) {
+    out += code(src.slice(last, m.index)) + '<span class="st">' + esc(m[0]) + '</span>';
+    last = m.index + m[0].length;
+  }
+  return out + code(src.slice(last));
+}
+function code(s) { return esc(s).replace(KW, '<span class="kw">$1</span>').replace(TY, '<span class="ty">$1</span>'); }
+
+const st = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+// editor
+const lines = st.code.split('\n');
+document.getElementById('editor').innerHTML = lines.map((l, i) => {
+  const n = 19 + i;
+  const html = hl(l.replace(/\t/g, '    ')).replace('¦', '<span class="caret"></span>');
+  const row = '<span class="ln">' + n + '</span> ' + html;
+  return '<div class="line' + (i === 0 && st.editing ? ' cur' : '') + '">' + row + '</div>';
+}).join('');
+if (st.dirty) document.getElementById('edtitle').innerHTML = 'main.go<span class="dirty"></span>';
+// hgo pane: [kind, text]
+const H = { cmd: t => '<span class="prompt">' + esc(t) + '</span>',
+  step: t => '<span class="dim">hgo › ' + esc(t) + '</span>',
+  plain: t => '<span class="dim">' + esc(t) + '</span>',
+  ready: t => '<span class="dim">hgo</span> <span class="cyan">●</span> ' + esc(t),
+  done: t => '<span class="dim">hgo</span> <span class="green">✓</span> ' + esc(t),
+  donenew: t => '<span class="dim">hgo</span> <span class="green">✓</span> <span class="bold">' + esc(t) + '</span>' };
+document.getElementById('hgo').innerHTML = st.hgo.map(([k, t]) => '<div class="line">' + H[k](t) + '</div>').join('');
+// curl pane
+const C = { cmd: t => '<span class="prompt">' + esc(t) + '</span>',
+  old: t => '<span class="dim">' + esc(t) + '</span>',
+  last: t => esc(t).replace(/(\(visit \d+\))/, '<span class="green">$1</span>'),
+  hot: t => '<span class="hot">' + esc(t).replace(/(\(visit \d+\))/, '<span style="font-weight:400;color:#8b949e">$1</span>') + '</span>' };
+document.getElementById('curl').innerHTML = st.curl.map(([k, t]) => '<div class="line">' + C[k](t) + '</div>').join('');
+</script>
+</body>
+</html>

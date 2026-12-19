@@ -35,11 +35,10 @@
 
 ```console
 $ hgo run ./cmd/server
-hgo: building /src/myapp/cmd/server
-hgo: watching /src/myapp/cmd/server, 5 package(s) (pid 41210)
+hgo › building ./cmd/server
+hgo ● watching ./cmd/server · 5 packages · pid 41210
                                                     # edit a handler, save
-patched main.(*Server).hello: compile 36ms, cached, diff 1ms, apply 5ms, total 44ms, code pool 16 KiB
-hgo: 1 function(s) live in 44ms
+hgo ✓ patched main.(*Server).hello · 44ms
 ```
 
 ## Why hotgraft?
@@ -60,10 +59,10 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 - **Fast.** One package compile, a function-level diff and a few milliseconds to load: most patches land in 40–100 ms.
 - **State survives.** Same process, same goroutines, same sockets and caches. Only the code changes.
 - **Zero setup.** `hgo run` instead of `go run`. Your source files, `go.mod` and `go.work` are never modified.
-- **Real Go.** Methods, closures (even ones built at startup), generics, constants, new functions, new imports, new globals, and code in any package of your module or workspace.
+- **Real Go.** Methods, closures (even ones built at startup), generics, constants (their users in other packages are patched too), new functions, new imports, new globals, and code in any package of your module or workspace.
 - **Never worse than a restart.** When a change can't be patched, hgo says why and restarts the program for you.
 - **Runtime-aware.** Patched code is registered with the Go runtime: stack traces, `panic`/`recover`, profilers and the GC all work in it.
-- **Tested hard.** 20,000 live redirects under load, real open-source programs edited unmodified, and the full suite on every platform and Go version in CI.
+- **Tested hard.** 20,000 live redirects under load, real open-source programs edited unmodified, and the unit and end-to-end tests on every supported platform and Go version in CI.
 
 ## Installation
 
@@ -71,7 +70,7 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest
 ```
 
-Requires Go 1.25, 1.26 or 1.27.
+Requires Go 1.25, 1.26 or 1.27. `hgo` builds without cgo; on macOS the programs it runs need a C compiler (the Xcode command line tools), because the agent uses cgo there.
 
 ## Quick start
 
@@ -87,16 +86,16 @@ git clone https://github.com/hamdiwanis/hotgraft && cd hotgraft
 hgo run ./examples/life
 ```
 
-`hgo run` also accepts `-tags` and `-ldflags`, and works inside `go.work` workspaces. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
+`hgo run` takes a package directory or import path, accepts `-tags`, `-ldflags` and `-v`, and works inside `go.work` workspaces. It exits with your program's exit code. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
 
 ## What patches live
 
 | Change | Result |
 |---|---|
-| Function and method bodies, closures, generics, constants | ✅ live |
+| Function and method bodies, closures, generics, constants (and their users in other packages) | ✅ live |
 | New functions, new imports (including packages with `init`), new globals with a constant value | ✅ live |
 | Code in any package of your module or workspace | ✅ live |
-| New or changed struct fields, globals with a computed initial value, cgo packages | 🔄 automatic restart |
+| New or changed struct fields, signature changes, globals' types and initial values, `init` code, cgo packages | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).
@@ -109,7 +108,7 @@ Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guid
 2. **Compile on save.** The changed package is compiled on its own against your program's own dependencies, typically in 30–50 ms.
 3. **Diff.** Function-level fingerprints of the machine code find exactly what changed, and decide when a restart is needed instead.
 4. **Load.** The agent links the new code into the process (using a modified [goloader](https://github.com/pkujhd/goloader)), resolving every reference to the program's own globals and functions, and registers it with the runtime.
-5. **Redirect.** Each old function's first instruction becomes a jump to the new code, written so that no running goroutine is ever caught mid-instruction.
+5. **Redirect.** Each old function's first instruction becomes a jump to the new code, written so that no goroutine is ever caught mid-instruction: where the jump covers more than one old instruction, only while no paused goroutine would resume inside it.
 
 The full story: [How it works](https://hamdiwanis.github.io/hotgraft/internals/how-it-works) and [Memory and safety](https://hamdiwanis.github.io/hotgraft/internals/memory-and-safety).
 
@@ -121,7 +120,7 @@ The full story: [How it works](https://hamdiwanis.github.io/hotgraft/internals/h
 | **macOS** | ✅ Intel | ✅ Apple silicon |
 | **Windows** | ✅ | ✅ |
 
-Every supported combination runs the full test suite in CI with Go 1.25, 1.26 and 1.27. See [Platforms](https://hamdiwanis.github.io/hotgraft/internals/platforms).
+Every supported combination runs the unit and end-to-end tests in CI with Go 1.25, 1.26 and 1.27. See [Platforms](https://hamdiwanis.github.io/hotgraft/internals/platforms).
 
 ## Documentation
 
@@ -144,8 +143,9 @@ On the roadmap: patching globals with computed initial values, and watching edit
 Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions](https://github.com/hamdiwanis/hotgraft/discussions). Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```sh
-go test ./internal/build ./internal/diff ./internal/proto
-go test -tags e2e -v ./e2e      # end to end: real programs, real edits
+go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
+go test -gcflags=all=-l -ldflags=-checklinkname=0 ./internal/trampoline
+go test -timeout 30m -tags e2e -v ./e2e      # end to end: real programs, real edits
 ```
 
 ## License
