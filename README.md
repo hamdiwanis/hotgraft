@@ -99,14 +99,7 @@ Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guid
 
 ## How it works
 
-```mermaid
-flowchart LR
-    A[save] --> B["go tool compile<br/>(changed package only)"]
-    B --> C["diff against<br/>running code"]
-    C -->|changed functions| D["agent loads them<br/>into the process"]
-    D --> E["old functions<br/>jump to new code"]
-    C -->|type layout changed| F[rebuild and restart]
-```
+<p align="center"><img src="docs/public/diagrams/patch-flow.svg" alt="A save is compiled, diffed against the running code, loaded by the agent, and the old functions jump to the new code; a changed type layout rebuilds and restarts instead" width="860"></p>
 
 1. **Dev build.** `hgo run` builds your program with inlining off and adds a small agent through `go build -overlay`, without touching your files.
 2. **Compile on save.** The changed package is compiled on its own against your program's own dependencies, typically in 30–50 ms.

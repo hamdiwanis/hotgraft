@@ -270,18 +270,15 @@
 .dark .chip.live { color: #4ade80; }
 .dark .chip.error { color: #facc15; }
 
-/* Mermaid diagrams */
-.mermaid-diagram {
-  display: flex;
-  justify-content: center;
-  margin: 24px 0;
-  padding: 24px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
-  background: var(--vp-c-bg-soft);
-  overflow-x: auto;
+
+/* The top bar spans the content's width, not the window's. */
+.VPNavBar:not(.has-sidebar) .container {
+  max-width: 1152px;
 }
-.mermaid-diagram svg {
-  max-width: 100%;
-  height: auto;
+
+/* Diagrams */
+.vp-doc img[src*='/diagrams/'] {
+  display: block;
+  margin: 24px auto;
+  border-radius: 12px;
 }

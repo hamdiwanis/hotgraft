@@ -19,17 +19,6 @@ export default defineConfig({
     ],
     markdown: {
       theme: { light: 'github-light', dark: 'github-dark' },
-      config(md) {
-        // ```mermaid fences become diagrams, drawn in the browser by the theme.
-        const fence = md.renderer.rules.fence!
-        md.renderer.rules.fence = (tokens, idx, ...rest) => {
-          const t = tokens[idx]
-          if (t.info.trim() === 'mermaid') {
-            return `<div class="mermaid-diagram" data-src="${encodeURIComponent(t.content)}"></div>`
-          }
-          return fence(tokens, idx, ...rest)
-        }
-      },
     },
     themeConfig: {
       logo: '/logo.svg',
@@ -93,5 +82,4 @@ export default defineConfig({
         copyright: 'Copyright © 2026 Hamdi Wanis',
       },
     },
-  vite: { build: { chunkSizeWarningLimit: 4096 } },
 })

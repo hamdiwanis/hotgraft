@@ -2,23 +2,7 @@
 
 hotgraft has two halves: **`hgo`**, the command you run, and the **agent**, a small package inside your program. `hgo` turns a save into compiled code; the agent loads that code into the process and redirects the old functions to it.
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant You
-    participant hgo
-    participant Go as go tool compile
-    participant Agent as agent (in your program)
-    You->>hgo: save main.go
-    hgo->>Go: compile the changed package
-    Go-->>hgo: object file
-    hgo->>hgo: diff against the running code
-    hgo->>Agent: load these functions (Unix socket)
-    Agent->>Agent: link into the process, register with the runtime
-    Agent->>Agent: write a jump at each old function
-    Agent-->>hgo: done, timings
-    hgo-->>You: patched ... total 44ms
-```
+![From save to live code: hgo compiles the changed package, diffs it against the running code, and the agent links the new functions in and writes a jump at each old one](/diagrams/patch-sequence.svg)
 
 ## 1. The dev build
 
