@@ -57,7 +57,12 @@ func socketDir() string {
 	if d := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
 		return filepath.Join(d, "hotgraft")
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-%d", os.Getuid()))
+	if uid := os.Getuid(); uid >= 0 {
+		return filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-%d", uid))
+	}
+	// Windows has no uid; its temp directory is already per-user
+	// (%LOCALAPPDATA%\Temp, readable only by the user).
+	return filepath.Join(os.TempDir(), "hotgraft")
 }
 
 // SocketDir creates the socket folder if needed and checks that only the

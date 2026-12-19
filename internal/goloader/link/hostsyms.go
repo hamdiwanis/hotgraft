@@ -3,6 +3,7 @@ package link
 import (
 	"debug/elf"
 	"debug/macho"
+	"debug/pe"
 	"fmt"
 	"os"
 )
@@ -31,7 +32,10 @@ func hostSymbols(path string) ([]hostSym, error) {
 	if mf, err := macho.NewFile(f); err == nil {
 		return machoSymbols(mf), nil
 	}
-	return nil, fmt.Errorf("%s: not an ELF or Mach-O executable", path)
+	if pf, err := pe.NewFile(f); err == nil {
+		return peSymbols(pf), nil
+	}
+	return nil, fmt.Errorf("%s: not an ELF, Mach-O or PE executable", path)
 }
 
 func elfSymbols(f *elf.File) ([]hostSym, error) {
@@ -91,6 +95,46 @@ func machoSymbols(f *macho.File) []hostSym {
 			}
 		}
 		out = append(out, hostSym{Name: s.Name, Addr: s.Value, Code: code})
+	}
+	return out
+}
+
+// peSymbols reads a Windows executable's COFF symbol table. A symbol's Value
+// is its offset in its section, so its address is the image base plus the
+// section's virtual address plus Value (before ASLR, which regSymbol adjusts
+// for).
+func peSymbols(f *pe.File) []hostSym {
+	var base uint64
+	switch h := f.OptionalHeader.(type) {
+	case *pe.OptionalHeader64:
+		base = h.ImageBase
+	case *pe.OptionalHeader32:
+		base = uint64(h.ImageBase)
+	}
+	const (
+		cntCode   = 0x00000020 // IMAGE_SCN_CNT_CODE
+		cntUninit = 0x00000080 // IMAGE_SCN_CNT_UNINITIALIZED_DATA
+		memWrite  = 0x80000000 // IMAGE_SCN_MEM_WRITE
+	)
+	out := make([]hostSym, 0, len(f.Symbols))
+	for _, s := range f.Symbols {
+		if s.SectionNumber <= 0 || int(s.SectionNumber) > len(f.Sections) {
+			if s.SectionNumber == 0 {
+				out = append(out, hostSym{Name: s.Name, Code: 'U'})
+			}
+			continue
+		}
+		sect := f.Sections[s.SectionNumber-1]
+		code := byte('R')
+		switch c := sect.Characteristics; {
+		case c&cntCode != 0:
+			code = 'T'
+		case c&cntUninit != 0:
+			code = 'B'
+		case c&memWrite != 0:
+			code = 'D'
+		}
+		out = append(out, hostSym{Name: s.Name, Addr: base + uint64(sect.VirtualAddress) + uint64(s.Value), Code: code})
 	}
 	return out
 }

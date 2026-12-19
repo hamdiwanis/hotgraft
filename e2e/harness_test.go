@@ -27,7 +27,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -46,7 +45,7 @@ func goBin() string {
 	if g := os.Getenv("GO"); g != "" {
 		return g
 	}
-	return filepath.Join(runtime.GOROOT(), "bin", "go")
+	return filepath.Join(runtime.GOROOT(), "bin", "go"+exe)
 }
 
 // env is the environment for every command: never switch toolchains.
@@ -67,7 +66,7 @@ func hgo(t *testing.T) string {
 			hgoErr = err
 			return
 		}
-		hgoPath = filepath.Join(dir, "hgo")
+		hgoPath = filepath.Join(dir, "hgo"+exe)
 		hgoErr = run(root, goBin(), "build", "-o", hgoPath, "./cmd/hgo")
 	})
 	if hgoErr != nil {
@@ -113,6 +112,7 @@ func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, ar
 
 	cmdArgs := append(append([]string{"run", "-go", goBin()}, hgoFlags...), pkg)
 	s.cmd = exec.Command(hgo(t), append(cmdArgs, args...)...)
+	newGroup(s.cmd)
 	s.cmd.Dir, s.cmd.Env = moduleDir, env()
 	out, err := s.cmd.StdoutPipe()
 	if err != nil {
@@ -142,7 +142,9 @@ func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, ar
 }
 
 func (s *Session) stop() {
-	_ = s.cmd.Process.Signal(syscall.SIGINT)
+	if err := interrupt(s.cmd.Process); err != nil {
+		_ = s.cmd.Process.Kill()
+	}
 	done := make(chan struct{})
 	go func() { _ = s.cmd.Wait(); close(done) }()
 	select {

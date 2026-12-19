@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -42,7 +43,7 @@ func runCmd(args []string) error {
 	}
 
 	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], opts: devOptions{Tags: *tags}, ldflags: *ldflags,
-		bin: filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-app-%d", os.Getpid()))}
+		bin: filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-app-%d%s", os.Getpid(), exeSuffix()))}
 	defer os.Remove(r.bin)
 	// Catch signals before starting the program: a program started while
 	// hgo still ignores SIGINT (as a background job of a script does) would
@@ -183,6 +184,9 @@ func (r *runner) start() error {
 	if err := r.app.Start(); err != nil {
 		return err
 	}
+	if err := bindToHgo(r.app.Process); err != nil {
+		fmt.Fprintln(os.Stderr, "hgo: warning:", err)
+	}
 	exited := make(chan error, 1)
 	r.exited = exited
 	go func(c *exec.Cmd) { exited <- c.Wait() }(r.app)
@@ -246,7 +250,9 @@ func (r *runner) stop(sig os.Signal, sigs <-chan os.Signal) error {
 
 // restart stops the program and starts a fresh build of it.
 func (r *runner) restart() error {
-	_ = r.app.Process.Signal(syscall.SIGTERM)
+	if err := r.app.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = r.app.Process.Kill() // Windows can't send SIGTERM
+	}
 	select {
 	case <-r.exited:
 	case <-time.After(3 * time.Second):
@@ -321,7 +327,7 @@ func snapshots(dirs []string) map[string]string {
 func waitForAgent(pid int, exited chan error) error {
 	path := proto.SocketPath(pid)
 	for i := 0; i < 200; i++ {
-		if _, err := os.Stat(path); err == nil {
+		if _, err := os.Lstat(path); err == nil { // Lstat: Windows can't Stat a socket
 			return nil
 		}
 		select {
@@ -331,4 +337,12 @@ func waitForAgent(pid int, exited chan error) error {
 		}
 	}
 	return fmt.Errorf("no agent socket at %s: does the program import github.com/hamdiwanis/hotgraft/agent?", path)
+}
+
+// exeSuffix is ".exe" on Windows, where a program needs it to start.
+func exeSuffix() string {
+	if runtime.GOOS == "windows" {
+		return ".exe"
+	}
+	return ""
 }

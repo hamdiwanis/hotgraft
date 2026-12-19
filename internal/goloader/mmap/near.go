@@ -1,4 +1,4 @@
-//go:build (darwin && (arm64 || amd64)) || linux
+//go:build (darwin && (arm64 || amd64)) || linux || windows
 
 package mmap
 
@@ -7,15 +7,8 @@ import (
 	"os"
 	"reflect"
 	"runtime"
-	"syscall"
 	"unsafe"
 )
-
-func syscallMmapAnon(size, prot int) ([]byte, error) {
-	return syscall.Mmap(-1, 0, size, prot, syscall.MAP_PRIVATE|syscall.MAP_ANON)
-}
-
-func syscallMunmap(b []byte) error { return syscall.Munmap(b) }
 
 // hotgraft: loaded code must be within direct branch range of the host binary.
 // Otherwise goloader routes calls through stubs: on arm64 "LDR X27, [PC+8];
@@ -32,7 +25,8 @@ func syscallMunmap(b []byte) error { return syscall.Munmap(b) }
 
 var anchor byte // a host global: its address is just past the host's text
 
-const step = 16 << 10 // one page on darwin/arm64; a multiple of the 4 KiB page elsewhere
+// step is the search granularity for fixed mappings (stepSize, per platform).
+const step = stepSize
 
 var debugNear = os.Getenv("HOTGRAFT_DEBUG_MMAP") != ""
 

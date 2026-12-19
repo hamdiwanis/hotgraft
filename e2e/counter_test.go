@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -27,7 +26,7 @@ func envInt(name string, def int) int {
 // buildCounter builds examples/counter the way hgo builds programs.
 func buildCounter(t *testing.T) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "counter")
+	bin := filepath.Join(t.TempDir(), "counter"+exe)
 	if err := run(root, goBin(), "build", "-gcflags=all=-l", "-ldflags=-checklinkname=0", "-o", bin, "./examples/counter"); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +65,7 @@ func TestGraft(t *testing.T) {
 
 	var log bytes.Buffer
 	app := exec.Command(bin, "-interval", "20ms", "-workers", strconv.Itoa(envInt("HOTGRAFT_WORKERS", 8)), "-gc", "-quiet")
+	newGroup(app)
 	app.Env = append(env(), "GOGC=10")
 	app.Stdout, app.Stderr = &log, &log
 	if err := app.Start(); err != nil {
@@ -125,14 +125,16 @@ func TestGraft(t *testing.T) {
 	}
 	t.Logf("rounds: %d", i-1)
 
-	_ = app.Process.Signal(syscall.SIGINT)
+	if err := interrupt(app.Process); err != nil {
+		_ = app.Process.Kill()
+	}
 	select {
 	case err := <-exited:
 		if err != nil {
 			t.Fatalf("counter exited with %v\n%s", err, crashExcerpt(log.String()))
 		}
 	case <-time.After(10 * time.Second):
-		_ = app.Process.Signal(syscall.SIGQUIT)
+		dumpGoroutines(app.Process)
 		<-exited
 		t.Fatalf("counter did not exit within 10s of SIGINT; goroutines:\n%s", tail(log.String(), 80))
 	}

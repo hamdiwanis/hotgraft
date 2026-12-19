@@ -15,12 +15,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/signal"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	_ "github.com/hamdiwanis/hotgraft/agent"
@@ -160,7 +158,7 @@ func main() {
 	}
 
 	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, syscall.SIGUSR1, syscall.SIGUSR2, os.Interrupt, syscall.SIGTERM)
+	notifySignals(sigs)
 
 	fmt.Printf("counter pid=%d target=%s workers=%d gc=%v\n", os.Getpid(), *target, *workers, *gc)
 	tick := time.NewTicker(*interval)
@@ -170,9 +168,9 @@ func main() {
 		select {
 		case sig := <-sigs:
 			switch sig {
-			case syscall.SIGUSR1:
+			case patchSignal:
 				doPatch()
-			case syscall.SIGUSR2:
+			case undoSignal:
 				undo()
 			default:
 				close(stop)

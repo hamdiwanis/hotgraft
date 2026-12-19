@@ -1,0 +1,72 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"syscall"
+	"unsafe"
+)
+
+var (
+	kernel32                     = syscall.NewLazyDLL("kernel32.dll")
+	procCreateJobObjectW         = kernel32.NewProc("CreateJobObjectW")
+	procSetInformationJobObject  = kernel32.NewProc("SetInformationJobObject")
+	procAssignProcessToJobObject = kernel32.NewProc("AssignProcessToJobObject")
+)
+
+// jobExtendedLimitInformation is JOBOBJECT_EXTENDED_LIMIT_INFORMATION (64-bit).
+type jobExtendedLimitInformation struct {
+	PerProcessUserTimeLimit int64
+	PerJobUserTimeLimit     int64
+	LimitFlags              uint32
+	MinimumWorkingSetSize   uintptr
+	MaximumWorkingSetSize   uintptr
+	ActiveProcessLimit      uint32
+	Affinity                uintptr
+	PriorityClass           uint32
+	SchedulingClass         uint32
+	IoInfo                  [6]uint64
+	ProcessMemoryLimit      uintptr
+	JobMemoryLimit          uintptr
+	PeakProcessMemoryUsed   uintptr
+	PeakJobMemoryUsed       uintptr
+}
+
+const (
+	jobObjectExtendedLimitInformation = 9
+	jobObjectLimitKillOnJobClose      = 0x2000
+	processSetQuota                   = 0x0100
+	processTerminate                  = 0x0001
+)
+
+// job holds every program hgo starts. Windows doesn't end child processes
+// with their parent, so without it a program would keep running if hgo were
+// killed or its console closed. The handle is never closed: the system closes
+// it when hgo exits, which ends the program too.
+var job syscall.Handle
+
+// bindToHgo makes p end when hgo ends.
+func bindToHgo(p *os.Process) error {
+	if job == 0 {
+		h, _, err := procCreateJobObjectW.Call(0, 0)
+		if h == 0 {
+			return fmt.Errorf("CreateJobObject: %w", err)
+		}
+		info := jobExtendedLimitInformation{LimitFlags: jobObjectLimitKillOnJobClose}
+		if r, _, err := procSetInformationJobObject.Call(h, jobObjectExtendedLimitInformation,
+			uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info)); r == 0 {
+			syscall.CloseHandle(syscall.Handle(h))
+			return fmt.Errorf("SetInformationJobObject: %w", err)
+		}
+		job = syscall.Handle(h)
+	}
+	ph, err := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(p.Pid))
+	if err != nil {
+		return fmt.Errorf("OpenProcess: %w", err)
+	}
+	defer syscall.CloseHandle(ph)
+	if r, _, err := procAssignProcessToJobObject.Call(uintptr(job), uintptr(ph)); r == 0 {
+		return fmt.Errorf("AssignProcessToJobObject: %w", err)
+	}
+	return nil
+}

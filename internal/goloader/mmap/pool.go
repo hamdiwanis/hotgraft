@@ -1,4 +1,4 @@
-//go:build (darwin && (arm64 || amd64)) || linux
+//go:build (darwin && (arm64 || amd64)) || linux || windows
 
 package mmap
 
