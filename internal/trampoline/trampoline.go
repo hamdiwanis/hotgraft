@@ -61,7 +61,12 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 	jmp := jumpTo(from, to)
 	orig := make([]byte, len(jmp))
 	copy(orig, code(from, len(jmp)))
-	mode, err := writeCode(from, jmp, covers(from, len(jmp)))
+	var g guard
+	if covers(from, len(jmp)) {
+		g.lo, g.hi = from, from+uintptr(len(jmp))
+	}
+	g.slo, g.shi = stubGuard(from, to)
+	mode, err := writeCode(from, jmp, g)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +76,13 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 // Undo restores the original instructions of the patched function.
 func (p *Patch) Undo() error {
 	// Only arm64's far jump spans instructions a goroutine can stop between.
-	_, err := writeCode(p.from, p.orig, runtime.GOARCH == "arm64" && len(p.orig) > 4)
+	// A goroutine in from's stub cannot exist: the patch kept goroutines out
+	// of it when that mattered, and the entry jumped away ever since.
+	var g guard
+	if runtime.GOARCH == "arm64" && len(p.orig) > 4 {
+		g.lo, g.hi = p.from, p.from+uintptr(len(p.orig))
+	}
+	_, err := writeCode(p.from, p.orig, g)
 	return err
 }
 

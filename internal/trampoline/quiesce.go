@@ -17,7 +17,8 @@ import (
 // So when the jump covers an instruction boundary that may be a safe point,
 // the patch is written only after checking, with the world stopped, that no
 // goroutine would resume inside it. Otherwise the world is started again
-// and the write retried a moment later.
+// and the write retried a moment later. The same check keeps goroutines out
+// of the old function's stack-growth stub when that is unsafe (stub.go).
 
 // Like stopTheWorld (stw.go), these need -ldflags=-checklinkname=0, which
 // every hotgraft dev build uses.
@@ -31,10 +32,19 @@ func gcallers(gp unsafe.Pointer, skip int, pcbuf []uintptr) int
 // scan is filled in while the world is stopped. It does not allocate: its
 // state and its function are created up front.
 var scan struct {
-	lo, hi uintptr // resume PCs strictly inside (lo, hi) are unsafe
-	busy   bool
-	pcs    [32]uintptr
+	guard
+	busy bool
+	pcs  [32]uintptr
 }
+
+// guard lists the resume PCs at which no goroutine may be stopped while a
+// jump is written. The zero guard checks nothing.
+type guard struct {
+	lo, hi   uintptr // inside the jump: (lo+1, hi]
+	slo, shi uintptr // in the old function's stack-growth stub: [slo, shi]
+}
+
+func (g guard) any() bool { return g.hi != 0 || g.shi != 0 }
 
 var scanG = func(gp unsafe.Pointer) {
 	if scan.busy {
@@ -53,25 +63,24 @@ var scanG = func(gp unsafe.Pointer) {
 		// gcallers reports return addresses, and for a frame stopped by
 		// asynchronous preemption the stopped PC plus one. Either way a
 		// value in (lo+1, hi] is a goroutine that resumes inside the jump.
-		if pc > scan.lo+1 && pc <= scan.hi {
+		if pc > scan.lo+1 && pc <= scan.hi || pc >= scan.slo && pc <= scan.shi && scan.shi != 0 {
 			scan.busy = true
 			return
 		}
 	}
 }
 
-// busyIn reports whether a stopped goroutine would resume inside the first n
-// bytes of the function at from (its entry itself is fine). The world must
-// be stopped.
-func busyIn(from uintptr, n int) bool {
-	scan.lo, scan.hi, scan.busy = from, from+uintptr(n), false
+// busy reports whether a stopped goroutine would resume at a PC g lists. The
+// world must be stopped.
+func busy(g guard) bool {
+	scan.guard, scan.busy = g, false
 	forEachGRace(scanG)
 	return scan.busy
 }
 
-// errBusy is returned when goroutines kept being paused inside the code to
-// replace; in practice a later attempt succeeds.
-var errBusy = errors.New("trampoline: a goroutine stayed paused inside the function's first instructions; try again")
+// errBusy is returned when goroutines kept being paused where the jump may not
+// be written under them; in practice a later attempt succeeds.
+var errBusy = errors.New("trampoline: a goroutine stayed paused inside the function's first instructions or its stack-growth stub; try again")
 
 // retry runs write until it reports that it wrote the code (true), sleeping
 // briefly between attempts, for at most about a second.

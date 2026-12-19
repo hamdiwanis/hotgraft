@@ -114,15 +114,16 @@ var darwinSteps = map[C.int]string{1: "mach_vm_allocate", 2: "mach_vm_protect rx
 //go:linkname asmcgocall runtime.asmcgocall
 func asmcgocall(fn, arg unsafe.Pointer) int32
 
-func writeCode(addr uintptr, b []byte, check bool) (string, error) {
-	if runtime.GOARCH == "amd64" || check {
+func writeCode(addr uintptr, b []byte, g guard) (string, error) {
+	if runtime.GOARCH == "amd64" || g.any() {
 		// amd64: a 5-byte JMP may cover more than one instruction, so no
 		// goroutine may be paused inside it: stop the world (as on Linux),
 		// check (quiesce.go) and write in place from the system stack.
 		// Resuming from the stop goes through the kernel, which serializes
 		// each core before it runs the new bytes (Intel's rule for
-		// cross-modifying code). arm64 takes this path only for the far
-		// jump, which covers five instructions, and swaps the page.
+		// cross-modifying code). arm64 takes this path only when there is
+		// something to check (the far jump, which covers five
+		// instructions, or the old function's stub) and swaps the page.
 		tramp, mode := C.hg_write_tramp, "darwin stop-the-world, vm_protect copy rwx then rx"
 		if runtime.GOARCH == "arm64" {
 			tramp, mode = C.hg_remap_tramp, "darwin stop-the-world, copy page + mach_vm_remap"
@@ -135,7 +136,7 @@ func writeCode(addr uintptr, b []byte, check bool) (string, error) {
 		*args = C.struct_hg_write_args{addr: unsafe.Pointer(addr), src: src, n: C.size_t(len(b))}
 		err := retry(func() bool {
 			w := stopTheWorld(0)
-			if check && busyIn(addr, len(b)) {
+			if g.any() && busy(g) {
 				startTheWorld(w)
 				return false
 			}

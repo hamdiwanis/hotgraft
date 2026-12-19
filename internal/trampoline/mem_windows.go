@@ -28,7 +28,7 @@ const pageExecuteReadWrite = 0x40
 // instruction may be swapped under a running core; a core that still has the
 // old instruction cached until the flush runs the old function, which stays
 // valid.
-func writeCode(addr uintptr, b []byte, check bool) (string, error) {
+func writeCode(addr uintptr, b []byte, g guard) (string, error) {
 	const page = 4096
 	start := addr &^ (page - 1)
 	size := ((addr + uintptr(len(b)) + page - 1) &^ (page - 1)) - start
@@ -39,7 +39,7 @@ func writeCode(addr uintptr, b []byte, check bool) (string, error) {
 	}
 	werr := retry(func() bool {
 		w := stopTheWorld(0)
-		if check && busyIn(addr, len(b)) {
+		if g.any() && busy(g) {
 			startTheWorld(w)
 			return false
 		}

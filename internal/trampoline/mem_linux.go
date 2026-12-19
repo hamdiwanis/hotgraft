@@ -9,8 +9,8 @@ import (
 // back to read+execute, with the world stopped (see stw_linux.go). Linux
 // allows RWX mappings unless a security module forbids it. Nothing between
 // stopping and starting the world allocates or enters the scheduler: only raw
-// syscalls, stores and the goroutine check (see quiesce.go) when check is set.
-func writeCode(addr uintptr, b []byte, check bool) (string, error) {
+// syscalls, stores and the goroutine check (see quiesce.go) when g lists PCs.
+func writeCode(addr uintptr, b []byte, g guard) (string, error) {
 	page := uintptr(syscall.Getpagesize())
 	start := addr &^ (page - 1)
 	size := ((addr + uintptr(len(b)) + page - 1) &^ (page - 1)) - start
@@ -18,7 +18,7 @@ func writeCode(addr uintptr, b []byte, check bool) (string, error) {
 	var e1, e2 syscall.Errno
 	err := retry(func() bool {
 		w := stopTheWorld(0)
-		if check && busyIn(addr, len(b)) {
+		if g.any() && busy(g) {
 			startTheWorld(w)
 			return false
 		}

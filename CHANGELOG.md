@@ -5,6 +5,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 ## Unreleased
 
 ### Fixed
+- A patched function no longer gets a garbage argument when its old version ignored that argument. A goroutine paused in the old version's stack-growth check resumed by jumping into the new version with only the old version's argument registers restored. This rarely crashed busy programs, often inside a map or slice access in the new body. hgo now holds the patch until no goroutine is paused there. Patches between versions that read the same arguments are unaffected.
 - A panic raised in a patched function reaches the caller's `recover` again. The loader marked every absent function-data entry as present, so a patched function without defers claimed defer information, and unwinding a panic through it crashed the program with `fatal error: missing deferreturn`.
 
 ## v0.4.0 — 2026-12-19
