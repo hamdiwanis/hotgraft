@@ -12,12 +12,12 @@ const face = path('face')
 const place = 'translate(30 30) scale(1.15)'
 
 // Embers: [left %, delay s, duration s, size px, drift px, hue].
-const embers = Array.from({ length: 16 }, (_, i) => {
+const embers = Array.from({ length: 7 }, (_, i) => {
   const r = (n: number) => ((i * 9301 + n * 49297) % 233280) / 233280
   return [
     30 + r(1) * 42,
-    r(2) * 4.5,
-    2.6 + r(3) * 2.4,
+    r(2) * 6,
+    4 + r(3) * 3,
     2 + Math.round(r(4) * 5),
     -30 + r(5) * 60,
     r(6) > 0.6 ? 'hot' : r(6) > 0.25 ? 'warm' : 'red',
@@ -35,25 +35,25 @@ const embers = Array.from({ length: 16 }, (_, i) => {
         <filter id="hg-fire-1" x="-25%" y="-45%" width="150%" height="170%">
           <feTurbulence type="fractalNoise" baseFrequency="0.011 0.028" numOctaves="3" seed="2" stitchTiles="stitch" result="n" />
           <feOffset in="n" dy="0" result="m">
-            <animate attributeName="dy" from="0" to="-600" dur="5s" repeatCount="indefinite" />
+            <animate attributeName="dy" from="0" to="-600" dur="8s" repeatCount="indefinite" />
           </feOffset>
-          <feDisplacementMap in="SourceGraphic" in2="m" scale="48" xChannelSelector="R" yChannelSelector="G" />
+          <feDisplacementMap in="SourceGraphic" in2="m" scale="22" xChannelSelector="R" yChannelSelector="G" />
           <feGaussianBlur stdDeviation="4" />
         </filter>
         <filter id="hg-fire-2" x="-25%" y="-45%" width="150%" height="170%">
           <feTurbulence type="fractalNoise" baseFrequency="0.016 0.04" numOctaves="3" seed="7" stitchTiles="stitch" result="n" />
           <feOffset in="n" dy="0" result="m">
-            <animate attributeName="dy" from="0" to="-600" dur="3.6s" repeatCount="indefinite" />
+            <animate attributeName="dy" from="0" to="-600" dur="6s" repeatCount="indefinite" />
           </feOffset>
-          <feDisplacementMap in="SourceGraphic" in2="m" scale="34" xChannelSelector="R" yChannelSelector="G" />
+          <feDisplacementMap in="SourceGraphic" in2="m" scale="16" xChannelSelector="R" yChannelSelector="G" />
           <feGaussianBlur stdDeviation="2" />
         </filter>
         <filter id="hg-fire-3" x="-25%" y="-45%" width="150%" height="170%">
           <feTurbulence type="fractalNoise" baseFrequency="0.022 0.055" numOctaves="2" seed="13" stitchTiles="stitch" result="n" />
           <feOffset in="n" dy="0" result="m">
-            <animate attributeName="dy" from="0" to="-600" dur="2.8s" repeatCount="indefinite" />
+            <animate attributeName="dy" from="0" to="-600" dur="4.5s" repeatCount="indefinite" />
           </feOffset>
-          <feDisplacementMap in="SourceGraphic" in2="m" scale="22" xChannelSelector="R" yChannelSelector="G" />
+          <feDisplacementMap in="SourceGraphic" in2="m" scale="10" xChannelSelector="R" yChannelSelector="G" />
           <feGaussianBlur stdDeviation="1" />
         </filter>
         <linearGradient id="hg-fire-red" x1="0" y1="1" x2="0" y2="0">
@@ -133,18 +133,18 @@ const embers = Array.from({ length: 16 }, (_, i) => {
 
 /* The head sways from its base and its heat flickers. */
 .head {
-  animation: sway 2.6s ease-in-out infinite;
-  filter: drop-shadow(0 0 18px rgba(255, 110, 0, 0.55));
+  animation: sway 4s ease-in-out infinite;
+  filter: drop-shadow(0 0 14px rgba(255, 110, 0, 0.4));
 }
 .heat {
   mix-blend-mode: screen;
-  animation: heat 0.9s steps(1) infinite, heat-fade 2.2s ease-in-out infinite;
+  animation: heat-fade 3.5s ease-in-out infinite;
 }
 
 /* Tongues of fire, each licking upward at its own pace. */
-.tongue.red { opacity: 0.55; animation: lick-red 1.7s ease-in-out infinite; }
-.tongue.orange { opacity: 0.8; animation: lick-orange 1.15s ease-in-out infinite; }
-.tongue.yellow { opacity: 0.75; animation: lick-yellow 0.8s ease-in-out infinite; mix-blend-mode: screen; }
+.tongue.red { opacity: 0.35; animation: lick-red 3.2s ease-in-out infinite; }
+.tongue.orange { opacity: 0.55; animation: lick-orange 2.4s ease-in-out infinite; }
+.tongue.yellow { opacity: 0.4; animation: lick-yellow 1.8s ease-in-out infinite; mix-blend-mode: screen; }
 
 /* Light thrown on the page */
 .glow {
@@ -153,13 +153,13 @@ const embers = Array.from({ length: 16 }, (_, i) => {
   border-radius: 50%;
   background: radial-gradient(circle at 50% 60%, rgba(255, 98, 0, 0.6), rgba(255, 150, 30, 0.18) 55%, transparent 72%);
   filter: blur(42px);
-  animation: flicker 2.3s linear infinite;
+  animation: flicker 5s ease-in-out infinite;
 }
 .glow.core {
   inset: 35% 22% 10%;
   background: radial-gradient(circle, rgba(255, 210, 90, 0.55), transparent 70%);
   filter: blur(28px);
-  animation: flicker 1.3s linear infinite reverse;
+  animation: flicker 3.6s ease-in-out infinite reverse;
 }
 
 /* Embers rise, drift, cool and fade. */
@@ -184,25 +184,22 @@ const embers = Array.from({ length: 16 }, (_, i) => {
 }
 @keyframes sway {
   0%, 100% { transform: skewX(0deg) scale(1, 1); }
-  20% { transform: skewX(-1.8deg) scale(0.994, 1.018); }
-  45% { transform: skewX(0.6deg) scale(1.004, 0.996); }
-  70% { transform: skewX(1.8deg) scale(0.995, 1.022); }
-  85% { transform: skewX(-0.6deg) scale(1.002, 1.006); }
+  30% { transform: skewX(-0.7deg) scale(0.998, 1.006); }
+  70% { transform: skewX(0.7deg) scale(0.998, 1.008); }
 }
 @keyframes lick-red {
-  0%, 100% { transform: scale(1.1, 1.16) skewX(0deg); }
-  25% { transform: scale(1.07, 1.28) skewX(-4deg); }
-  55% { transform: scale(1.12, 1.12) skewX(3deg); }
-  80% { transform: scale(1.08, 1.24) skewX(4deg); }
+  0%, 100% { transform: scale(1.05, 1.07) skewX(0deg); }
+  30% { transform: scale(1.04, 1.11) skewX(-1.5deg); }
+  65% { transform: scale(1.06, 1.06) skewX(1.2deg); }
 }
 @keyframes lick-orange {
-  0%, 100% { transform: scale(1.05, 1.08) skewX(1deg); }
-  35% { transform: scale(1.03, 1.17) skewX(-3deg); }
-  65% { transform: scale(1.06, 1.06) skewX(2.5deg); }
+  0%, 100% { transform: scale(1.025, 1.035) skewX(0.5deg); }
+  40% { transform: scale(1.02, 1.07) skewX(-1deg); }
+  70% { transform: scale(1.03, 1.03) skewX(1deg); }
 }
 @keyframes lick-yellow {
-  0%, 100% { transform: scale(0.92, 0.96) translateY(-2%) skewX(-1deg); }
-  50% { transform: scale(0.9, 1.06) translateY(-4%) skewX(2deg); }
+  0%, 100% { transform: scale(0.94, 0.97) translateY(-1%) skewX(-0.5deg); }
+  50% { transform: scale(0.93, 1.01) translateY(-2%) skewX(0.8deg); }
 }
 @keyframes heat {
   0% { opacity: 0.9; }
@@ -213,22 +210,19 @@ const embers = Array.from({ length: 16 }, (_, i) => {
 }
 @keyframes heat-fade {
   0%, 100% { filter: brightness(1); }
-  50% { filter: brightness(1.25); }
+  50% { filter: brightness(1.08); }
 }
 @keyframes flicker {
   0%, 100% { opacity: 0.8; transform: scale(1); }
-  12% { opacity: 1; transform: scale(1.05); }
-  25% { opacity: 0.7; transform: scale(0.98); }
-  40% { opacity: 0.95; transform: scale(1.04); }
-  55% { opacity: 0.75; transform: scale(1); }
-  70% { opacity: 1; transform: scale(1.06); }
-  85% { opacity: 0.85; transform: scale(1.01); }
+  30% { opacity: 0.92; transform: scale(1.02); }
+  60% { opacity: 0.78; transform: scale(0.995); }
+  80% { opacity: 0.9; transform: scale(1.015); }
 }
 @keyframes rise {
   0% { opacity: 0; transform: translate(0, 0) scale(1); }
   10% { opacity: 1; }
-  50% { transform: translate(calc(var(--drift) * 0.4), -110px) scale(0.8); }
-  100% { opacity: 0; transform: translate(var(--drift), -230px) scale(0.2); }
+  50% { transform: translate(calc(var(--drift) * 0.4), -90px) scale(0.8); }
+  100% { opacity: 0; transform: translate(var(--drift), -180px) scale(0.2); }
 }
 @media (prefers-reduced-motion: reduce) {
   .flame, .flame g, .glow, .heat { animation: none; }
