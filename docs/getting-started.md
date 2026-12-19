@@ -59,6 +59,10 @@ Everything after the package is passed to your program. hgo:
 3. watches every package of your module (or workspace) that the program uses,
 4. on each save, compiles the changed package, works out which functions changed, and patches them into the running process.
 
+Here it is on `examples/server`, the repository's small HTTP service. The greeting is changed twice while a curl loop calls the server; each save is live in under 50 ms, and the visit count keeps climbing because it's still the same process:
+
+![Changing a greeting in main.go and saving: hgo patches the running server in 47 ms and 39 ms, the responses change while the visit count keeps climbing](/demo.gif)
+
 Each patch prints one line with its timing. When a change can't be patched, hgo says why and restarts the program:
 
 ```console
