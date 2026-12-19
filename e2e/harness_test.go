@@ -57,7 +57,15 @@ var (
 	hgoErr  error
 )
 
-// hgo builds cmd/hgo once per test binary.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if hgoPath != "" {
+		os.RemoveAll(filepath.Dir(hgoPath))
+	}
+	os.Exit(code)
+}
+
+// hgo builds cmd/hgo once per test binary, in a folder TestMain removes.
 func hgo(t *testing.T) string {
 	t.Helper()
 	hgoOnce.Do(func() {
