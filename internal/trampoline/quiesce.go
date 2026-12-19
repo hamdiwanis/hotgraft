@@ -46,8 +46,25 @@ type guard struct {
 
 func (g guard) any() bool { return g.hi != 0 || g.shi != 0 }
 
+//go:linkname readgstatus runtime.readgstatus
+func readgstatus(gp unsafe.Pointer) uint32
+
+// Goroutine states (runtime/runtime2.go) that have no stack to walk: a g not
+// yet set up, or one that exited, whose saved state is stale and whose stack
+// may be freed. runtime/traceback.go skips them too.
+const (
+	gIdle      = 0
+	gDead      = 6
+	gDeadExtra = 11 // Go 1.26+: a dead g kept for a cgo callback thread
+	gScan      = 0x1000
+)
+
 var scanG = func(gp unsafe.Pointer) {
 	if scan.busy {
+		return
+	}
+	switch readgstatus(gp) &^ gScan {
+	case gIdle, gDead, gDeadExtra:
 		return
 	}
 	// Skip this goroutine, the only one running: its saved state is stale.
