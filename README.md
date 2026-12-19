@@ -21,8 +21,8 @@
 
 <p align="center">
   <a href="https://hamdiwanis.github.io/hotgraft/"><b>Documentation</b></a> ·
-  <a href="https://hamdiwanis.github.io/hotgraft/getting-started/">Getting started</a> ·
-  <a href="https://hamdiwanis.github.io/hotgraft/internals/how-it-works/">How it works</a> ·
+  <a href="https://hamdiwanis.github.io/hotgraft/getting-started">Getting started</a> ·
+  <a href="https://hamdiwanis.github.io/hotgraft/internals/how-it-works">How it works</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -83,7 +83,7 @@ git clone https://github.com/hamdiwanis/hotgraft && cd hotgraft
 hgo run ./examples/life
 ```
 
-`hgo run` also accepts `-tags` and `-ldflags`, and works inside `go.work` workspaces. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli/).
+`hgo run` also accepts `-tags` and `-ldflags`, and works inside `go.work` workspaces. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
 
 ## What patches live
 
@@ -95,7 +95,7 @@ hgo run ./examples/life
 | New or changed struct fields, globals with a computed initial value, cgo packages | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
-Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live/).
+Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).
 
 ## How it works
 
@@ -107,7 +107,7 @@ Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guid
 4. **Load.** The agent links the new code into the process (using a modified [goloader](https://github.com/pkujhd/goloader)), resolving every reference to the program's own globals and functions, and registers it with the runtime.
 5. **Redirect.** Each old function's first instruction becomes a jump to the new code, written so that no running goroutine is ever caught mid-instruction.
 
-The full story: [How it works](https://hamdiwanis.github.io/hotgraft/internals/how-it-works/) and [Memory and safety](https://hamdiwanis.github.io/hotgraft/internals/memory-and-safety/).
+The full story: [How it works](https://hamdiwanis.github.io/hotgraft/internals/how-it-works) and [Memory and safety](https://hamdiwanis.github.io/hotgraft/internals/memory-and-safety).
 
 ## Platform support
 
@@ -117,17 +117,17 @@ The full story: [How it works](https://hamdiwanis.github.io/hotgraft/internals/h
 | **macOS** | ✅ Intel | ✅ Apple silicon |
 | **Windows** | ✅ | ✅ |
 
-Every supported combination runs the full test suite in CI with Go 1.25, 1.26 and 1.27. See [Platforms](https://hamdiwanis.github.io/hotgraft/internals/platforms/).
+Every supported combination runs the full test suite in CI with Go 1.25, 1.26 and 1.27. See [Platforms](https://hamdiwanis.github.io/hotgraft/internals/platforms).
 
 ## Documentation
 
 | | |
 |---|---|
-| [Getting started](https://hamdiwanis.github.io/hotgraft/getting-started/) | Install, first patch, using it on your project |
-| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects/) | Workspaces, build tags, `-ldflags`, cgo, embedded files |
-| [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli/) | Every flag, message and environment variable |
-| [Troubleshooting](https://hamdiwanis.github.io/hotgraft/guide/troubleshooting/) | When an edit doesn't show up, or something restarts |
-| [Internals](https://hamdiwanis.github.io/hotgraft/internals/how-it-works/) | Loading, redirecting, the code pool, Go version support |
+| [Getting started](https://hamdiwanis.github.io/hotgraft/getting-started) | Install, first patch, using it on your project |
+| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, build tags, `-ldflags`, cgo, embedded files |
+| [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli) | Every flag, message and environment variable |
+| [Troubleshooting](https://hamdiwanis.github.io/hotgraft/guide/troubleshooting) | When an edit doesn't show up, or something restarts |
+| [Internals](https://hamdiwanis.github.io/hotgraft/internals/how-it-works) | Loading, redirecting, the code pool, Go version support |
 
 ## Status
 
