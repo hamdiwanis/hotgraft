@@ -33,7 +33,7 @@ type Result struct {
 }
 
 // cacheVersion is part of every cache key; bump it when what is cached changes.
-const cacheVersion = "5" // 2: archives built with -gcflags=all=-l, like the host; 3: embedcfg; 4: -lang; 5: cgo
+const cacheVersion = "6" // 2: archives built with -gcflags=all=-l, like the host; 3: embedcfg; 4: -lang; 5: cgo; 6: target env in key
 
 // pkgInfo is what go list tells us about a package. It stays valid while the
 // package's set of files and imports does not change.
@@ -177,8 +177,27 @@ func (b *Builder) cacheDir() string {
 	return d
 }
 
+// targetEnv are the environment variables that change what go list and the
+// compiler produce. They are part of every cache key, so archives built for
+// one target (GOARCH=amd64 under Rosetta, say) are never used for another.
+var targetEnv = []string{"GOOS", "GOARCH", "GOAMD64", "GOARM64", "GOARM", "GOEXPERIMENT",
+	"CGO_ENABLED", "GOFLAGS", "GOWORK", "GOTOOLCHAIN", "GOROOT", "GOPATH", "GOMODCACHE"}
+
+func (b *Builder) keyBase() string {
+	var sb strings.Builder
+	for _, s := range []string{cacheVersion, b.Go, strings.Join(b.ListFlags, " "), strings.Join(b.Env, " ")} {
+		sb.WriteString(s)
+		sb.WriteByte(0)
+	}
+	for _, k := range targetEnv {
+		sb.WriteString(k + "=" + os.Getenv(k))
+		sb.WriteByte(0)
+	}
+	return sb.String()
+}
+
 func (b *Builder) cachePath(dir string) string {
-	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + strings.Join(b.ListFlags, " ") + "\x00" + strings.Join(b.Env, " ") + "\x00" + dir))
+	h := sha256.Sum256([]byte(b.keyBase() + dir))
 	return filepath.Join(b.cacheDir(), "pkg-"+hex.EncodeToString(h[:8])+".json")
 }
 
@@ -213,7 +232,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 			lines = append(lines, l)
 		}
 	}
-	h := sha256.Sum256([]byte(cacheVersion + "\x00" + b.Go + "\x00" + strings.Join(b.ListFlags, " ") + "\x00" + strings.Join(b.Env, " ") + "\x00" + dir))
+	h := sha256.Sum256([]byte(b.keyBase() + dir))
 	cfgPath := filepath.Join(b.cacheDir(), "importcfg-"+hex.EncodeToString(h[:8]))
 	if err := os.WriteFile(cfgPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return nil, err

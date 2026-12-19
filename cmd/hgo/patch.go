@@ -195,6 +195,10 @@ func (s *session) apply(req proto.Request, importcfg string) (*proto.Response, e
 }
 
 func send(pid int, req proto.Request) (*proto.Response, error) {
+	// Only talk to an agent in a folder no one else can write to.
+	if _, err := proto.SocketDir(); err != nil {
+		return nil, err
+	}
 	c, err := net.Dial("unix", proto.SocketPath(pid))
 	if err != nil {
 		return nil, fmt.Errorf("connect to agent: %w", err)

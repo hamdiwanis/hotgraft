@@ -41,10 +41,20 @@ func init() {
 	if os.Getenv("HOTGRAFT") == "off" {
 		return
 	}
+	if _, err := proto.SocketDir(); err != nil {
+		fmt.Fprintln(os.Stderr, "hotgraft: agent disabled:", err)
+		return
+	}
 	path := proto.SocketPath(os.Getpid())
 	_ = os.Remove(path)
 	ln, err := net.Listen("unix", path)
+	if err == nil {
+		err = os.Chmod(path, 0o600)
+	}
 	if err != nil {
+		if ln != nil {
+			ln.Close()
+		}
 		fmt.Fprintln(os.Stderr, "hotgraft: agent disabled:", err)
 		return
 	}

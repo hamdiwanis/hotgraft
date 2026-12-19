@@ -44,7 +44,33 @@ type Response struct {
 	PoolSize     int64    `json:"pool_size,omitempty"`
 }
 
-// SocketPath is where the agent of process pid listens.
+// SocketPath is where the agent of process pid listens: a folder only the
+// user can open (see SocketDir).
 func SocketPath(pid int) string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-%d.sock", pid))
+	return filepath.Join(socketDir(), fmt.Sprintf("%d.sock", pid))
+}
+
+// socketDir is $XDG_RUNTIME_DIR/hotgraft when that is set (Linux sessions
+// have one, private to the user), otherwise hotgraft-<uid> in the temp
+// directory.
+func socketDir() string {
+	if d := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
+		return filepath.Join(d, "hotgraft")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("hotgraft-%d", os.Getuid()))
+}
+
+// SocketDir creates the socket folder if needed and checks that only the
+// current user can reach it. Anyone who can connect to an agent can load code
+// into its process, and on Linux the temp directory is shared, so a folder
+// that is a symlink, belongs to someone else or is open to others is refused.
+func SocketDir() (string, error) {
+	dir := socketDir()
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	if err := checkPrivate(dir); err != nil {
+		return "", fmt.Errorf("socket folder %s: %w", dir, err)
+	}
+	return dir, nil
 }
