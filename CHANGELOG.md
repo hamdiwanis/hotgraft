@@ -2,7 +2,7 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## v0.4.0 — 2026-12-19
 
 ### Fixed
 - Changes that used to patch and then behave wrongly now restart: a function or method signature change (even with every caller updated), a type change that only moves fields around (two fields swapped, `*A` to `*B`), a global that changes type at the same size, a changed initial value of a package-level variable, and changed `init` or package initialization code. Closures created during initialization (handlers registered in `init`) still patch live.
@@ -25,6 +25,8 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - Cached `go list` results are dropped when `go.mod`, `go.sum` or `go.work` change.
 - No more `hotgraft-<pid>-*` and `hotgraft-app-<pid>` leftovers in the temp directory: each run uses its own temporary folder and removes it on exit. The agent's socket is removed when the program exits.
 - A stuck program can't hang hgo: connecting to the agent and waiting for its answer time out.
+- linux/arm64: the code of a patch is flushed from the data cache and invalidated in the instruction caches before it runs. Without this, another core could run stale instructions there, and patched programs crashed now and then under load.
+- Windows: hgo could lose the agent's answer ("connection forcibly closed") and restart a program whose patch had applied. The agent now closes its end only after hgo has read the answer.
 
 ### Changed
 - New output: one line per event, `hgo <mark> <text>`, with details indented under it, and short names (`store.Name`). Colors only on a terminal; `NO_COLOR` turns them off, `FORCE_COLOR` on.
