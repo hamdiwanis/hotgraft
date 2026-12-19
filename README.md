@@ -27,6 +27,10 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+<p align="center">
+  <img src="docs/public/demo.gif" alt="Changing a greeting in main.go and saving: hgo patches the running server in 47 ms and 39 ms, the responses change while the visit count keeps climbing" width="900">
+</p>
+
 ---
 
 ```console
