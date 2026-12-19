@@ -197,7 +197,13 @@ func (linker *Linker) adaptSymbolOffset(codeModule *CodeModule) {
 			}
 			if sym.Func != nil {
 				for index := range sym.Func.FuncData {
-					sym.Func.FuncData[index] += uintptr(segment.noPtrTypeDataLen + segment.noPtrItabDataLen)
+					// hotgraft: 0 means "absent" (addfuncdata writes it as
+					// ^0). Shifting it too made every absent entry present,
+					// so a function without defers claimed open-coded defer
+					// data and a panic through it threw "missing deferreturn".
+					if sym.Func.FuncData[index] != 0 {
+						sym.Func.FuncData[index] += uintptr(segment.noPtrTypeDataLen + segment.noPtrItabDataLen)
+					}
 				}
 			}
 		}

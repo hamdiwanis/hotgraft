@@ -191,6 +191,46 @@ func TestAssembly(t *testing.T) {
 	})
 }
 
+// TestRecover patches a function that panics: the panic must still reach
+// the caller's recover. The patched copy has no defers, so its frame must
+// not claim open-coded defer data (goloader once turned every absent
+// funcdata entry into a present one, and the runtime then threw "missing
+// deferreturn" while unwinding through it).
+func TestRecover(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/recover\n\ngo 1.25\n",
+		"main.go": strings.Replace(strings.Replace(serverMain, "%s)", ")", 1), "%s", "safe()", 1) + `
+func risky(n int) int {
+	if n > 0 {
+		panic(fmt.Sprintf("v1 %d", n))
+	}
+	return n
+}
+
+func safe() (s string) {
+	defer func() {
+		if r := recover(); r != nil {
+			s = fmt.Sprint("recovered ", r)
+		}
+	}()
+	risky(1)
+	return "no panic"
+}
+`,
+	})
+	addr := freeAddr(t)
+	s := Start(t, dir, ".", addr, addr)
+	if got := s.Body("/"); got != "recovered v1 1\n" {
+		t.Fatalf("before any patch: %q, want \"recovered v1 1\\n\"", got)
+	}
+	RunEdits(t, s, []Edit{
+		{Name: "panic in a patched function",
+			Saves: []Replace{{"main.go", `"v1 %d"`, `"v2 %d"`}},
+			Want:  Patched, Check: func() bool { return s.Body("/") == "recovered v2 1\n" }},
+	})
+}
+
 // TestEarlyExit: a program that exits before its agent starts must not
 // hang hgo, and hgo exits with the program's code.
 func TestEarlyExit(t *testing.T) {

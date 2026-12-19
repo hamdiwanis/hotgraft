@@ -2,6 +2,11 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Fixed
+- A panic raised in a patched function reaches the caller's `recover` again. The loader marked every absent function-data entry as present, so a patched function without defers claimed defer information, and unwinding a panic through it crashed the program with `fatal error: missing deferreturn`.
+
 ## v0.4.0 — 2026-12-19
 
 ### Fixed
