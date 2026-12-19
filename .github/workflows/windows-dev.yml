@@ -27,7 +27,7 @@ jobs:
       - run: go version && go env GOARCH CGO_ENABLED
       - run: go test -count=1 ./internal/build ./internal/diff ./internal/proto
       - run: go test -count=1 -gcflags=all=-l -ldflags=-checklinkname=0 -v ./internal/trampoline
-      - run: go test -count=1 -tags e2e -v -run 'TestSoak|TestGraft|TestServer' ./e2e
+      - run: go test -count=1 -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
           HOTGRAFT_FLIPS: "3000"

@@ -265,6 +265,12 @@ func (s *Session) Save(rs []Replace, undo bool) {
 		if undo {
 			old, new = new, old
 		}
+		if strings.Contains(src, "\r\n") {
+			// A Windows checkout: edit with the file's own line endings,
+			// as an editor there would.
+			old = strings.ReplaceAll(old, "\n", "\r\n")
+			new = strings.ReplaceAll(new, "\n", "\r\n")
+		}
 		if n := strings.Count(src, old); n != 1 {
 			s.t.Fatalf("%s: text to replace found %d times, want 1: %q", r.File, n, old)
 		}
