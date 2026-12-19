@@ -1,11 +1,20 @@
-name: spike
+name: ci
 
-# Manual only for now: run it from the Actions tab or `gh workflow run spike`.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  spike:
+  test:
     strategy:
       fail-fast: false
       matrix:
@@ -20,10 +29,26 @@ jobs:
           go-version: ${{ matrix.go }}
           cache: false
       - run: go version && uname -m
+      - run: go test -count=1 ./internal/build ./internal/diff ./internal/proto
       - run: go test -count=1 -gcflags=all=-l -ldflags=-checklinkname=0 -v ./internal/trampoline
       - run: go test -count=1 -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
+
+  vet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - name: gofmt (hotgraft's own code)
+        run: |
+          out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/trampoline source.go)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+      - run: go vet ./agent ./cmd/... ./internal/build ./internal/diff ./internal/proto
+      - run: go vet -tags e2e ./e2e
 
   # Does the newest Go release still match the shared object-format files?
   # When a new minor release ships, the build stops with

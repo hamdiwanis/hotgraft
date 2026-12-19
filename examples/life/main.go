@@ -16,7 +16,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
 )
 
 // Rule decides whether a cell lives in the next generation, given whether it
