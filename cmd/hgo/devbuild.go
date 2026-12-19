@@ -24,7 +24,11 @@ const hotgraftModule = "github.com/hamdiwanis/hotgraft"
 // so patches are compiled against exactly what the program was built from.
 //
 // In a go.work workspace, where -modfile is not allowed, a copy of go.work
-// (passed with GOWORK) adds the agent's module instead.
+// (passed with GOWORK) adds the agent's module instead. So does a module
+// whose go line is older than the agent's: requiring the agent would raise
+// its go line, and with it the language rules its code is compiled with
+// (loop variables are per-iteration from Go 1.22), while in a workspace each
+// module keeps its own.
 type devBuild struct {
 	Flags []string // for go build and go list
 	Env   []string // for every go command (GOWORK)
@@ -40,7 +44,7 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	if opts.Tags != "" {
 		base = append(base, "-tags="+opts.Tags)
 	}
-	out, err := goOutput(goBin, dir, nil, append(append([]string{"list"}, base...), "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}{{end}}", ".")...)
+	out, err := goOutput(goBin, dir, nil, append(append([]string{"list"}, base...), "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}\t{{.GoVersion}}{{end}}", ".")...)
 	if err != nil {
 		return nil, err
 	}
@@ -49,16 +53,19 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 		return nil, fmt.Errorf("%s is not a main package", dir)
 	}
 	pkgDir := f[1]
-	var modPath, goMod string
-	if len(f) == 4 {
+	var modPath, goMod, goVersion string
+	if len(f) >= 4 {
 		modPath, goMod = f[2], f[3]
+	}
+	if len(f) >= 5 {
+		goVersion = f[4]
 	}
 
 	// One work directory per program, so the paths (and the build caches keyed
 	// by them) are the same from run to run.
 	h := sha256.Sum256([]byte(pkgDir))
 	work := filepath.Join(cacheDir(), "dev-"+hex.EncodeToString(h[:8]))
-	if err := os.MkdirAll(work, 0o755); err != nil {
+	if err := os.MkdirAll(work, 0o700); err != nil {
 		return nil, err
 	}
 	agentFile := filepath.Join(work, "hgo_agent.go")
@@ -90,6 +97,14 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	}
 	if gowork = strings.TrimSpace(gowork); gowork != "" && gowork != "off" {
 		w, err := workspaceCopy(goBin, dir, gowork, src, filepath.Join(work, "go.work"))
+		if err != nil {
+			return nil, fmt.Errorf("workspace: %w", err)
+		}
+		b.Env = []string{"GOWORK=" + w}
+		return b, nil
+	}
+	if goVersion != "" && versionLess(goVersion, agentGoVersion) {
+		w, err := moduleWorkspace(goBin, dir, filepath.Dir(goMod), src, filepath.Join(work, "go.work"))
 		if err != nil {
 			return nil, fmt.Errorf("workspace: %w", err)
 		}
@@ -240,11 +255,32 @@ func workspaceCopy(goBin, dir, work, src, dst string) (string, error) {
 	}
 	args = append(args, "-use="+src)
 	// The agent's module needs a go line at least as new as its own.
-	if w.Go != "" && versionLess(w.Go, "1.25") {
-		args = append(args, "-go=1.25")
+	if w.Go != "" && versionLess(w.Go, agentGoVersion) {
+		args = append(args, "-go="+agentGoVersion)
 	}
 	if _, err := goOutput(goBin, dir, nil, append(args, dst)...); err != nil {
 		return "", err
+	}
+	return dst, nil
+}
+
+// agentGoVersion is the go line of hotgraft's go.mod.
+const agentGoVersion = "1.25"
+
+// moduleWorkspace writes a workspace file at dst that uses the program's
+// module (in modDir) and the agent's (src), for GOWORK.
+func moduleWorkspace(goBin, dir, modDir, src, dst string) (string, error) {
+	content := "go " + agentGoVersion + "\n"
+	if err := os.WriteFile(dst, []byte(content), 0o600); err != nil {
+		return "", err
+	}
+	if _, err := goOutput(goBin, dir, nil, "work", "edit", "-use="+modDir, "-use="+src, dst); err != nil {
+		return "", err
+	}
+	if sum, err := os.ReadFile(filepath.Join(modDir, "go.sum")); err == nil {
+		if err := os.WriteFile(dst+".sum", sum, 0o600); err != nil {
+			return "", err
+		}
 	}
 	return dst, nil
 }

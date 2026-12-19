@@ -32,3 +32,6 @@ go.work.sum
 __pycache__/
 
 # Docs site build output
+
+# left by an interrupted e2e save
+*.e2e-tmp

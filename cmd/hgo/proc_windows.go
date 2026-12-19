@@ -70,3 +70,7 @@ func bindToHgo(p *os.Process) error {
 	}
 	return nil
 }
+
+// interruptReachesChild reports whether an interrupt hgo received also went
+// to the program: Ctrl-C reaches every process attached to the console.
+func interruptReachesChild() bool { return true }

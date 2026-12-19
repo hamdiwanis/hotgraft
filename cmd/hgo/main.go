@@ -1,19 +1,23 @@
 // Command hgo (hotgraft) patches function bodies into a running Go program.
 //
-//	hgo run [-go GO] DIR [ARGS...]
-//	    Build the main package in DIR in dev mode, run it, and patch changed
-//	    functions into it whenever a .go file in DIR is saved.
+//	hgo run [-go GO] [-tags T] [-ldflags F] [-poll D] [-v] PKG [ARGS...]
+//	    Build the main package PKG (a directory or import path) in dev mode,
+//	    run it with ARGS, and patch changed functions into it whenever a .go
+//	    file of one of its module's packages is saved. Changes that cannot be
+//	    patched restart it. hgo exits with the program's exit code.
 //
-//	hgo patch -pid PID [-funcs pkg.F,...] [-go GO] DIR
+//	hgo patch -pid PID [-funcs pkg.F,...] [-go GO] [-v] DIR
 //	    Compile the package in DIR once and patch it into process PID. Without
 //	    -funcs, changed functions are found by comparing with the last object
 //	    patched into that process.
 //
-// The program must import github.com/hamdiwanis/hotgraft/agent and, for
-// patch, be built with -gcflags=all=-l -ldflags=-checklinkname=0.
+// hgo run adds the agent to the program's dev build itself. For hgo patch,
+// the program must import github.com/hamdiwanis/hotgraft/agent and be built
+// with -gcflags=all=-l -ldflags=-checklinkname=0.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime/debug"
@@ -37,24 +41,39 @@ func main() {
 	default:
 		usage()
 	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "hgo:", err)
+	var code exitCode
+	switch {
+	case err == nil:
+	case errors.As(err, &code) && err == error(code):
+		os.Exit(int(code)) // the program's exit code; it has said why
+	case errors.As(err, &code):
+		failed(err)
+		os.Exit(int(code))
+	default:
+		failed(err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `hgo: hot reload for Go programs (https://github.com/hamdiwanis/hotgraft)
+	b := func(s string) string { return paint(cBold, s) }
+	fmt.Fprintf(os.Stderr, `%s: hot reload for Go programs
 
-usage:
-  hgo run [-go GO] [-tags T] [-ldflags F] [-poll D] PKG [ARGS...]
-        build, run and hot-patch PKG; files are checked every D (default 20ms)
-  hgo patch -pid PID [-funcs pkg.F,...] [-go GO] PKG
-        patch a running program once
-  hgo version
-        print the version
+%s
+  hgo run [flags] PKG [ARGS...]     build and run PKG, patching it on every save
+  hgo patch -pid PID [flags] PKG    patch a running program once
+  hgo version                       print the version
 
-Run "hgo run -h" or "hgo patch -h" for every flag.`)
+%s
+  -go GO          go command used to build and patch (default "go")
+  -tags T         build tags, as for go build
+  -ldflags F      linker flags, as for go build (e.g. -X main.version=dev)
+  -poll D         how often to check files for changes (default 20ms)
+  -v              print timings, loaded packages and code pool use
+
+Run "hgo run -h" or "hgo patch -h" for every flag.
+Docs: https://github.com/hamdiwanis/hotgraft
+`, b("hgo"), b("Usage:"), b("Flags for run:"))
 	os.Exit(2)
 }
 
