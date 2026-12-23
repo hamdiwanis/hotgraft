@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestSymbolPackage(t *testing.T) {
@@ -111,9 +112,14 @@ func TestSourceStamp(t *testing.T) {
 		"a.go": src, "b.go": "//go:build linux\n\npackage a\n", "a_test.go": "package a\n",
 		"static/one.txt": "1", "static/sub/two.txt": "2", "with space.txt": "3", "other.txt": "4",
 	}
+	// The names of embedded files are part of the stamp, so every version
+	// has to be in the same folder.
+	dir := filepath.Join(t.TempDir(), "p")
 	stampOf := func(t *testing.T, edit map[string]string) string {
 		t.Helper()
-		dir := filepath.Join(t.TempDir(), "p")
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
 		files := maps.Clone(base)
 		maps.Copy(files, edit)
 		for name, data := range files {
@@ -128,15 +134,7 @@ func TestSourceStamp(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// The names of embedded files are part of it, so all copies must
-		// have the same path.
-		fixed := filepath.Join(os.TempDir(), "hotgraft-stamp-test")
-		os.RemoveAll(fixed)
-		if err := os.Rename(dir, fixed); err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(fixed)
-		s, err := sourceStamp(fixed)
+		s, err := sourceStamp(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -191,6 +189,19 @@ func module(t *testing.T, files map[string]string) string {
 	return dir
 }
 
+// settle waits until what is in dirs is older than now. A Builder does not
+// keep what it learns about files saved after it asked, and on Windows the
+// clock lags behind the times that files get.
+func settle(t *testing.T, dirs ...string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); slices.ContainsFunc(dirs, func(d string) bool { return changedSince(d, time.Now()) }); {
+		if time.Now().After(end) {
+			t.Fatal("the files' times stay ahead of the clock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func write(t *testing.T, dir, name, data string) {
 	t.Helper()
 	f := filepath.Join(dir, filepath.FromSlash(name))
@@ -219,6 +230,7 @@ func TestBuilder(t *testing.T) {
 		"cgo/plain.go": "package cgo\n",
 	})
 	lib := filepath.Join(dir, "lib")
+	settle(t, dir, lib)
 	b := &Builder{Go: goBin}
 	own, err := b.Load(dir)
 	if err != nil {
@@ -371,6 +383,11 @@ func TestCompileQuick(t *testing.T) {
 	}
 	if caps := quick.Captures(); len(caps) != 2 || !maps.Equal(caps, slow.Captures()) {
 		t.Errorf("captures = %q, want %q", caps, slow.Captures())
+	}
+	for at, desc := range quick.Captures() {
+		if !strings.HasPrefix(desc, "heap ") {
+			t.Errorf("%s: %q does not come from the compiler", at, desc)
+		}
 	}
 	x, err1 := os.ReadFile(slow.Object)
 	y, err2 := os.ReadFile(quick.Object)

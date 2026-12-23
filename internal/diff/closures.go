@@ -66,7 +66,8 @@ func ParseCaptures(output string, files map[string][]byte) (Captures, string) {
 		case m == nil:
 			rest = append(rest, l)
 		case m[2] != "":
-			reports[m[1]] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
+			// On Windows too the compiler prints paths with slashes.
+			reports[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
 		}
 	}
 	caps := Captures{}
@@ -98,7 +99,7 @@ func (c Captures) add(path string, src []byte, reports map[string]report) {
 			if p.Filename != path {
 				return true // a //line directive: the position names another file
 			}
-			r, ok := reports[p.String()]
+			r, ok := reports[filepath.ToSlash(p.String())]
 			if _, loop := n.(*ast.RangeStmt); loop && !ok {
 				return true // not over a function
 			}
