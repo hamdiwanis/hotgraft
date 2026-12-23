@@ -2,7 +2,7 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## v0.5.0 — 2026-12-23
 
 ### Fixed
 
