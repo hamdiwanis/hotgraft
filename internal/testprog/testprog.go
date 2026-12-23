@@ -1,0 +1,144 @@
+// Package testprog is a program for the agent's tests to patch: they compile
+// an edited copy of this file and load it into the test binary.
+package testprog
+
+import (
+	"errors"
+	"fmt"
+	"runtime"
+)
+
+var calls int
+
+// Count counts its calls.
+func Count() int { calls++; return calls }
+
+func Greet(name string) string { return "hello " + name }
+
+type Box struct{ n int }
+
+func NewBox(n int) *Box { return &Box{n} }
+
+func (b *Box) Get() int { return b.n }
+
+type Shape interface{ Area() float64 }
+
+type Square struct{ Side float64 }
+
+func (s Square) Area() float64 { return s.Side * s.Side }
+
+func Area(s Shape) float64 { return s.Area() }
+
+// Kind uses a type switch, an assertion to an interface and errors.As.
+func Kind(v any) string {
+	switch v := v.(type) {
+	case int, int64:
+		return "integer"
+	case string:
+		return "string " + v
+	case Shape:
+		return fmt.Sprint("shape ", v.Area())
+	}
+	return "other"
+}
+
+type Failure struct{ Code int }
+
+func (f *Failure) Error() string { return fmt.Sprint("failure ", f.Code) }
+
+func Code(err error) int {
+	var f *Failure
+	if errors.As(err, &f) {
+		return f.Code
+	}
+	return -1
+}
+
+// Day has enough cases for a jump table.
+func Day(n int) string {
+	switch n {
+	case 0:
+		return "sun"
+	case 1:
+		return "mon"
+	case 2:
+		return "tue"
+	case 3:
+		return "wed"
+	case 4:
+		return "thu"
+	case 5:
+		return "fri"
+	case 6:
+		return "sat"
+	case 7:
+		return "sun again"
+	case 8:
+		return "mon again"
+	}
+	return "?"
+}
+
+func Sum[T int | float64](xs []T) (s T) {
+	for _, x := range xs {
+		s += x
+	}
+	return s
+}
+
+func SumInts(xs ...int) int { return Sum(xs) }
+
+func risky(n int) int {
+	if n > 0 {
+		panic(fmt.Sprint("risky ", n))
+	}
+	return n
+}
+
+func Safe(n int) (s string) {
+	defer func() {
+		if r := recover(); r != nil {
+			s = fmt.Sprint("recovered ", r)
+		}
+	}()
+	return fmt.Sprint(risky(n))
+}
+
+func Order() (s string) {
+	for i := range 3 {
+		defer func() { s += fmt.Sprint(i) }()
+	}
+	return "v1 "
+}
+
+func Where() (string, int) {
+	pc, _, line, _ := runtime.Caller(0)
+	return runtime.FuncForPC(pc).Name(), line
+}
+
+// Deep needs more stack than a goroutine starts with.
+func Deep(n int, p *Box) int {
+	var buf [64]int
+	buf[n%64] = n
+	if n == 0 {
+		runtime.GC()
+		return p.n + 1
+	}
+	return Deep(n-1, p) + buf[n%64] - n
+}
+
+func Encode(s string) string { return "plain " + s }
+
+func Make(name string) func() string {
+	return func() string { return name + " one" }
+}
+
+func Lost(name string) func() string {
+	return func() string { return name + " one" }
+}
+
+func Busy(b *Box) int { return leaf() + 1 }
+
+func leaf() int { return step() }
+
+func step() int { return 1 }

@@ -7,8 +7,8 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Change | Result |
 |---|---|
 | Function and method bodies | <span class="chip live">live</span> |
-| Closures, including ones created at startup (middleware, handlers registered in `init`) | <span class="chip live">live</span> |
-| Generic functions and methods of generic types | <span class="chip live">live</span> |
+| Closures, including ones created at startup (middleware, handlers registered in `init`), if [what they capture](#closures) stays the same | <span class="chip live">live</span> |
+| Generic functions and methods of generic types, in every package that uses them | <span class="chip live">live</span> |
 | Range-over-func loop bodies | <span class="chip live">live</span> |
 | Constants, including ones used by other packages (the packages that import it are recompiled and patched too) | <span class="chip live">live</span> |
 | New functions, including one called from another package in the same save | <span class="chip live">live</span> |
@@ -19,6 +19,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
 | Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
 | Functions that call assembly functions | <span class="chip live">live</span> |
+| Functions deleted and put back, changed or not | <span class="chip live">live</span> |
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
 | A function's or method's signature (parameter, result or receiver types), even with every caller updated | <span class="chip restart">restart</span> |
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
@@ -26,8 +27,12 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
 | Changing a global's initial value (`var limit = 10` to `20`) | <span class="chip restart">restart</span> |
-| `init` functions and other package initialization code | <span class="chip restart">restart</span> |
+| A function that becomes a variable, or the other way round | <span class="chip restart">restart</span> |
+| A generic function that uses its type parameters in a new way (a `map[string]T` it did not have before) | <span class="chip restart">restart</span> |
+| `init` functions and other package initialization code, including the entries of a global's map literal | <span class="chip restart">restart</span> |
+| Assembly (`.s` files) | <span class="chip restart">restart</span> |
 | Any change in a package that uses cgo | <span class="chip restart">restart</span> |
+| `go.mod` or `go.work`, or a dependency of a `replace` directive, once a save needs them | <span class="chip restart">restart</span> |
 | Compile errors | <span class="chip error">shown</span> the program keeps running the last good code |
 
 A restart is what a restart-on-save tool would have done anyway, so `hgo run` is never worse than one.
@@ -76,7 +81,18 @@ The running program holds each global's current value, so changing the initial v
 
 ## Closures
 
-A closure created before a patch (middleware built once at startup, say) is redirected too, as long as its captured variables stay the same. That includes closures created in `init`, such as handlers registered there: editing the handler's body patches live, while editing the rest of `init` restarts. If an edit changes what a closure captures, the enclosing function is patched, and closures it already created keep the old code until they are created again.
+A closure created before a patch (middleware built once at startup, say) runs its new code too, as long as it captures the same variables. That includes closures created in `init`, such as handlers registered there: editing the handler's body patches live, while editing the rest of `init` restarts.
+
+A closure holds the variables it captured, in the order the compiler gave them. When an edit makes it capture other variables, the ones that already exist can't run the new code: they don't have what it needs. The enclosing function is patched, so closures it creates from now on are new, and those it created before keep their old code. hgo says so:
+
+```console
+hgo ✓ patched main.routes · 34ms
+      closures already created by main.routes keep their old code: what they capture changed
+```
+
+Restart (Ctrl-C and run again) if you need those to change as well.
+
+The compiler names closures by their position in the function. hgo matches them by what they are, so adding or removing one doesn't mix up the others. Where it can't tell which is which, for example when one of several is removed and the rest are edited in the same save, those that already exist keep their old code.
 
 ## Signatures and packages
 
@@ -84,8 +100,17 @@ Code compiled against one signature can't call a body built for another, so chan
 
 When a package's API changes (constants, types, the types of variables, signatures, the bodies of generic functions), hgo recompiles the program's packages that import it and patches them too. A save that touches several packages is applied all together or not at all: every changed package compiles first. If one doesn't compile, nothing is patched, and the packages of that save are tried again with the next one.
 
+## Deleted code
+
+A function you delete stays in the process, since something may still call it. If you put it back later, hgo patches it like any other change. A type or a global that comes back with another shape restarts, as if you had changed it in one save.
+
+## Line numbers
+
+Patched functions have the line numbers of the file as you saved it. A function that didn't change isn't patched, also when lines were added or removed above it: in stack traces, logs and debuggers it keeps the line numbers it was compiled with, until it is patched itself or the program restarts. The function's name is always right.
+
 ## What isn't watched
 
-- Packages outside your module or workspace, such as dependencies in the module cache.
-- Assembly functions (`.s` files): they are never patched. Go functions that call them patch normally.
+- Packages outside your module or workspace: dependencies in the module cache, in `vendor`, or in a folder named by a `replace` directive. A patch is always compiled against the versions the program was built with, so editing one has no effect until the next restart, and hgo restarts on its own when a save needs the new version.
+- `go.mod`, `go.sum` and `go.work`: hgo looks at them with each save of Go code.
+- Files the go command ignores: names that begin with `_` or `.` (many editors keep lock files like `.#main.go`), and tests.
 - Non-Go files, including files embedded with `//go:embed`. Restart to pick those up.

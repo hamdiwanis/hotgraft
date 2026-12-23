@@ -1,0 +1,107 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func write(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWatcher(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string) string { return filepath.Join(dir, name) }
+	write(t, file("a.go"), "package a\n")
+	write(t, file("b.go"), "package a\n")
+	var w watcher
+	look := func() string { return w.snapshot([]string{dir})[dir] }
+	last := look()
+	// The folder's own time is old, as after a while of editing nothing:
+	// then the watcher trusts it.
+	age := func() {
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+		last = look()
+	}
+	age()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := time.Now()
+	for _, tc := range []struct {
+		name   string
+		do     func()
+		notice bool
+	}{
+		{"nothing", func() {}, false},
+		{"write in place", func() { write(t, file("a.go"), "package a // x\n") }, true},
+		{"same size, another time", func() { later = later.Add(time.Second); must(os.Chtimes(file("a.go"), later, later)) }, true},
+		{"replace by renaming", func() { write(t, file("tmp"), "package a // xyz\n"); must(os.Rename(file("tmp"), file("a.go"))) }, true},
+		{"new file", func() { write(t, file("c.go"), "package a\n") }, true},
+		{"delete", func() { must(os.Remove(file("c.go"))) }, true},
+		{"assembly", func() { write(t, file("a_arm64.s"), "// x\n") }, true},
+		{"test file", func() { write(t, file("a_test.go"), "package a\n") }, false},
+		{"Emacs lock and backup", func() { write(t, file(".#a.go"), "x"); write(t, file("a.go~"), "x") }, false},
+		{"ignored by go build", func() { write(t, file("_a.go"), "x") }, false},
+		{"other file", func() { write(t, file("notes.txt"), "x") }, false},
+		{"folder with the name of a source file", func() { must(os.Mkdir(file("d.go"), 0o755)) }, false},
+	} {
+		tc.do()
+		now := look()
+		if (now != last) != tc.notice {
+			t.Errorf("%s: noticed %v, want %v", tc.name, now != last, tc.notice)
+		}
+		age()
+	}
+
+	// A folder that goes away and comes back.
+	must(os.RemoveAll(dir))
+	if s := look(); s != "" {
+		t.Errorf("without the folder: %q", s)
+	}
+	write(t, file("a.go"), "package a\n")
+	if s := look(); s == "" {
+		t.Error("the folder came back: not noticed")
+	}
+}
+
+func TestSavedSince(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a.go"), "package a\n")
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(filepath.Join(dir, "a.go"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "a_test.go"), "package a\n")
+	if savedSince(dir, at.Add(time.Second)) {
+		t.Error("nothing was saved since")
+	}
+	if !savedSince(dir, at) {
+		t.Error("a save at that very time: not noticed")
+	}
+}
+
+func TestInterval(t *testing.T) {
+	w := watcher{cost: time.Millisecond}
+	if d := w.interval(100 * time.Millisecond); d != 100*time.Millisecond {
+		t.Errorf("a small program: %v, want the poll interval", d)
+	}
+	w.cost = 50 * time.Millisecond
+	if d := w.interval(100 * time.Millisecond); d != time.Second {
+		t.Errorf("a look that takes 50ms: %v, want 1s", d)
+	}
+}

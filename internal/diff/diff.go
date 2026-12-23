@@ -12,7 +12,6 @@ import (
 	"go/token"
 	"hash"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,74 +21,181 @@ import (
 	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/symkind"
 )
 
+// Object is one compilation of a package.
+type Object struct {
+	File string
+	// Captures returns what its closures capture (ParseCaptures), nil if
+	// that is unknown. It is called only if closures may have changed.
+	Captures func() Captures
+	Gone     Gone // for the old object: what the process has besides it
+}
+
+// Gone describes, by symbol, what earlier compilations declared and later ones
+// did not. The process still has it: a declaration that comes back under the
+// same name meets the old function, variable or type there.
+type Gone map[string]Decl
+
+// Decl is what has to stay the same about a declaration for the running code
+// and new code to share it.
+type Decl struct {
+	Kind    string // "func", "var", "type" or "dict"
+	Layout  string `json:",omitempty"` // a variable's type and size
+	Content string `json:",omitempty"` // hash of the initial value, the type, the dictionary or the code
+}
+
+// declOf describes the symbol name, if it is one of those kinds.
+func declOf(syms map[string]*obj.ObjSymbol, prefix, name string) (Decl, bool) {
+	s, ok := syms[name]
+	if !ok || funcData(syms, name) {
+		return Decl{}, false
+	}
+	d := Decl{}
+	switch {
+	case symkind.IsText(s.Kind):
+		return Decl{Kind: "func"}, true
+	case isDict(name):
+		d.Kind = "dict"
+	case strings.HasPrefix(name, "type:"+prefix+"."):
+		// The hash covers what the descriptor points to as well: swapping two
+		// fields of the same type, or changing a field from *A to *B, leaves
+		// its bytes alone and changes only its relocations.
+		d.Kind = "type"
+	case isGlobal(name, prefix):
+		d.Kind, d.Layout = "var", fmt.Sprintf("%s %d", s.Type, s.Size)
+	default:
+		return Decl{}, false
+	}
+	d.Content = contentHash(syms, prefix+"..", s)
+	return d, true
+}
+
 // Result lists what changed between the old and new object.
 type Result struct {
 	Changed  []string // existing functions whose body changed: patch these
 	Added    []string // new functions; loaded automatically if a changed function uses them
 	Warnings []string // changes hotgraft cannot apply (types, globals)
+	// Closures tells where the closures of the old code went, for those that
+	// did not keep their name: to another number, or nowhere (""), when no
+	// closure of the new code can take over from one that already exists.
+	Closures map[string]string
+	// Kept are the functions with such closures that can outlive the call
+	// that made them: those keep their old code.
+	Kept []string
+	// Gone is for the next comparison, when the new object is the old one.
+	Gone Gone
 }
 
-// closureSuffix matches compiler-generated functions that belong to their
-// enclosing function: F.func1, F.func1.2, F.gowrap1, F.deferwrap1, and the
-// bodies of range-over-func loops, F-range1.
-var closureSuffix = regexp.MustCompile(`(\.(func|gowrap|deferwrap)\d+|-range\d+)(\.(func|gowrap|deferwrap)?\d+|-range\d+)*$`)
-
-// lastClosure matches the innermost closure step, to find a closure's
-// immediate parent (F.func1.2 -> F.func1).
-var lastClosure = regexp.MustCompile(`(\.((func|gowrap|deferwrap)\d+|\d+)|-range\d+)$`)
-
-// closureCtx prefixes the type of a closure's context (its captured
-// variables), which the enclosing function allocates.
-const closureCtx = "type:noalg.struct { F uintptr"
-
 // Objects compares two objects of package pkgPath ("main" for a main package).
-func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
-	oldSyms, err := readSymbols(oldFile, pkgPath)
+func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
+	oldSyms, err := readSymbols(oldObj.File, pkgPath)
 	if err != nil {
-		return nil, fmt.Errorf("diff: read %s: %w", oldFile, err)
+		return nil, fmt.Errorf("diff: read %s: %w", oldObj.File, err)
 	}
-	newSyms, err := readSymbols(newFile, pkgPath)
+	newSyms, err := readSymbols(newObj.File, pkgPath)
 	if err != nil {
-		return nil, fmt.Errorf("diff: read %s: %w", newFile, err)
+		return nil, fmt.Errorf("diff: read %s: %w", newObj.File, err)
 	}
 	// Symbol names spell the package path with some characters escaped (a
 	// dot in its last element, for one).
 	prefix := obj.PathToPrefix(pkgPath)
 	oldFP := fingerprints(oldSyms, prefix)
 	newFP := fingerprints(newSyms, prefix)
+	o := &side{oldSyms, oldFP, oldObj.Captures, closures(oldFP, prefix)}
+	n := &side{newSyms, newFP, newObj.Captures, closures(newFP, prefix)}
+
+	// before describes what the process has under a name.
+	before := func(name string) (Decl, bool) {
+		if d, ok := declOf(oldSyms, prefix, name); ok {
+			return d, true
+		}
+		d, ok := oldObj.Gone[name]
+		return d, ok
+	}
 
 	changed := map[string]bool{}
-	res := &Result{}
+	res := &Result{Closures: map[string]string{}, Gone: Gone{}}
+	for name, d := range oldObj.Gone {
+		if _, ok := newSyms[name]; !ok {
+			res.Gone[name] = d
+		}
+	}
+	for name := range oldSyms {
+		if _, ok := newSyms[name]; ok {
+			continue
+		}
+		d, ok := declOf(oldSyms, prefix, name)
+		if !ok {
+			continue
+		}
+		if d.Kind == "func" {
+			// Not closures: Closures says what becomes of those.
+			if _, own := oldFP[name]; !own || o.tree.root(name) != name {
+				continue
+			}
+			d.Content = o.code(name)
+		}
+		res.Gone[name] = d
+	}
 	// Initialization runs once, at startup: a patch cannot run it again.
 	// Closures it creates (var h = func() {...}) are patched like others.
 	for name := range union(oldFP, newFP) {
-		if isInit(name, prefix) && oldFP[name] != newFP[name] {
+		if isInit(name, prefix) && oldFP[name] != newFP[name] && !(empty(oldSyms[name]) && empty(newSyms[name])) {
 			res.Warnings = append(res.Warnings, "initialization changed (it only runs at startup): "+name)
 		}
 	}
 	for name, fp := range newFP {
-		parent := closureSuffix.ReplaceAllString(name, "")
-		if old, ok := oldFP[name]; ok && old == fp || isInit(name, prefix) {
-			continue
-		}
-		if _, existed := oldFP[parent]; !existed {
-			if parent == name {
+		root := n.tree.root(name)
+		_, rootExists := newFP[root]
+		if _, existed := oldFP[root]; !existed && rootExists {
+			switch was, had := before(root); {
+			case root != name || isInit(name, prefix):
+			case had && was.Kind != "func":
+				res.Warnings = append(res.Warnings, "variable became a function (not supported): "+name)
+			case had:
+				// It was removed and is back: the new code would call the
+				// body it had.
+				if was.Content == "" || was.Content != n.code(name) {
+					changed[name] = true
+				}
+			case strings.HasPrefix(name, prefix+"."):
 				res.Added = append(res.Added, name)
 			}
 			continue
 		}
-		// A closure created during initialization (a handler registered in
-		// init) is patched with its parent, which never runs again.
-		changed[parent] = true
-		// A closure created before the patch keeps running its old code
-		// unless it is redirected too. That is only safe when its captured
-		// variables are laid out the same way, see sameClosures.
-		if name != parent {
-			if _, existed := oldFP[name]; existed && sameClosures(oldSyms, newSyms, name) {
-				changed[name] = true
-			}
+		// A changed closure is patched with the function it belongs to, so
+		// that function creates the new version from now on.
+		if old, ok := oldFP[name]; rootExists && (!ok || old != fp) && !isInit(name, prefix) {
+			changed[root] = true
 		}
 	}
+	// A closure created before the patch keeps running its old code unless
+	// it is redirected too. The closure of an init function (a handler
+	// registered there) has no other way to change: init never runs again.
+	kept := map[string]bool{}
+	for root := range o.tree.children {
+		if _, ok := o.tree.parent[root]; ok {
+			continue
+		}
+		if same(o, n, root) {
+			continue
+		}
+		matchClosures(o, n, root, root, func(a, b string) {
+			if a != b {
+				res.Closures[a] = b
+			}
+			if b == "" {
+				kept[root] = kept[root] || o.captures().lasting(oldSyms[a])
+			} else if oldFP[a] != newFP[b] {
+				changed[b] = true
+			}
+		})
+	}
+	for root, k := range kept {
+		if k {
+			res.Kept = append(res.Kept, root)
+		}
+	}
+	slices.Sort(res.Kept)
 	for name := range changed {
 		res.Changed = append(res.Changed, name)
 	}
@@ -97,38 +203,38 @@ func Objects(oldFile, newFile, pkgPath string) (*Result, error) {
 	slices.Sort(res.Added)
 
 	// Type descriptors and globals of this package that changed shape.
-	local := prefix + ".."
-	for name, ns := range newSyms {
-		if symkind.IsText(ns.Kind) || funcData(newSyms, name) {
+	for name := range newSyms {
+		now, ok := declOf(newSyms, prefix, name)
+		if !ok || now.Kind == "func" {
 			continue
 		}
-		old, ok := oldSyms[name]
+		old, ok := before(name)
 		if !ok {
 			// A new variable with a static or zero initial value is laid out
 			// by the compiler and loads with the patch. One that the
 			// package's init computes would stay zero, so it restarts.
-			if isGlobal(name, prefix) && initWrites(newSyms, prefix, name) {
+			if now.Kind == "var" && initWrites(newSyms, prefix, name) {
 				res.Warnings = append(res.Warnings, "new global set by init (not supported yet): "+name)
 			}
 			continue
 		}
 		switch {
-		case strings.HasPrefix(name, "type:"+prefix+"."):
-			// Compare what the descriptor points to as well: swapping two
-			// fields of the same type, or changing a field from *A to *B,
-			// leaves its bytes alone and changes only its relocations.
-			if contentHash(oldSyms, local, old) != contentHash(newSyms, local, ns) {
-				res.Warnings = append(res.Warnings, "type changed (not supported): "+strings.TrimPrefix(name, "type:"))
-			}
-		case isGlobal(name, prefix):
-			switch {
-			case old.Size != ns.Size || old.Type != ns.Type:
-				res.Warnings = append(res.Warnings, "global changed type (not supported): "+name)
-			case contentHash(oldSyms, local, old) != contentHash(newSyms, local, ns):
-				// The running program holds the variable's current value; a
-				// new initial value only takes effect from a fresh start.
-				res.Warnings = append(res.Warnings, "initial value changed (it only applies at startup): "+name)
-			}
+		case old == now:
+		case now.Kind == "dict":
+			// Callers pass a generic function its dictionary. One that is
+			// running, or that this package does not hold, still passes the
+			// old one, which the new body would read past or misread.
+			res.Warnings = append(res.Warnings, "generic function uses its type parameters differently (not supported): "+strings.Replace(name, "..dict.", ".", 1))
+		case now.Kind == "type":
+			res.Warnings = append(res.Warnings, "type changed (not supported): "+strings.TrimPrefix(name, "type:"))
+		case old.Kind == "func":
+			res.Warnings = append(res.Warnings, "function became a variable (not supported): "+name)
+		case old.Layout != now.Layout:
+			res.Warnings = append(res.Warnings, "global changed type (not supported): "+name)
+		default:
+			// The running program holds the variable's current value; a new
+			// initial value only takes effect from a fresh start.
+			res.Warnings = append(res.Warnings, "initial value changed (it only applies at startup): "+name)
 		}
 	}
 	slices.Sort(res.Warnings)
@@ -142,9 +248,18 @@ func isGlobal(name, prefix string) bool {
 		!strings.Contains(name, "·") && !strings.HasPrefix(name, "type:")
 }
 
-// isInit reports whether name is the package's initialization function or
-// one of its init() functions (pkg.init, pkg.init.0, ...).
+// isDict reports whether name is the dictionary of an instance of a generic
+// function: the types, itabs and functions its body needs.
+func isDict(name string) bool { return strings.Contains(name, "..dict.") }
+
+// isInit reports whether name is the package's initialization function, one
+// of its init() functions (pkg.init, pkg.init.0, ...), or the part of its
+// initialization that fills a large map literal (pkg.map.init.0, ...), which
+// the compiler puts in a function of its own.
 func isInit(name, prefix string) bool {
+	if n, ok := strings.CutPrefix(name, prefix+".map.init."); ok {
+		return n != "" && strings.Trim(n, "0123456789") == ""
+	}
 	rest, ok := strings.CutPrefix(name, prefix+".init")
 	if !ok {
 		return false
@@ -154,6 +269,17 @@ func isInit(name, prefix string) bool {
 	}
 	n, ok := strings.CutPrefix(rest, ".")
 	return ok && n != "" && strings.Trim(n, "0123456789") == ""
+}
+
+// empty reports whether a function is missing or only returns. The first
+// variable with an initial value gives a package an init function, also when
+// the compiler lays out the value and there is nothing to run.
+func empty(s *obj.ObjSymbol) bool {
+	if s == nil {
+		return true
+	}
+	code := strings.TrimRight(string(s.Data), "\x00")
+	return len(s.Reloc) == 0 && (code == "\xc3" || code == "\xc0\x03\x5f\xd6") // RET on amd64, arm64
 }
 
 func union(a, b map[string][32]byte) map[string]bool {
@@ -172,7 +298,7 @@ func contentHash(syms map[string]*obj.ObjSymbol, local string, s *obj.ObjSymbol)
 	h := sha256.New()
 	h.Write(s.Data)
 	writeRelocs(h, syms, local, s, 0)
-	return string(h.Sum(nil))
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // funcData reports whether name is data the compiler attaches to a function
@@ -187,43 +313,21 @@ func funcData(syms map[string]*obj.ObjSymbol, name string) bool {
 	return ok && symkind.IsText(f.Kind)
 }
 
-// sameClosures reports whether closure's immediate parent allocates the same
-// closure contexts, in the same order, in both objects. Closures are numbered
-// by position, so if the parent creates the same sequence of context types,
-// closure N captures the same variables in the same layout before and after.
-func sameClosures(oldSyms, newSyms map[string]*obj.ObjSymbol, closure string) bool {
-	parent := lastClosure.ReplaceAllString(closure, "")
-	o, n := oldSyms[parent], newSyms[parent]
-	if o == nil || n == nil {
-		return false
-	}
-	return slices.Equal(ctxTypes(o), ctxTypes(n))
-}
-
-func ctxTypes(s *obj.ObjSymbol) []string {
-	var out []string
-	for _, r := range s.Reloc {
-		if strings.HasPrefix(r.SymName, closureCtx) {
-			out = append(out, r.SymName)
-		}
-	}
-	return out
-}
-
-// fingerprints hashes the code and relocations of every function defined by
-// the package with symbol prefix prefix. References to the package's own
-// compiler-generated data (pkg..stmp_N and friends) are hashed by content,
-// because their numbering shifts whenever another function in the file
-// changes.
+// fingerprints hashes the code and relocations of every function in the
+// object that comes from the source of the package with symbol prefix prefix,
+// and of every instance of a generic function, whatever package declares it:
+// the compiler puts those in the packages that use them. References to the
+// package's own compiler-generated data (pkg..stmp_N and friends) are hashed
+// by content, because their numbering shifts whenever another function in the
+// file changes.
 func fingerprints(syms map[string]*obj.ObjSymbol, prefix string) map[string][32]byte {
 	local := prefix + ".."
 	out := map[string][32]byte{}
 	for name, s := range syms {
-		// DupOK text is compiler-generated and identical in every package that
-		// emits it, except generic instantiations (F[go.shape.T]), which carry
-		// the package's own code.
-		if !symkind.IsText(s.Kind) || (s.DupOK && !strings.Contains(name, "[")) || !strings.HasPrefix(name, prefix+".") ||
-			strings.HasPrefix(name, local) {
+		// Other DupOK text is compiler-generated and identical in every
+		// package that emits it.
+		instance := s.DupOK && strings.Contains(name, "[")
+		if !symkind.IsText(s.Kind) || strings.HasPrefix(name, local) || !instance && (s.DupOK || !strings.HasPrefix(name, prefix+".")) {
 			continue
 		}
 		h := sha256.New()
@@ -249,7 +353,7 @@ func writeRelocs(h hash.Hash, syms map[string]*obj.ObjSymbol, local string, s *o
 }
 
 // relocTarget names a relocation target for fingerprinting. Compiler-made
-// local data (pkg..stmp_N, pkg..dict, ...) is numbered per compilation, so it
+// local data (pkg..stmp_N, ...) is numbered per compilation, so it
 // is identified by its content instead: its bytes and, recursively, what it
 // points to. A string literal is reached that way (code -> pkg..stmp_N ->
 // string bytes), so editing it changes the fingerprint even when the length
@@ -260,7 +364,13 @@ func relocTarget(syms map[string]*obj.ObjSymbol, local, name string, depth int) 
 	if !ok || symkind.IsText(t.Kind) || depth > 8 {
 		return name
 	}
-	if !(strings.HasPrefix(name, local) || name == "" || strings.HasPrefix(name, "go:string") || strings.HasPrefix(name, "go:")) {
+	if !(strings.HasPrefix(name, local) || name == "" || strings.HasPrefix(name, "go:")) {
+		return name
+	}
+	if isDict(name) {
+		// Named after its function and types, not numbered, and compared on
+		// its own (Objects). Those of functions that call each other refer
+		// to each other: following them here would never end.
 		return name
 	}
 	h := sha256.New()
@@ -289,7 +399,7 @@ func initWrites(syms map[string]*obj.ObjSymbol, prefix, name string) bool {
 			if r.SymName == name {
 				return true
 			}
-			if strings.HasPrefix(r.SymName, prefix+".init") && visit(r.SymName) {
+			if (strings.HasPrefix(r.SymName, prefix+".init") || isInit(r.SymName, prefix)) && visit(r.SymName) {
 				return true
 			}
 		}

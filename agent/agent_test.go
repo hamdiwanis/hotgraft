@@ -1,0 +1,339 @@
+// These tests load code into the test binary itself, so it must be built the
+// way hgo builds a program (-s=false because go test drops the symbol table):
+//
+//	go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/hamdiwanis/hotgraft/internal/proto"
+	"github.com/hamdiwanis/hotgraft/internal/testprog"
+)
+
+const progPkg = "github.com/hamdiwanis/hotgraft/internal/testprog"
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	_ = os.Remove(proto.SocketPath(os.Getpid())) // init listens
+	os.Exit(code)
+}
+
+// exports lists the export files of testprog's dependencies and of packages
+// that patches import.
+var exports = sync.OnceValues(func() ([]proto.Archive, error) {
+	out, err := exec.Command("go", "list", "-export", "-deps", "-f", "{{if .Export}}{{.ImportPath}}={{.Export}}{{end}}",
+		progPkg, "encoding/base32", "strings").Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list: %w", err)
+	}
+	var as []proto.Archive
+	for l := range strings.Lines(string(out)) {
+		if pkg, file, ok := strings.Cut(strings.TrimSpace(l), "="); ok && pkg != progPkg {
+			as = append(as, proto.Archive{Path: file, PkgPath: pkg})
+		}
+	}
+	return as, nil
+})
+
+// request compiles testprog with the replacements (old, new, ...) and returns
+// a request to patch funcs, named without the package.
+func request(t *testing.T, funcs string, edits ...string) proto.Request {
+	t.Helper()
+	b, err := os.ReadFile("../internal/testprog/testprog.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.ReplaceAll(string(b), "\r\n", "\n")
+	for i := 0; i < len(edits); i += 2 {
+		if n := strings.Count(src, edits[i]); n != 1 {
+			t.Fatalf("%q is in testprog.go %d times, want 1", edits[i], n)
+		}
+		src = strings.Replace(src, edits[i], edits[i+1], 1)
+	}
+	as, err := exports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg strings.Builder
+	for _, a := range as {
+		fmt.Fprintf(&cfg, "packagefile %s=%s\n", a.PkgPath, a.Path)
+	}
+	dir := t.TempDir()
+	file, cfgFile, obj := filepath.Join(dir, "testprog.go"), filepath.Join(dir, "importcfg"), filepath.Join(dir, "testprog.o")
+	if err := errors.Join(os.WriteFile(file, []byte(src), 0o600), os.WriteFile(cfgFile, []byte(cfg.String()), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "tool", "compile", "-l", "-p", progPkg, "-importcfg", cfgFile, "-o", obj, file).CombinedOutput(); err != nil {
+		t.Fatalf("compile: %v\n%s", err, out)
+	}
+	req := proto.Request{Object: obj, PkgPath: progPkg}
+	for f := range strings.FieldsSeq(funcs) {
+		req.Funcs = append(req.Funcs, progPkg+"."+f)
+	}
+	return req
+}
+
+func apply(t *testing.T, req proto.Request) {
+	t.Helper()
+	if resp := Apply(req); !resp.OK {
+		t.Fatalf("patch failed: %s\n%s", resp.Error, strings.Join(resp.Steps, "\n"))
+	}
+}
+
+// patch applies an edit, and the original code again when the test ends.
+func patch(t *testing.T, funcs string, edits ...string) {
+	t.Helper()
+	apply(t, request(t, funcs, edits...))
+	t.Cleanup(func() { apply(t, request(t, funcs)) })
+}
+
+func TestApply(t *testing.T) {
+	where := func() string {
+		name, _ := testprog.Where()
+		return name
+	}
+	for _, tc := range []struct {
+		name, funcs   string
+		old, new      string
+		call          func() any
+		before, after any
+	}{
+		{"string", "Greet", `"hello "`, `"goodbye "`,
+			func() any { return testprog.Greet("x") }, "hello x", "goodbye x"},
+		{"method", "(*Box).Get", "return b.n", "return b.n * 2",
+			func() any { return testprog.NewBox(4).Get() }, 4, 8},
+		{"method through an interface", "Square.Area", "return s.Side * s.Side", "return s.Side * 10",
+			func() any { return testprog.Area(testprog.Square{Side: 3}) }, 9.0, 30.0},
+		{"type switch", "Kind", `"integer"`, `"number"`,
+			func() any {
+				return testprog.Kind(1) + testprog.Kind("s") + testprog.Kind(testprog.Square{Side: 2}) + testprog.Kind(nil)
+			},
+			"integerstring sshape 4other", "numberstring sshape 4other"},
+		{"error type", "Code", "return f.Code", "return f.Code + 100",
+			func() any { return testprog.Code(fmt.Errorf("wrap: %w", &testprog.Failure{Code: 7})) }, 7, 107},
+		{"jump table", "Day", `"fri"`, `"friday"`,
+			func() any { return testprog.Day(5) + testprog.Day(8) + testprog.Day(9) }, "frimon again?", "fridaymon again?"},
+		{"generic body", "SumInts Sum[go.shape.int]", "s += x", "s += x * 2",
+			func() any { return testprog.SumInts(1, 2, 3) }, 6, 12},
+		{"panic", "risky", `"risky "`, `"daring "`,
+			func() any { return testprog.Safe(1) + testprog.Safe(0) }, "recovered risky 10", "recovered daring 10"},
+		{"recover", "Safe Safe.func1", `"recovered "`, `"saved "`,
+			func() any { return testprog.Safe(2) }, "recovered risky 2", "saved risky 2"},
+		{"defers in a loop", "Order Order.func1", `"v1 "`, `"v2 "`,
+			func() any { return testprog.Order() }, "v1 210", "v2 210"},
+		{"names", "Where", "pc, _, line, _ := runtime.Caller(0)", "pc, _, line, _ := runtime.Caller(0)\n\tline += 0",
+			func() any { return where() }, progPkg + ".Where", progPkg + ".Where"},
+		{"stack growth", "Deep", "return p.n + 1", "return p.n + 2",
+			func() any {
+				res := make(chan int)
+				go func() { res <- testprog.Deep(2000, testprog.NewBox(1)) }()
+				return <-res
+			}, 2, 3},
+		{"new function", "Greet", `return "hello " + name }`, "return extra(name) }\n\nfunc extra(s string) string { return s + \" extra\" }",
+			func() any { return testprog.Greet("x") }, "hello x", "x extra"},
+		{"new variable", "Greet", `return "hello " + name }`, "greeted++; return fmt.Sprint(min(greeted, 6)) }\n\nvar greeted = 5",
+			func() any { return testprog.Greet("x") }, "hello x", "6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.call(); got != tc.before {
+				t.Fatalf("before: %v, want %v", got, tc.before)
+			}
+			t.Cleanup(func() {
+				if got := tc.call(); got != tc.before {
+					t.Errorf("after patching the original back: %v, want %v", got, tc.before)
+				}
+			})
+			patch(t, tc.funcs, tc.old, tc.new)
+			for range 3 {
+				if got := tc.call(); got != tc.after {
+					t.Fatalf("after: %v, want %v", got, tc.after)
+				}
+				runtime.GC()
+			}
+		})
+	}
+}
+
+// State stays: a patch uses the program's variables, not its own.
+func TestApplyState(t *testing.T) {
+	n := testprog.Count()
+	patch(t, "Count", "calls++;", "calls += 10;")
+	if got := testprog.Count(); got != n+10 {
+		t.Errorf("got %d, want %d", got, n+10)
+	}
+}
+
+// A patch can use a package that the program has never had. The agent names
+// what it lacks, and loads and initializes the package when it gets it.
+func TestApplyNewPackage(t *testing.T) {
+	req := request(t, "Encode", `"errors"`, "\"encoding/base32\"\n\t\"errors\"", `"plain " + s`, "base32.StdEncoding.EncodeToString([]byte(s))")
+	if _, ok := loadedFuncs["encoding/base32.(*Encoding).EncodeToString"]; !ok {
+		resp := Apply(req)
+		if resp.OK || len(resp.Unresolved) == 0 || !strings.Contains(strings.Join(resp.Unresolved, " "), "encoding/base32.") {
+			t.Fatalf("without the archive: %+v", resp)
+		}
+		if got := testprog.Encode("hi"); got != "plain hi" {
+			t.Fatalf("after a failed patch: %q", got)
+		}
+	}
+	as, err := exports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Archives = as
+	apply(t, req)
+	t.Cleanup(func() { apply(t, request(t, "Encode")) })
+	if got := testprog.Encode("hi"); got != "NBUQ====" {
+		t.Errorf("got %q, want NBUQ====", got)
+	}
+}
+
+// Closures are named by position. One that already exists must run its own new
+// code after another was put before it, and after later patches too.
+func TestApplyClosures(t *testing.T) {
+	const body = `return func() string { return name + " one" }`
+	in := func(new string) []string {
+		return []string{"func Make(name string) func() string {\n\t" + body, "func Make(name string) func() string {\n\t" + new}
+	}
+	name := func(n string) string { return progPkg + ".Make." + n }
+	old := testprog.Make("a")
+
+	req := request(t, "Make Make.func1 Make.func2", in(`first := func() string { return "first" }; name += first(); return func() string { return name + " two" }`)...)
+	req.Closures = map[string]string{name("func1"): name("func2")}
+	apply(t, req)
+	mid := testprog.Make("b")
+	if o, m := old(), mid(); o != "a two" || m != "bfirst two" {
+		t.Fatalf("after another closure was put before it: %q and %q, want %q and %q", o, m, "a two", "bfirst two")
+	}
+
+	apply(t, request(t, "Make.func2", in(`first := func() string { return "first" }; name += first(); return func() string { return name + " three" }`)...))
+	if o, m := old(), mid(); o != "a three" || m != "bfirst three" {
+		t.Fatalf("after the next patch: %q and %q, want %q and %q", o, m, "a three", "bfirst three")
+	}
+
+	// And back.
+	req = request(t, "Make Make.func1")
+	req.Closures = map[string]string{name("func1"): "", name("func2"): name("func1")}
+	apply(t, req)
+	if o, m, n := old(), mid(), testprog.Make("c")(); o != "a one" || m != "bfirst one" || n != "c one" {
+		t.Fatalf("after the other closure was removed: %q, %q and %q", o, m, n)
+	}
+}
+
+// A closure whose captured variables changed keeps its old code, also when a
+// later patch changes the one that has its name now.
+func TestApplyClosureCaptures(t *testing.T) {
+	const head = "func Lost(name string) func() string {\n\t"
+	const body = `return func() string { return name + " one" }`
+	old := testprog.Lost("a")
+	want := old()
+	for i, new := range []string{
+		`n, m := len(name), 40; return func() string { return fmt.Sprint(n + m) }`,
+		`n, m := len(name), 40; return func() string { return fmt.Sprint(n + m + 100) }`,
+	} {
+		req := request(t, "Lost Lost.func1", head+body, head+new)
+		if i == 0 {
+			req.Closures = map[string]string{progPkg + ".Lost.func1": ""}
+		}
+		apply(t, req)
+		if got := old(); got != want {
+			t.Fatalf("patch %d: the old closure returns %q, want %q", i+1, got, want)
+		}
+		if got, want := testprog.Lost("abc")(), fmt.Sprint(43+100*i); got != want {
+			t.Fatalf("patch %d: a new closure returns %q, want %q", i+1, got, want)
+		}
+	}
+	req := request(t, "Lost Lost.func1")
+	req.Closures = map[string]string{progPkg + ".Lost.func1": ""}
+	apply(t, req)
+}
+
+func TestApplyErrors(t *testing.T) {
+	req := request(t, "Greet")
+	req.Funcs = append(req.Funcs, progPkg+".Count", progPkg+".Missing")
+	hostSyms[progPkg+".Missing"] = hostSyms[progPkg+".Greet"]
+	defer delete(hostSyms, progPkg+".Missing")
+	if resp := Apply(req); resp.OK {
+		t.Error("a request for a function that the object lacks succeeded")
+	}
+	req = request(t, "Greet")
+	req.Object += ".gone"
+	if resp := Apply(req); resp.OK || resp.Error == "" {
+		t.Errorf("without an object: %+v", resp)
+	}
+	// Nothing the program has: fine, and nothing to load.
+	req = request(t, "Greet", `return "hello " + name }`, "return \"hello \" + name }\n\nfunc unused() {}")
+	req.Funcs = []string{progPkg + ".unused"}
+	n := len(modules)
+	if resp := Apply(req); !resp.OK || len(modules) != n {
+		t.Errorf("only a function that nothing uses: %+v, %d modules loaded", resp, len(modules)-n)
+	}
+	if got := testprog.Greet("x"); got != "hello x" {
+		t.Errorf("after the failures: %q", got)
+	}
+}
+
+// Patching a function that goroutines call all the time: every call runs one
+// version or the other, with its argument.
+func TestApplyBusy(t *testing.T) {
+	var stop atomic.Bool
+	var bad atomic.Int64
+	var wg sync.WaitGroup
+	b := testprog.NewBox(40)
+	for range max(1, min(runtime.GOMAXPROCS(0)-1, 4)) {
+		wg.Go(func() {
+			for !stop.Load() {
+				for range 1000 {
+					if r := testprog.Busy(b); r != 2 && r != 41 {
+						bad.Store(int64(r))
+					}
+				}
+			}
+		})
+	}
+	defer wg.Wait()
+	defer stop.Store(true)
+	for i := range 10 {
+		apply(t, request(t, "Busy", "return leaf() + 1", "return leaf() + b.n"))
+		if r := testprog.Busy(b); r != 41 {
+			t.Fatalf("patch %d: got %d, want 41", i, r)
+		}
+		apply(t, request(t, "Busy"))
+		if r := bad.Load(); r != 0 {
+			t.Fatalf("patch %d: a call returned %d, want 2 or 41", i, r)
+		}
+	}
+}
+
+func TestRenumber(t *testing.T) {
+	saveSyms, saveFuncs, saveMoved := hostSyms, loadedFuncs, moved
+	defer func() { hostSyms, loadedFuncs, moved = saveSyms, saveFuncs, saveMoved }()
+	hostSyms = map[string]uintptr{"F.func1": 1, "F.func2": 2}
+	loadedFuncs, moved = map[string][]uintptr{"F.func2": {20}}, map[string]bool{}
+
+	// A closure inserted first: 1 is now 2, 2 is now 3.
+	funcs, away := renumber(map[string]string{"F.func1": "F.func2", "F.func2": "F.func3"})
+	if fmt.Sprint(funcs) != "map[F.func2:[1] F.func3:[2 20]]" || !away["F.func1"] || !away["F.func2"] {
+		t.Errorf("inserted: %v %v", funcs, away)
+	}
+	if len(moved) != 0 || len(loadedFuncs) != 1 {
+		t.Errorf("renumber changed the state: %v %v", loadedFuncs, moved)
+	}
+	// Then removed again: the binary's own entries are found under the new
+	// names, not under the ones they were linked with.
+	loadedFuncs, moved = funcs, away
+	funcs, _ = renumber(map[string]string{"F.func1": "", "F.func2": "F.func1", "F.func3": "F.func2"})
+	if fmt.Sprint(funcs) != "map[F.func1:[1] F.func2:[2 20]]" {
+		t.Errorf("removed: %v", funcs)
+	}
+}

@@ -5,8 +5,12 @@ package proto
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // Request asks the agent to load Funcs from the object file Object, compiled
@@ -16,6 +20,11 @@ type Request struct {
 	Object  string   `json:"object"`
 	PkgPath string   `json:"pkg_path"`
 	Funcs   []string `json:"funcs"`
+	// Closures maps the closures of the code now running to their names in
+	// Object, for those that have another one: the compiler numbers them by
+	// position. "" means that nothing in Object may take over from it. Funcs
+	// has the new names.
+	Closures map[string]string `json:"closures,omitempty"`
 	// Archives are compiled packages to take code from when the patch uses
 	// something the running program never linked (a std function it never
 	// called, a package it never imported).
@@ -50,11 +59,52 @@ func SocketPath(pid int) string {
 	return filepath.Join(socketDir(), fmt.Sprintf("%d.sock", pid))
 }
 
-// socketDir is $XDG_RUNTIME_DIR/hotgraft when that is set (Linux sessions
-// have one, private to the user), otherwise hotgraft-<uid> in the temp
-// directory.
+// FailurePath is where the agent of process pid leaves the reason if it can't
+// listen, so hgo does not wait for it.
+func FailurePath(pid int) string {
+	return filepath.Join(socketDir(), fmt.Sprintf("%d.failed", pid))
+}
+
+// Sweep removes what processes that were killed left in the socket folder:
+// sockets nobody listens on any more. hgo removes the socket of a program it
+// ran; a program started without hgo run, or an hgo that was killed itself,
+// leaves one. SocketDir must have accepted the folder.
+func Sweep() {
+	dir := socketDir()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		pid, kind, _ := strings.Cut(e.Name(), ".")
+		if _, err := strconv.Atoi(pid); err != nil || kind != "sock" && kind != "failed" {
+			continue
+		}
+		// A process that is just starting has a socket before it listens.
+		if fi, err := e.Info(); err != nil || time.Since(fi.ModTime()) < time.Minute {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if kind == "sock" {
+			c, err := net.DialTimeout("unix", path, time.Second)
+			if err == nil {
+				c.Close()
+				continue
+			}
+			if !refused(err) {
+				continue
+			}
+		}
+		_ = os.Remove(path)
+	}
+}
+
+// socketDir is $XDG_RUNTIME_DIR/hotgraft when there is such a folder (Linux
+// sessions have one, private to the user), otherwise hotgraft-<uid> in the
+// temp directory. The variable can outlive the session, or name the folder
+// of another user after su.
 func socketDir() string {
-	if d := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) {
+	if d := os.Getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(d) && ownDir(d) {
 		return filepath.Join(d, "hotgraft")
 	}
 	if uid := os.Getuid(); uid >= 0 {
@@ -71,11 +121,20 @@ func socketDir() string {
 // that is a symlink, belongs to someone else or is open to others is refused.
 func SocketDir() (string, error) {
 	dir := socketDir()
-	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
-		return "", err
-	}
-	if err := checkPrivate(dir); err != nil {
-		return "", fmt.Errorf("socket folder %s: %w", dir, err)
+	if err := PrivateDir(dir); err != nil {
+		return "", fmt.Errorf("socket folder %w", err)
 	}
 	return dir, nil
+}
+
+// PrivateDir creates the folder dir if needed, and reports an error if anyone
+// but the current user can reach what is in it.
+func PrivateDir(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	if err := checkPrivate(dir); err != nil {
+		return fmt.Errorf("%s: %w", dir, err)
+	}
+	return nil
 }

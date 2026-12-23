@@ -8,6 +8,8 @@ hgo watches every package of your module that the program imports, not just `mai
 
 A save that touches several packages is applied all together or not at all: each changed package is compiled first, dependencies before the packages that import them, and nothing is patched unless all of them compile. When a package's API changes (a constant, a type, a signature, a generic function), the packages that import it are recompiled and patched too, so changing an exported constant updates every user of it.
 
+A package that a patch imports for the first time is watched from then on, like the ones the program started with.
+
 ## Workspaces (`go.work`)
 
 When the package is inside a workspace, hgo patches code in **every module of the workspace**. It doesn't change your `go.work`: it writes a copy with absolute paths and its agent's module added, and points `GOWORK` at the copy for every go command it runs.
@@ -16,6 +18,10 @@ When the package is inside a workspace, hgo patches code in **every module of th
 cd ~/src/myworkspace/app
 hgo run .            # edits in ../lib patch live too
 ```
+
+## Vendored dependencies
+
+A program with a `vendor` folder is built from it, as `go build` would. `vendor/modules.txt` has to list what `go.mod` requires, and your files stay as they are, so hgo builds the program in a `go.work` of its own next to a vendor folder that leads to yours. Vendored workspaces work the same way.
 
 ## Modules with an older go line
 
@@ -33,11 +39,11 @@ hgo run -tags dev,sqlite -ldflags "-X main.version=dev" ./cmd/server
 
 ## Assembly
 
-Functions in `.s` files are never patched, but Go functions that call them are: hgo gives the compiler the assembly functions' ABIs (`-symabis`), as `go build` does.
+A change in a `.s` file restarts the program. Go functions that call assembly are patched as usual: hgo gives the compiler the assembly functions' ABIs (`-symabis`), as `go build` does.
 
 ## Embedded files
 
-Packages with `//go:embed` patch normally. hgo gives the compiler the same embed configuration `go build` does. Changing an embedded file itself isn't detected; edit the Go code or restart.
+Packages with `//go:embed` patch normally. hgo gives the compiler the same embed configuration `go build` does. Changing an embedded file itself isn't detected. The next save of Go code in that package finds that the variable's contents changed, and restarts.
 
 ## cgo
 
@@ -47,7 +53,7 @@ On macOS the agent itself uses cgo, so the program needs a C compiler (the Xcode
 
 ## Environment
 
-hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code.
+hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on, and closing the terminal (`SIGHUP`) ends the program and hgo. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code.
 
 ## Larger packages
 
@@ -60,3 +66,5 @@ A patch recompiles the whole changed package, so its time grows with the package
 | glance | ~10,000 lines | ~265 ms |
 
 The compile is most of it. Splitting a very large package is the main lever.
+
+hgo notices saves by looking at the files' sizes and times, which works the same on every system, in containers and on network drives. In a large program a look takes longer, so hgo looks less often, to stay below 5% of one core: with 3,000 source files in 300 packages, about eight times a second.

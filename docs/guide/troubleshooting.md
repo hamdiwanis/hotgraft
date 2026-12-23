@@ -5,6 +5,7 @@
 - **Is the code still running in an old frame?** A function that never returns (a `for` loop in `main`, say) keeps running its old body. Move the loop body into a function. See [When does new code run?](what-patches-live.md#when-does-new-code-run)
 - **Did hgo print `saved, no function bodies changed`?** The edit compiled to the same code, for example a comment or an unused value.
 - **Did another package of the same save fail to compile?** A save is applied whole or not at all. Fix the error and save again: the edits of the failed save are applied with the next one.
+- **Did hgo say that closures keep their old code?** Closures that existed before the patch can't run code that captures other variables. See [Closures](what-patches-live.md#closures).
 - **Is the file in a watched package?** hgo watches the packages of your module or workspace that the program imports. The `watching ... N packages` line says how many.
 - **Is the program built by hgo?** A program started any other way isn't watched. Use `hgo run`, or `hgo patch`.
 
@@ -12,12 +13,21 @@
 
 The program exited (or crashed) before its agent began to listen, so there was nothing to patch. Its own output is above the message, and hgo exits with its exit code. Run it with `go run` to see the same failure without hgo.
 
-## `no agent socket at ...`
+## `waiting for the program's packages to initialize`
 
-hgo built and started the program, but its agent never listened. Possible causes:
+The agent starts with your program's packages, after the ones it depends on, and before `main`. If a package takes long to initialize (it connects to a database in a `var`, say), hgo waits as long as that takes. A save meanwhile starts the program over with the new code.
 
-- `HOTGRAFT=off` is set in your environment.
-- The socket folder is refused: `agent disabled: socket folder ...`. hgo refuses a folder that someone else owns, that is a symlink, or that other users can open. Remove the folder and run again.
+## `the agent could not start`
+
+The agent could not open its socket; the message has the reason. The usual one is a very long temp directory: Unix sockets allow paths of about 100 characters. Set `TMPDIR` to a shorter one.
+
+## `socket folder ...`
+
+hgo refuses a socket folder that someone else owns, that is a symlink, or that other users can open. Remove the folder and run again.
+
+## `HOTGRAFT=off disables the agent`
+
+The variable is set in your environment. It is for programs that import the agent themselves; under `hgo run` there would be nothing to patch. Unset it.
 
 ## `the program file on disk is not the running program`
 
@@ -31,7 +41,7 @@ Your Go version is newer (or older) than this release of hotgraft supports. Each
 
 ## Builds fail with `could not import ... (object is [go object ... amd64 ...] expected [... arm64 ...])`
 
-The compile cache holds archives built for another architecture. hotgraft 0.2.0 could do this after building with a different `GOARCH`; later versions key the cache by target. Delete the `hotgraft` folder in your user cache directory (`~/Library/Caches/hotgraft` on macOS, `~/.cache/hotgraft` on Linux, `%LocalAppData%\hotgraft` on Windows).
+Versions up to 0.4.1 kept compiled packages in a cache of their own, which could go stale: after building for another `GOARCH`, or after a Go upgrade (`object is [go object ... go1.26 ...]`). Later versions have no such cache. Update hotgraft, or delete the `hotgraft` folder in your user cache directory (`~/Library/Caches/hotgraft` on macOS, `~/.cache/hotgraft` on Linux, `%LocalAppData%\hotgraft` on Windows).
 
 ## The program restarts on every save
 
@@ -41,6 +51,10 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `type changed`: a struct's fields changed, including their order, or a type gained a method with a value receiver.
 - `initial value changed` or `initialization changed`: a global's initial value, an `init` function or other initialization code changed. It only runs at startup. A closure created in `init` (a handler it registers) still patches live.
 - `global changed type`: a package-level variable has a new type.
+- `function became a variable`, `variable became a function`: code in the program still uses the old one.
+- `generic function uses its type parameters differently`: running callers pass it a table of the types it needs, and the new body needs more.
+- `assembly changed`: assembly is never patched.
+- `dependency changed`, `go.mod changed`: a save needs a package that isn't the one the program was built with.
 - `new global set by init`: a global is initialized by a function call. Initialize it lazily ([example](what-patches-live.md#globals-and-state)).
 - `uses cgo`: the package uses cgo. Move cgo code into a small package of its own.
 - `code pool full`: the pool for patched code is full after about 3,000 patches. The restart empties it.
@@ -51,9 +65,9 @@ If the build for a restart fails, hgo shows the error and waits for your next sa
 
 `hgo` itself builds without cgo (`CGO_ENABLED=0 go install ...` works). The program it runs is a different matter on macOS: the agent writes code through the Mach VM API, which needs cgo, so the program must be built with cgo enabled and a C compiler (the Xcode command line tools). On Linux and Windows the agent needs no cgo; only cgo packages of your own need a C toolchain, as with `go build`.
 
-## Stack traces show odd file names
+## Stack traces show odd files or lines
 
-They shouldn't: patched code is registered with the runtime, so panics, stack traces and profilers show the right function, file and line. If you see otherwise, please [open an issue](https://github.com/hamdiwanis/hotgraft/issues) with the `hgo` output.
+Patched code is registered with the runtime, so panics, stack traces and profilers show the right function, file and line. Functions that didn't change keep the line numbers they were compiled with, so after an edit further up in the file they are off by the lines you added or removed ([why](what-patches-live.md#line-numbers)). If you see anything else, please [open an issue](https://github.com/hamdiwanis/hotgraft/issues) with the `hgo` output.
 
 ## Reporting a bug
 

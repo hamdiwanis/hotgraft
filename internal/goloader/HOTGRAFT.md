@@ -87,6 +87,10 @@ Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
   `..inittask` and package symbols, and packages whose init tasks are pulled
   in through another package's (`R_INITORDER`) are recorded as initialized
   too. `link.go` exports `PathToPrefix`.
+- `link/init.1.21.go` `initOrder`: every loaded package is initialized, each
+  after the ones it imports. Upstream followed the imports of one package that
+  no other loaded package imports; with several of those it picked one at
+  random and the variables of the others' packages stayed zero.
 - `mmap/pool.go`: the pool is aligned to the system page size (at least
   16 KiB; 64 KiB on some linux/arm64 systems) rather than a fixed 16 KiB,
   with 64 KiB of slack in the reserved array.

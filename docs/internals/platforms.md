@@ -15,7 +15,7 @@ hotgraft runs on six platforms, each tested in CI with Go 1.25, 1.26 and 1.27.
 
 An amd64 jump is 5 bytes and may cover more than one of the old instructions. A thread paused after the first of them would resume in the middle of the jump. Stopping the world parks every goroutine, but not always at a function's entry: the runtime can preempt a goroutine asynchronously at almost any instruction of a small leaf function, which has no stack-check prologue to make its first instructions unsafe points.
 
-So when the jump covers more than one instruction (the first instruction is shorter than 5 bytes and isn't the stack check), the agent walks every goroutine's stack while the world is stopped (`runtime.forEachGRace` and `runtime.gcallers`) and writes only if none would resume inside the jump. If one would, it starts the world again and retries a millisecond later, for up to a second. arm64's far jump, five instructions, is checked the same way. These runtime functions are reached with `go:linkname`, which is why every platform needs `-ldflags=-checklinkname=0`.
+So when the jump covers more than one instruction (the first instruction is shorter than 5 bytes and isn't the stack check), the agent walks every goroutine's stack while the world is stopped (`runtime.forEachGRace` and `runtime.gcallers`) and writes only if none would resume inside the jump. If one would, it starts the world again and retries a millisecond later, for at least a second. arm64's far jump, five instructions, is checked the same way. These runtime functions are reached with `go:linkname`, which is why every platform needs `-ldflags=-checklinkname=0`.
 
 Resuming goes through the kernel, which serializes each core before it runs the new bytes (Intel's rule for cross-modifying code).
 

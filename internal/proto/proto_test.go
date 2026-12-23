@@ -3,9 +3,12 @@
 package proto
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 )
 
 func TestSocketDir(t *testing.T) {
@@ -37,5 +40,99 @@ func TestSocketDir(t *testing.T) {
 	}
 	if _, err := SocketDir(); err == nil {
 		t.Fatal("a symlink was accepted")
+	}
+}
+
+// XDG_RUNTIME_DIR can name a folder that is gone (the session ended) or is
+// someone else's (after su): the temp directory has to do then.
+func TestSocketDirFallback(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	file := filepath.Join(tmp, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, xdg := range []string{"", "relative", filepath.Join(tmp, "gone"), file, "/"} {
+		if xdg == "/" && os.Getuid() == 0 {
+			continue // root's own
+		}
+		t.Setenv("XDG_RUNTIME_DIR", xdg)
+		dir, err := SocketDir()
+		if err != nil || filepath.Dir(dir) != tmp {
+			t.Errorf("XDG_RUNTIME_DIR=%q: %s, %v, want a folder in %s", xdg, dir, err, tmp)
+		}
+	}
+}
+
+func TestPrivateDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "d")
+	for range 2 {
+		if err := PrivateDir(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Chmod(dir, 0o750)
+	if err := PrivateDir(dir); err == nil {
+		t.Error("a folder the group can read was accepted")
+	}
+	if err := PrivateDir(filepath.Join(dir, "no", "parent")); err == nil {
+		t.Error("a folder in a missing one was created")
+	}
+}
+
+func TestSweep(t *testing.T) {
+	// Socket paths have to be short, shorter than t.TempDir's on macOS.
+	base, err := os.MkdirTemp("/tmp", "hg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(base)
+	t.Setenv("XDG_RUNTIME_DIR", base)
+	dir, err := SocketDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hourAgo := time.Now().Add(-time.Hour)
+	put := func(name string, socket, listens, old bool) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if socket {
+			ln, err := net.Listen("unix", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if listens {
+				t.Cleanup(func() { ln.Close() })
+			} else {
+				ln.(*net.UnixListener).SetUnlinkOnClose(false)
+				ln.Close()
+			}
+		} else if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if old {
+			if err := os.Chtimes(path, hourAgo, hourAgo); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	put("1.sock", true, false, true)  // left by a killed program
+	put("2.sock", true, false, false) // may be about to listen
+	put("3.sock", true, true, true)   // in use
+	put("4.failed", false, false, true)
+	put("5.failed", false, false, false)
+	put("notes.txt", false, false, true) // not ours
+	put("x.sock", true, false, true)
+	Sweep()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range ents {
+		left = append(left, e.Name())
+	}
+	if want := []string{"2.sock", "3.sock", "5.failed", "notes.txt", "x.sock"}; !slices.Equal(left, want) {
+		t.Errorf("left %v, want %v", left, want)
 	}
 }

@@ -14,8 +14,9 @@ import "runtime"
 // version with only the old version's registers reloaded. If the new version
 // reads an argument the old one ignored, it gets garbage: on amd64 the
 // address of the goroutine's own saved state, which the scheduler leaves in
-// AX. So before such a redirect is written, no goroutine may be stopped in
-// the old version's stub after its call (see quiesce.go).
+// AX. So before such a redirect is written, the old version's stub is made to
+// lead back into the old version (reroute.go). Where that is not possible, no
+// goroutine may be stopped in the stub after its call (quiesce.go).
 //
 // The stub reloads exactly the registers its function needs at entry, since
 // anything else is lost across morestack. So the redirect is safe without
@@ -28,19 +29,11 @@ type stub struct {
 	reloads []string // the reload instructions, as bytes
 }
 
-// stubGuard returns the resume PCs in from's stack-growth stub that make
-// redirecting from to to unsafe, or 0, 0 if there are none.
-func stubGuard(from, to uintptr) (lo, hi uintptr) {
-	old, ok := findStub(from)
-	if !ok {
-		// No stub (a leaf without a stack check), or the entry was
-		// already redirected, so no goroutine can get into the stub.
-		return 0, 0
-	}
-	if cur, ok := findStub(to); ok && subset(cur.reloads, old.reloads) {
-		return 0, 0
-	}
-	return old.lo, old.hi
+// needsMore reports whether the function at to needs registers at entry that
+// the stub old does not reload.
+func needsMore(old stub, to uintptr) bool {
+	cur, ok := findStub(to)
+	return !ok || !subset(cur.reloads, old.reloads)
 }
 
 func subset(a, b []string) bool {

@@ -95,7 +95,7 @@ hgo run ./examples/life
 | Function and method bodies, closures, generics, constants (and their users in other packages) | ✅ live |
 | New functions, new imports (including packages with `init`), new globals with a constant value | ✅ live |
 | Code in any package of your module or workspace | ✅ live |
-| New or changed struct fields, signature changes, globals' types and initial values, `init` code, cgo packages | 🔄 automatic restart |
+| New or changed struct fields, signature changes, globals' types and initial values, `init` code, assembly, cgo packages | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).
@@ -127,7 +127,7 @@ Every supported combination runs the unit and end-to-end tests in CI with Go 1.2
 | | |
 |---|---|
 | [Getting started](https://hamdiwanis.github.io/hotgraft/getting-started) | Install, first patch, using it on your project |
-| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, build tags, `-ldflags`, cgo, embedded files |
+| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, vendoring, build tags, `-ldflags`, cgo, embedded files |
 | [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli) | Every flag, message and environment variable |
 | [Troubleshooting](https://hamdiwanis.github.io/hotgraft/guide/troubleshooting) | When an edit doesn't show up, or something restarts |
 | [Internals](https://hamdiwanis.github.io/hotgraft/internals/how-it-works) | Loading, redirecting, the code pool, Go version support |
@@ -144,7 +144,7 @@ Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions
 
 ```sh
 go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
-go test -gcflags=all=-l -ldflags=-checklinkname=0 ./internal/trampoline
+go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e      # end to end: real programs, real edits
 ```
 

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
+	"github.com/hamdiwanis/hotgraft/internal/diff"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
@@ -43,6 +44,13 @@ func runCmd(args []string) error {
 	if fs.NArg() < 1 {
 		usage()
 	}
+	if os.Getenv("HOTGRAFT") == "off" {
+		return errors.New("HOTGRAFT=off disables the agent: unset it to use hgo run")
+	}
+	if _, err := proto.SocketDir(); err != nil {
+		return err // the agent would refuse it too
+	}
+	proto.Sweep()
 	dir, err := packageDir(*goBin, fs.Arg(0), *tags)
 	if err != nil {
 		return err
@@ -57,21 +65,24 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeTemp(tmp)
 	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], opts: devOptions{Tags: *tags}, ldflags: *ldflags,
-		tmp: tmp, bin: filepath.Join(tmp, "bin", filepath.Base(dir)+exeSuffix())}
+		tmp: tmp, bin: filepath.Join(tmp, "bin", filepath.Base(dir)+exeSuffix()), sigs: make(chan os.Signal, 2)}
 	// Catch signals before starting the program: a program started while
 	// hgo still ignores SIGINT (as a background job of a script does) would
 	// inherit that and ignore Ctrl-C too.
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(r.sigs, os.Interrupt, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) { // it is under nohup
+		signal.Notify(r.sigs, syscall.SIGHUP) // the terminal was closed
+	}
 	if err := r.start(); err != nil {
+		var in interrupted
+		if errors.As(err, &in) {
+			return in.exitCode()
+		}
 		return err
 	}
 
-	last := snapshots(r.dirs)
-	tick := time.NewTicker(*poll)
-	defer tick.Stop()
 	for {
 		var exited <-chan struct{}
 		if r.app != nil {
@@ -86,19 +97,19 @@ func runCmd(args []string) error {
 				idle("program exited")
 			}
 			return r.app.exitError()
-		case sig := <-sigs:
-			return r.stop(sig, sigs)
-		case <-tick.C:
+		case sig := <-r.sigs:
+			return r.stop(sig)
+		case <-time.After(r.watch.interval(*poll)):
 		}
-		cur := snapshots(r.dirs)
-		if maps.Equal(cur, last) {
+		cur := r.watch.snapshot(r.dirs)
+		if maps.Equal(cur, r.seen) {
 			continue
 		}
 		// Wait until the files stop changing: an editor (or a script) that
 		// truncates and then writes would otherwise be seen mid-save.
 		for {
 			time.Sleep(*poll)
-			next := snapshots(r.dirs)
+			next := r.watch.snapshot(r.dirs)
 			if maps.Equal(next, cur) {
 				break
 			}
@@ -106,30 +117,25 @@ func runCmd(args []string) error {
 		}
 		var changed []string
 		for _, d := range r.dirs {
-			if cur[d] != last[d] {
+			if cur[d] != r.seen[d] {
 				changed = append(changed, d)
 			}
 		}
-		last = cur
+		// What is compiled next is at least as new as this. A save made
+		// meanwhile differs from it, so the next look finds it.
+		r.seen = cur
 		if r.app == nil {
 			// The last build failed: try again with this save.
 			if err := r.start(); err != nil {
-				failed(err)
-				idle("waiting for the next save")
+				r.failed(err)
 			}
 		} else {
 			r.patch(changed)
 		}
-		// Compare the next round against what was just patched, not against
-		// the files now: a save made while patching must not be lost. A
-		// restart may have added packages; those start from their files now.
-		for d, snap := range snapshots(r.dirs) {
-			if _, ok := last[d]; !ok {
-				last[d] = snap
-			}
-		}
 	}
 }
+
+const agentPkg = hotgraftModule + "/agent"
 
 // packageDir resolves hgo run's package argument (a directory, or an import
 // path or pattern go list knows) to the main package's directory.
@@ -168,7 +174,15 @@ func (r *runner) patch(dirs []string) {
 		failed(err)
 		return
 	}
-	defer os.RemoveAll(out)
+	var all []*compiled
+	defer func() {
+		// By now the patch is live. The report about its closures may still
+		// be under way, and needs the files.
+		for _, c := range all {
+			c.res.Captures()
+		}
+		os.RemoveAll(out)
+	}()
 
 	// Compile dependencies first, against the code now running: the archives
 	// go list reported may predate the program's own packages' last changes.
@@ -178,8 +192,11 @@ func (r *runner) patch(dirs []string) {
 			overrides[s.importPath] = s.base
 		}
 	}
+	if !r.discover(t0) {
+		return
+	}
 	todo := maps.Clone(r.pending)
-	var all []*compiled
+	stale := map[string]bool{} // imports, directly or not, a package whose API changed
 	for _, d := range r.order() {
 		if !todo[d] {
 			continue
@@ -189,51 +206,58 @@ func (r *runner) patch(dirs []string) {
 			r.restartNow(path.Base(s.importPath) + " uses cgo, which cannot be patched")
 			return
 		}
-		c, err := s.compile(out, overrides)
+		c, err := s.compile(out, overrides, true)
+		if errors.Is(err, build.ErrCgo) {
+			r.restartNow(path.Base(s.importPath) + " uses cgo, which cannot be patched")
+			return
+		}
 		if err != nil {
 			failed(err)
 			return // keep r.pending: try again with the next save
 		}
 		overrides[c.res.ImportPath] = c.res.Object
-		if c.api != s.api {
-			// Importers compiled the old constants, types or generic code.
+		if c.api != s.api || stale[d] {
+			// Importers compiled the old constants, types or generic code,
+			// and theirs did through them.
 			for _, dd := range r.importers(s.importPath) {
-				todo[dd] = true
+				todo[dd], stale[dd] = true, true
 			}
 		}
 		all = append(all, c)
 	}
 
-	type patch struct {
-		c     *compiled
-		funcs []string
-	}
-	var patches []patch
-	for _, c := range all {
-		funcs, err := c.s.check(c)
-		switch {
-		case errors.Is(err, errNeedsRestart):
+	changes := make([]*diff.Result, len(all))
+	renamed := map[string]bool{}
+	for i, c := range all {
+		d, err := c.s.check(c)
+		if errors.Is(err, errNeedsRestart) {
 			r.restartNow(reasons(err)...)
 			return
-		case errors.Is(err, errNoChange):
-			patches = append(patches, patch{c, nil})
-		case err != nil:
+		}
+		if err != nil {
 			failed(err)
 			return
-		default:
-			patches = append(patches, patch{c, funcs})
 		}
+		// Every package that uses an instance of a generic function has a
+		// copy of it, but its closures get their new names once.
+		maps.DeleteFunc(d.Closures, func(old, _ string) bool {
+			again := renamed[old]
+			renamed[old] = true
+			return again
+		})
+		changes[i] = d
 	}
-	var patched []string
-	for _, p := range patches {
-		if p.funcs == nil {
-			if err := p.c.s.accept(p.c); err != nil {
+	var patched, old []string
+	for i, c := range all {
+		d := changes[i]
+		if len(d.Changed) == 0 && len(d.Closures) == 0 {
+			if err := c.s.accept(c, d); err != nil {
 				failed(err)
 				return
 			}
 			continue
 		}
-		if err := p.c.s.apply(p.c, p.funcs); err != nil {
+		if err := c.s.apply(c, d); err != nil {
 			why := reasons(err)
 			if why == nil {
 				why = []string{err.Error()}
@@ -243,14 +267,96 @@ func (r *runner) patch(dirs []string) {
 			r.restartNow(why...)
 			return
 		}
-		patched = append(patched, p.funcs...)
+		patched, old = append(patched, d.Changed...), append(old, d.Kept...)
 	}
 	clear(r.pending)
 	if len(patched) == 0 {
 		idle("saved, no function bodies changed")
 	} else {
-		done("patched %s · %s", names(patched), ms(time.Since(t0)))
+		// An instance of a generic function is in every package using it.
+		slices.Sort(patched)
+		slices.Sort(old)
+		done("patched %s · %s", names(slices.Compact(patched)), ms(time.Since(t0)))
+		kept(slices.Compact(old))
 	}
+}
+
+// discover finds the packages of the program's own that the pending ones
+// import for the first time, and starts to watch them. The code in them is
+// new to the program: it is loaded when a patch uses it. discover returns
+// false if there is nothing to patch now. t0 is when patching began.
+func (r *runner) discover(t0 time.Time) bool {
+	look := func(added bool) bool {
+		for _, d := range slices.Sorted(maps.Keys(r.pending)) {
+			if r.sessions[d].added != added {
+				continue
+			}
+			own, err := r.builder.Own(d)
+			if err != nil {
+				var deps *build.DepsChanged
+				switch {
+				case errors.As(err, &deps):
+					r.restartNow("dependency changed: " + strings.Join(deps.Packages, ", "))
+				case r.dev.changed():
+					// go get, for one: the program's build knows nothing of it.
+					r.restartNow("go.mod changed")
+				default:
+					// The mistake can be in a new one. Its files may have
+					// been saved again since the compiler read them.
+					own := r.imported(d)
+					r.add(own)
+					for dd := range own {
+						if savedSince(dd, t0) {
+							r.seen[dd] = ""
+						}
+					}
+					failed(err)
+				}
+				return false
+			}
+			r.add(own)
+			// For order: what is on disk.
+			if r.sessions[d].imports, err = r.builder.Imports(d); err != nil {
+				failed(err)
+				return false
+			}
+		}
+		return true
+	}
+	if !look(false) {
+		return false
+	}
+	// New packages that nothing imports after all.
+	for again := true; again; {
+		again = false
+		for d, s := range r.sessions {
+			if s.added && len(r.importers(s.importPath)) == 0 {
+				delete(r.sessions, d)
+				delete(r.pending, d)
+				delete(r.seen, d)
+				r.dirs = slices.DeleteFunc(r.dirs, func(dd string) bool { return dd == d })
+				again = true
+			}
+		}
+	}
+	return look(true)
+}
+
+// add starts to watch the packages in own that are new, to be compiled with
+// the pending ones.
+func (r *runner) add(own map[string]string) {
+	for d, pkg := range own {
+		if r.sessions[d] != nil || r.agent[pkg] {
+			continue
+		}
+		r.added++
+		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, dir: d, builder: r.builder, importPath: pkg, added: true,
+			base: filepath.Join(r.tmp, fmt.Sprintf("added-%d.o", r.added))}
+		r.pending[d] = true
+		r.dirs = append(r.dirs, d)
+		r.seen[d] = r.watch.snapshot([]string{d})[d]
+	}
+	slices.Sort(r.dirs)
 }
 
 // failed reports an error; compiler output goes under it.
@@ -276,9 +382,19 @@ func (r *runner) restartNow(why ...string) {
 		detail(w)
 	}
 	if err := r.restart(); err != nil {
-		failed(err)
-		idle("waiting for the next save")
+		r.failed(err)
 	}
+}
+
+// failed reports why the program could not be started.
+func (r *runner) failed(err error) {
+	var in interrupted
+	if errors.As(err, &in) {
+		r.sigs <- in.sig // the main loop ends hgo
+		return
+	}
+	failed(err)
+	idle("waiting for the next save")
 }
 
 // order returns the program's package directories, each after the packages
@@ -336,6 +452,11 @@ type runner struct {
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
 	pending         map[string]bool     // changed packages not patched yet
+	added           int                 // how many packages add added
+	agent           map[string]bool     // the agent's packages, if the go command counts them as the program's
+	watch           watcher
+	seen            map[string]string // the state of dirs that was built or patched last
+	sigs            chan os.Signal
 }
 
 // process is a running program.
@@ -368,6 +489,7 @@ func (p *process) kill() {
 // cleanup removes what the program's agent leaves behind when it is killed.
 func (p *process) cleanup() {
 	_ = os.Remove(proto.SocketPath(p.cmd.Process.Pid))
+	_ = os.Remove(proto.FailurePath(p.cmd.Process.Pid))
 }
 
 // exitError turns the program's exit status into hgo's: the same exit code,
@@ -392,6 +514,19 @@ type exitCode int
 
 func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 
+// interrupted is returned when a signal for hgo ends what it was doing.
+type interrupted struct{ sig os.Signal }
+
+func (e interrupted) Error() string { return e.sig.String() }
+
+// exitCode is what a shell reports for a program the signal killed.
+func (e interrupted) exitCode() exitCode {
+	if s, ok := e.sig.(syscall.Signal); ok {
+		return exitCode(128 + int(s))
+	}
+	return 1
+}
+
 func (r *runner) build() error {
 	step("building %s", relDir(r.dir))
 	flags := slices.Clone(devFlags)
@@ -406,17 +541,64 @@ func (r *runner) build() error {
 	args := append(append(append([]string{"build"}, flags...), r.dev.Flags...), "-o", r.bin, ".")
 	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
-	b.Env = append(os.Environ(), r.dev.Env...)
-	if err := b.Run(); err != nil {
+	// In a folder of our own: a build that a signal ends leaves its files.
+	b.Env = append(append(os.Environ(), r.dev.Env...), "GOTMPDIR="+r.tmp, "TMPDIR="+r.tmp, "TMP="+r.tmp, "TEMP="+r.tmp)
+	if err := b.Start(); err != nil {
 		return fmt.Errorf("build failed: %w", err)
 	}
-	return nil
+	finished := make(chan error, 1)
+	go func() { finished <- b.Wait() }()
+	select {
+	case err := <-finished:
+		if err != nil {
+			select {
+			case sig := <-r.sigs: // Ctrl-C ended the build too
+				return interrupted{sig}
+			default:
+			}
+			return fmt.Errorf("build failed: %w", err)
+		}
+		return nil
+	case sig := <-r.sigs:
+		// Not an interrupt: on that the go command first finishes what it
+		// is compiling, which can take many seconds.
+		_ = b.Process.Kill()
+		<-finished
+		return interrupted{sig}
+	}
 }
 
-// start builds and starts the program, records the baseline objects and
-// waits for the agent.
+// removeTemp removes hgo's temporary folder. A compiler that outlives its go
+// command for a moment may still be writing there.
+func removeTemp(dir string) {
+	for range 20 {
+		if os.RemoveAll(dir) == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// errSaved means that a file was saved while the program was built or started:
+// it does not run the code on disk, and hgo does not know what it runs.
+var errSaved = errors.New("a file was saved meanwhile")
+
+// start builds and starts the program, and does it again if a file is saved
+// while it does: patches are only right for a program built from known code.
 func (r *runner) start() error {
+	for {
+		if err := r.startOnce(); err != errSaved {
+			return err
+		}
+	}
+}
+
+// startOnce builds and starts the program, records the baseline objects and
+// waits for the agent.
+func (r *runner) startOnce() error {
 	r.app = nil
+	t0 := time.Now()
+	r.seen = r.watch.snapshot(r.dirs)
 	// Again on every start: go.mod may have changed.
 	dev, err := prepareDevBuild(r.goBin, r.dir, r.opts)
 	if err != nil {
@@ -424,15 +606,21 @@ func (r *runner) start() error {
 	}
 	r.dev = dev
 	if err := r.build(); err != nil {
+		r.watchBroken(t0)
 		return err
 	}
-	if r.builder == nil {
-		r.builder = &build.Builder{Go: r.goBin, ListFlags: r.dev.Flags, Env: r.dev.Env}
-	}
-	paths, err := importPaths(r.goBin, r.dir, r.dev.Flags, r.dev.Env)
+	r.builder = &build.Builder{Go: r.goBin, ListFlags: dev.Flags, Env: dev.Env}
+	own, err := r.builder.Load(r.dir)
 	if err != nil {
 		return err
 	}
+	r.agent = r.builder.Deps(agentPkg)
+	maps.DeleteFunc(own, func(_, pkg string) bool { return r.agent[pkg] })
+	r.watchDirs(own, t0)
+	if r.saved() {
+		return errSaved
+	}
+
 	app, err := startProcess(r.bin, r.args)
 	if err != nil {
 		return err
@@ -443,14 +631,20 @@ func (r *runner) start() error {
 	started := false
 	defer func() {
 		if !started { // do not leave the program running if hgo gives up
-			app.kill()
+			app.stop()
 		}
 	}()
 
-	if err := r.baselines(paths, app.cmd.Process.Pid); err != nil {
+	if err := r.baselines(own, app.cmd.Process.Pid); err != nil {
+		if r.saved() {
+			return errSaved // half of an edit, maybe
+		}
 		return err
 	}
-	if err := waitForAgent(app); err != nil {
+	if r.saved() {
+		return errSaved
+	}
+	if err := r.waitForAgent(app); err != nil {
 		return err
 	}
 	started = true
@@ -459,25 +653,75 @@ func (r *runner) start() error {
 	return nil
 }
 
+// watchDirs makes own the packages to watch. r.seen gets the state that the
+// build at t0 started from; for a package that was not watched yet, that is
+// its state now unless a file in it was saved since.
+func (r *runner) watchDirs(own map[string]string, t0 time.Time) {
+	r.dirs = slices.Sorted(maps.Keys(own))
+	now := r.watch.snapshot(r.dirs)
+	seen := make(map[string]string, len(now))
+	for d, state := range now {
+		if before, ok := r.seen[d]; ok {
+			state = before
+		} else if savedSince(d, t0) {
+			state = "" // not what is there now
+		}
+		seen[d] = state
+	}
+	r.seen = seen
+}
+
+// saved reports whether a file changed since the state in r.seen.
+func (r *runner) saved() bool { return !maps.Equal(r.watch.snapshot(r.dirs), r.seen) }
+
+// watchBroken updates the packages to watch after a build at t0 failed: the
+// mistake can be in a package that the program did not have before.
+func (r *runner) watchBroken(t0 time.Time) {
+	own := r.imported(r.dir)
+	for d := range r.seen { // the ones before too: the build could not tell
+		if _, ok := own[d]; !ok {
+			own[d] = ""
+		}
+	}
+	r.watchDirs(own, t0)
+}
+
+// imported returns the program's own packages that the package in dir is
+// built from, itself included, like Builder.Own, but also if they do not
+// compile.
+func (r *runner) imported(dir string) map[string]string {
+	own := map[string]string{}
+	out, err := goOutput(r.goBin, dir, r.dev.Env, append(append([]string{"list", "-e", "-deps"}, r.dev.Flags...),
+		"-f", "{{if and .Module .Module.Main}}{{.ImportPath}}={{.Dir}}{{end}}", ".")...)
+	if err != nil {
+		return own
+	}
+	for l := range strings.Lines(out) {
+		if pkg, d, ok := strings.Cut(strings.TrimSpace(l), "="); ok && d != "" && !r.agent[pkg] {
+			own[d] = pkg
+		}
+	}
+	return own
+}
+
 // baselines compiles every package of the program as it was built, each
 // after the packages it imports, so all are compiled against the same code.
-func (r *runner) baselines(paths map[string]string, pid int) error {
-	dirs := slices.Sorted(maps.Keys(paths))
+func (r *runner) baselines(own map[string]string, pid int) error {
 	out, err := os.MkdirTemp(r.tmp, "base-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(out)
 	r.cleanup()
-	r.dirs = dirs
+	dirs := r.dirs
 	r.sessions = map[string]*session{}
 	for i, d := range dirs {
-		s := &session{pid: pid, dir: d, builder: r.builder, base: filepath.Join(r.tmp, fmt.Sprintf("base-%d.o", i))}
-		s.importPath = paths[d]
-		if imports, err := build.ParseImports(d); err == nil {
-			s.imports = imports
+		imports, err := r.builder.Imports(d)
+		if err != nil {
+			return err
 		}
-		r.sessions[d] = s
+		r.sessions[d] = &session{pid: pid, dir: d, builder: r.builder, importPath: own[d], imports: imports,
+			base: filepath.Join(r.tmp, fmt.Sprintf("base-%d.o", i))}
 	}
 	// Compile level by level: a package's dependencies are done first, and
 	// the packages of one level in parallel.
@@ -537,20 +781,23 @@ func (r *runner) baselines(paths map[string]string, pid int) error {
 
 // stop handles a signal for hgo: the program gets it too and hgo waits for
 // it to exit. A second signal, or 5 seconds, kills it.
-func (r *runner) stop(sig os.Signal, sigs <-chan os.Signal) error {
+func (r *runner) stop(sig os.Signal) error {
 	if r.app == nil {
-		return exitCode(130)
+		return interrupted{sig}.exitCode()
 	}
 	// Ctrl-C in a terminal reaches every process in the foreground group,
 	// the program included: passing it on would deliver it twice.
 	if sig != os.Interrupt || !interruptReachesChild() {
+		if sig == syscall.SIGHUP {
+			sig = syscall.SIGTERM // what programs shut down on; they may ignore SIGHUP
+		}
 		if err := r.app.cmd.Process.Signal(sig); err != nil {
 			_ = r.app.cmd.Process.Kill() // Windows can't send signals
 		}
 	}
 	select {
 	case <-r.app.done:
-	case <-sigs:
+	case <-r.sigs:
 		r.app.kill()
 	case <-time.After(5 * time.Second):
 		warn("program did not exit, killing it")
@@ -560,21 +807,27 @@ func (r *runner) stop(sig os.Signal, sigs <-chan os.Signal) error {
 	return r.app.exitError()
 }
 
+// stop asks the program to exit, kills it if it has not within 3 seconds, and
+// waits for it.
+func (p *process) stop() {
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		_ = p.cmd.Process.Kill() // Windows can't send SIGTERM
+	}
+	select {
+	case <-p.done:
+	case <-time.After(3 * time.Second):
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
+	p.cleanup()
+}
+
 // restart stops the program and starts a fresh build of it.
 func (r *runner) restart() error {
 	app := r.app
 	r.app = nil
 	if app != nil {
-		if err := app.cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			_ = app.cmd.Process.Kill() // Windows can't send SIGTERM
-		}
-		select {
-		case <-app.done:
-		case <-time.After(3 * time.Second):
-			_ = app.cmd.Process.Kill()
-			<-app.done
-		}
-		app.cleanup()
+		app.stop()
 	}
 	return r.start()
 }
@@ -585,66 +838,28 @@ func (r *runner) cleanup() {
 	}
 }
 
-// importPaths returns the packages the program is built from that belong to
-// its own module, the code a developer edits, as a map from directory to
-// import path. hotgraft's agent and what it imports are left out.
-func importPaths(goBin, dir string, flags, env []string) (map[string]string, error) {
-	list := func(args ...string) ([]string, error) {
-		c := exec.Command(goBin, append(append([]string{"list"}, flags...), args...)...)
-		c.Env = append(os.Environ(), env...)
-		c.Dir, c.Stderr = dir, os.Stderr
-		out, err := c.Output()
-		if err != nil {
-			return nil, fmt.Errorf("go list: %w", err)
-		}
-		return strings.Fields(string(out)), nil
-	}
-	own, err := list("-deps", "-f", "{{if and .Module .Module.Main}}{{.ImportPath}}={{.Dir}}{{end}}", ".")
-	if err != nil {
-		return nil, err
-	}
-	skip := map[string]bool{}
-	if agent, err := list("-deps", agentPkg); err == nil {
-		for _, p := range agent {
-			skip[p] = true
-		}
-	}
-	paths := map[string]string{}
-	for _, l := range own {
-		if pkg, d, ok := strings.Cut(l, "="); ok && !skip[pkg] {
-			paths[d] = pkg
-		}
-	}
-	return paths, nil
-}
-
-const agentPkg = "github.com/hamdiwanis/hotgraft/agent"
-
-// snapshots summarizes, per directory, the names, sizes and modification
-// times of its .go files; any save changes it.
-func snapshots(dirs []string) map[string]string {
-	out := make(map[string]string, len(dirs))
-	for _, dir := range dirs {
-		ents, _ := os.ReadDir(dir)
-		var sb strings.Builder
-		for _, e := range ents {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
-				continue
-			}
-			if fi, err := e.Info(); err == nil {
-				fmt.Fprintf(&sb, "%s:%d:%d;", e.Name(), fi.Size(), fi.ModTime().UnixNano())
-			}
-		}
-		out[dir] = sb.String()
-	}
-	return out
-}
-
-func waitForAgent(p *process) error {
-	path := proto.SocketPath(p.cmd.Process.Pid)
-	for i := 0; i < 200; i++ {
-		if _, err := os.Lstat(path); err == nil { // Lstat: Windows can't Stat a socket
+// waitForAgent waits until the agent listens. It starts with the program's
+// packages, in the order Go initializes them, and one before it can take its
+// time (to connect to a database, say): there is no limit while the program
+// runs.
+func (r *runner) waitForAgent(p *process) error {
+	pid := p.cmd.Process.Pid
+	t0 := time.Now()
+	slow := false
+	for {
+		if _, err := os.Lstat(proto.SocketPath(pid)); err == nil { // Lstat: Windows can't Stat a socket
 			return nil
+		}
+		if why, err := os.ReadFile(proto.FailurePath(pid)); err == nil {
+			return fmt.Errorf("the agent could not start: %s", why)
+		}
+		if !slow && time.Since(t0) > 5*time.Second {
+			slow = true
+			step("waiting for the program's packages to initialize")
+		}
+		wait := 25 * time.Millisecond
+		if slow {
+			wait = max(wait, r.watch.interval(wait))
 		}
 		select {
 		case <-p.done:
@@ -653,10 +868,15 @@ func waitForAgent(p *process) error {
 				return fmt.Errorf("program exited before the agent started (%w)", err)
 			}
 			return fmt.Errorf("program exited before the agent started (%w)", exitCode(0))
-		case <-time.After(25 * time.Millisecond):
+		case sig := <-r.sigs:
+			return interrupted{sig}
+		case <-time.After(wait):
+		}
+		if slow && r.saved() {
+			step("saved: starting over")
+			return errSaved
 		}
 	}
-	return fmt.Errorf("no agent socket at %s: does the program import github.com/hamdiwanis/hotgraft/agent?", path)
 }
 
 // relDir shortens dir for messages.

@@ -58,14 +58,24 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 	if err := Check(from, to); err != nil {
 		return nil, err
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	jmp := jumpTo(from, to)
+	o := originalOf(from) // before anything is written
 	orig := make([]byte, len(jmp))
 	copy(orig, code(from, len(jmp)))
 	var g guard
 	if covers(from, len(jmp)) {
 		g.lo, g.hi = from, from+uintptr(len(jmp))
 	}
-	g.slo, g.shi = stubGuard(from, to)
+	// A second redirect needs this too: a goroutine may be in the stub since
+	// before the first.
+	if o.moved == 0 && o.hasStub && needsMore(o.stub, to) && !reroute(from, o, len(jmp)) {
+		g.slo, g.shi = o.stub.lo, o.stub.hi
+	}
+	if o.moved > 0 && len(jmp) > o.moved {
+		return nil, errors.New("trampoline: the new version is too far away for a second redirect")
+	}
 	mode, err := writeCode(from, jmp, g)
 	if err != nil {
 		return nil, err
@@ -75,9 +85,10 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 
 // Undo restores the original instructions of the patched function.
 func (p *Patch) Undo() error {
+	mu.Lock()
+	defer mu.Unlock()
 	// Only arm64's far jump spans instructions a goroutine can stop between.
-	// A goroutine in from's stub cannot exist: the patch kept goroutines out
-	// of it when that mattered, and the entry jumped away ever since.
+	// One in from's stub does no harm: it goes back to the code it came from.
 	var g guard
 	if runtime.GOARCH == "arm64" && len(p.orig) > 4 {
 		g.lo, g.hi = p.from, p.from+uintptr(len(p.orig))
@@ -85,6 +96,8 @@ func (p *Patch) Undo() error {
 	_, err := writeCode(p.from, p.orig, g)
 	return err
 }
+
+func addrOf(b []byte) uintptr { return uintptr(unsafe.Pointer(&b[0])) }
 
 func code(addr uintptr, n int) []byte {
 	return unsafe.Slice((*byte)(unsafe.Pointer(addr)), n)
