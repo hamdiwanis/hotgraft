@@ -152,10 +152,11 @@ func (s *session) compile(outDir string, overrides map[string]string, quick bool
 		return nil, err
 	}
 	c := &compiled{s: s, res: res}
-	if c.sigs, err = diff.Signatures(res.Files); err != nil {
-		return nil, err
+	if c.sigs, err = diff.Signatures(res.Files); err == nil {
+		c.api, err = diff.API(res.Files)
 	}
-	if c.api, err = diff.API(res.Files); err != nil {
+	if err != nil {
+		res.Captures() // uses outDir until it is done, and the caller removes that
 		return nil, err
 	}
 	return c, nil
