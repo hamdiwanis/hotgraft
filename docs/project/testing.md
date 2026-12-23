@@ -6,14 +6,16 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 
 ```sh
 go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto    # unit tests
-go test -gcflags=all=-l -ldflags=-checklinkname=0 ./internal/trampoline
+go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e                                # end to end
 GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with another toolchain
 ```
 
 The end-to-end suite builds `hgo`, starts each program under it, applies edits to the source, waits for hgo's verdict, checks the result over HTTP or the program's output, and reverts.
 
-The unit tests cover the diff's rules (restart warnings, closures created in `init`, dotted package paths, range-over-func bodies, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, export data, importcfg overrides, the `go.mod` stamp, import parsing) and `hgo`'s own helpers (exit codes, package order, messages). `TestRedirectLeafUnderLoad` in `internal/trampoline` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop.
+The unit tests cover the diff's rules (restart warnings, matching closures, generic instances and their dictionaries, declarations that are deleted and come back, dotted package paths, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, importcfg overrides, when to ask `go list` again), the socket folder, and `hgo`'s own parts (the watcher, vendor folders, the unpacked agent source, stopping programs, messages).
+
+Two packages patch the test binary itself. `agent` compiles edited copies of `internal/testprog` and loads them: type switches, jump tables, generics, `defer` and `recover`, stack growth, closures that exist already, packages the binary never had, and requests that fail. In `internal/trampoline`, `TestRedirectLeafUnderLoad` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop, and `TestRedirectBusy` does so with functions that use different arguments.
 
 ## The suite
 
@@ -29,6 +31,17 @@ The unit tests cover the diff's rules (restart warnings, closures created in `in
 | `TestRace` | `-race` is refused with an explanation. |
 | `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), and restarts for a field swap, an `init` change and a signature change. |
 | `TestOldGoLine` | A `go 1.21` module keeps one loop variable per loop, before and after a patch. |
+| `TestClosures` | Closures made at startup run their new code, also after others were put before them or removed, or keep the old if they capture other variables. |
+| `TestGenerics` | A generic function used by another package patches there; one that needs to know more about its type parameters restarts. |
+| `TestLargeMap` | A change in a large map literal restarts. |
+| `TestComeBack` | Functions, variables and types that are deleted by one save and come back changed with a later one. |
+| `TestNewPackage` | A package first imported by a patch is watched, also if it did not compile at first. |
+| `TestSlowStart` | A program that takes 7 seconds to initialize is waited for, and a save meanwhile isn't lost. |
+| `TestVendor` | A program with a `vendor` folder, whose dependency exists nowhere else. |
+| `TestDependency` | A dependency edited in place is never mixed into a patch. |
+| `TestEditorFiles` | Lock files and drafts next to the source change nothing. |
+| `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
+| `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
 | `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |
@@ -68,4 +81,6 @@ A few of the problems these tests found, to show what they guard against:
 - **Far-call stubs and preemption.** When loaded code ended up far from the program, the loader routed calls through a register that Go's async preemption doesn't save, and a preempted goroutine jumped to garbage after ten minutes of patching. Fixed by the in-binary code pool, so calls are always direct.
 - **Same-length string edits** (`"v1"` to `"v2"`) were invisible to the diff, because it fingerprinted a string header rather than the string. Fixed by fingerprinting local data by content.
 - **Saves during a patch** were sometimes lost. Fixed by comparing against the snapshot a patch was built from.
+- **Closures that read the wrong variable.** An edit that made a closure use another captured variable of the same type kept the closure's layout, so existing closures ran the new code and read the old variable. Closures are now compared by what they capture.
+- **Code that came back.** A function deleted by one save and pasted back changed by the next ran its old body, since the diff only looked at the last save. hgo now remembers what the process has.
 - **Preempted leaf functions.** Stopping the world was thought to keep goroutines out of a function's first bytes, but the runtime can preempt a small leaf function between its first instructions, and a goroutine resumed inside the new jump. `TestRedirectLeafUnderLoad` crashed amd64 within a few cycles; fixed by checking goroutine stacks before writing.

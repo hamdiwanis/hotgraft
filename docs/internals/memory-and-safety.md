@@ -22,21 +22,23 @@ The Go garbage collector doesn't track memory outside its heap, so proving all t
 
 - A goroutine inside an old function when it is patched keeps running the old code, which stays valid.
 - The jump is written with the world stopped (or, on Apple silicon, by swapping the whole page atomically), so no goroutine is ever caught in a half-written instruction.
-- A stopped goroutine isn't always at a function's entry: the runtime can preempt a small leaf function between its first instructions. When a jump covers more than one old instruction, the agent checks every goroutine's stack with the world stopped and writes only if none would resume inside the jump, retrying for up to a second.
+- A stopped goroutine isn't always at a function's entry: the runtime can preempt a small leaf function between its first instructions. When a jump covers more than one old instruction, the agent checks every goroutine's stack with the world stopped and writes only if none would resume inside the jump, retrying for at least a second.
+- A goroutine stopped just before it enters an old function finishes that call in the old version if the new one uses arguments the old one ignored ([how](how-it-works.md#_5-redirect)).
+- A closure that exists already runs new code only if that captures the same variables in the same places.
 - A patch is applied whole or not at all: every redirect is checked first, and the ones written are undone if a later one fails.
 - If the program file on disk is no longer the running program, or has no symbol table, the agent refuses to patch instead of resolving symbols to wrong addresses.
 - Patched code is registered with the runtime before any jump points to it, so the GC and stack unwinder know about it before it can run.
 
-The tests check this under load: 20,000 redirects while 8 goroutines call the function and the GC runs constantly, 40 consecutive patches of a hot function, and 2,000 redirects of a frameless leaf function while goroutines spin on it. See [Testing](../project/testing.md).
+The tests check this under load: 20,000 redirects while 8 goroutines call the function and the GC runs constantly, 40 consecutive patches of a hot function, 2,000 redirects of a frameless leaf function while goroutines spin on it, and hundreds of redirects between versions that use different arguments. See [Testing](../project/testing.md).
 
 ## The agent's socket
 
 Anyone who can connect to the agent can load code into your program. The socket therefore lives in a folder only you can open:
 
-- `$XDG_RUNTIME_DIR/hotgraft` when that's set (Linux desktop and SSH sessions set it, private to you), otherwise
+- `$XDG_RUNTIME_DIR/hotgraft` when that's set to an existing folder of yours (Linux desktop and SSH sessions set it, private to you), otherwise
 - `hotgraft-<uid>` in the temp directory, or `%TEMP%\hotgraft` on Windows, where the temp directory is already inside your profile.
 
-On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting, and removes the socket when the program exits.
+On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting, and removes the socket when the program exits. Sockets that killed programs left behind are removed by the next `hgo run`.
 
 ## Development only
 

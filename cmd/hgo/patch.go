@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path"
@@ -39,27 +40,38 @@ func patchCmd(args []string) error {
 	}
 	defer os.RemoveAll(tmp)
 	s := &session{pid: *pid, builder: &build.Builder{Go: *goBin}, dir: dir}
-	s.base = s.cachedBasePath()
-	var funcNames []string
-	if *funcs != "" {
-		funcNames = strings.Split(*funcs, ",")
-	} else if _, err := os.Stat(s.base); err != nil {
-		return errors.New("no baseline for this process (an earlier hgo patch of it records one): pass -funcs")
+	if s.base, err = s.cachedBasePath(); err != nil {
+		return err
 	}
-	c, err := s.compile(tmp, nil)
+	if *funcs == "" {
+		if _, err := os.Stat(s.base); err != nil {
+			return errors.New("no baseline for this process (an earlier hgo patch of it records one): pass -funcs")
+		}
+	}
+	s.load()
+	c, err := s.compile(tmp, nil, true)
 	if err != nil {
 		return err
 	}
-	if funcNames == nil {
-		if funcNames, err = s.check(c); err != nil {
+	defer c.res.Captures() // uses tmp until it is done
+	d := &diff.Result{Changed: strings.Split(*funcs, ",")}
+	if *funcs == "" {
+		if d, err = s.check(c); err != nil {
 			return err
+		}
+		if len(d.Changed) == 0 {
+			return errors.New("no function bodies changed")
 		}
 	}
 	t0 := time.Now()
-	if err := s.apply(c, funcNames); err != nil {
+	if err := s.apply(c, d); err != nil {
 		return err
 	}
-	done("patched %s · %s", names(funcNames), ms(time.Since(t0)+c.res.Compile))
+	if err := s.save(); err != nil {
+		return err
+	}
+	done("patched %s · %s", names(d.Changed), ms(time.Since(t0)+c.res.Compile))
+	kept(d.Kept)
 	return nil
 }
 
@@ -72,16 +84,54 @@ type session struct {
 	base       string // object matching the code now running; "" if unknown
 	cgo        bool   // the package uses cgo: changes restart instead of patching
 	importPath string
-	imports    []string          // import paths, from the last compilation
-	sigs       map[string]string // function signatures of the running code
-	api        string            // diff.API of the running code
+	imports    []string             // import paths, from the last compilation
+	sigs       map[string]string    // signatures of the functions the process has
+	gone       diff.Gone            // what else it has that the running code no longer declares
+	api        string               // diff.API of the running code
+	captures   func() diff.Captures // what the closures of the running code capture; nil if unknown
+	asm        string               // build.Result.Asm of the running code
+	added      bool                 // new to the program: there is no running code yet
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
 // into a process, from one run to the next.
-func (s *session) cachedBasePath() string {
+func (s *session) cachedBasePath() (string, error) {
+	cache, err := build.CacheDir()
+	if err != nil {
+		return "", err
+	}
 	h := sha256.Sum256([]byte(fmt.Sprintf("%d\x00%s", s.pid, s.dir)))
-	return filepath.Join(cacheDir(), "base-"+hex.EncodeToString(h[:8])+".o")
+	return filepath.Join(cache, "base-"+hex.EncodeToString(h[:8])+".o"), nil
+}
+
+// saved is what hgo patch keeps next to that object.
+type saved struct {
+	Sigs     map[string]string
+	Captures diff.Captures
+	Gone     diff.Gone
+	Asm      string
+}
+
+// save records what the running code was compiled from for the next hgo patch.
+func (s *session) save() error {
+	var caps diff.Captures
+	if s.captures != nil {
+		caps = s.captures()
+	}
+	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.base+".json", data, 0o600)
+}
+
+// load reads what save recorded, if anything.
+func (s *session) load() {
+	var v saved
+	if data, err := os.ReadFile(s.base + ".json"); err == nil && json.Unmarshal(data, &v) == nil {
+		s.sigs, s.gone, s.asm = v.Sigs, v.Gone, v.Asm
+		s.captures = func() diff.Captures { return v.Captures }
+	}
 }
 
 // compiled is a package compiled from the files now on disk, not yet
@@ -94,9 +144,10 @@ type compiled struct {
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
-// against instead of the archives go list reports, by import path.
-func (s *session) compile(outDir string, overrides map[string]string) (*compiled, error) {
-	res, err := s.builder.Compile(s.dir, outDir, overrides)
+// against instead of the archives go list reports, by import path. quick is as
+// in build.Builder.Compile.
+func (s *session) compile(outDir string, overrides map[string]string, quick bool) (*compiled, error) {
+	res, err := s.builder.Compile(s.dir, outDir, overrides, quick)
 	if err != nil {
 		return nil, err
 	}
@@ -112,31 +163,34 @@ func (s *session) compile(outDir string, overrides map[string]string) (*compiled
 
 // baseline compiles the package as it is now and records it as running code.
 func (s *session) baseline(outDir string, overrides map[string]string) error {
-	c, err := s.compile(outDir, overrides)
+	c, err := s.compile(outDir, overrides, false)
 	if errors.Is(err, build.ErrCgo) {
 		s.cgo = true // every change to it restarts the program
-		if imports, err := build.ParseImports(s.dir); err == nil {
-			s.imports = imports
-		}
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return s.accept(c)
+	return s.accept(c, &diff.Result{})
 }
 
-// accept records c as the code now running.
-func (s *session) accept(c *compiled) error {
+// accept records c, compared with the code before it in d, as the code now
+// running.
+func (s *session) accept(c *compiled, d *diff.Result) error {
 	if err := copyFile(c.res.Object, s.base); err != nil {
 		return err
 	}
-	s.importPath, s.imports, s.sigs, s.api = c.res.ImportPath, c.res.Imports, c.sigs, c.api
+	s.importPath, s.imports, s.api, s.captures = c.res.ImportPath, c.res.Imports, c.api, c.res.Captures
+	s.asm, s.added = c.res.Asm, false
+	if s.sigs == nil {
+		s.sigs = map[string]string{}
+	}
+	maps.Copy(s.sigs, c.sigs) // the process keeps functions that are gone
+	if d.Gone != nil {
+		s.gone = d.Gone
+	}
 	return nil
 }
-
-// errNoChange means the package compiled but no function body changed.
-var errNoChange = errors.New("no function bodies changed")
 
 // errNeedsRestart means the change cannot be hot-patched (a type, a global
 // or a signature changed, or the agent refused it). Errors that wrap it are
@@ -179,13 +233,19 @@ func reason(w string) string {
 	return what + ": " + shortName(sym)
 }
 
-// check compares c with the running code and returns the functions to patch.
-func (s *session) check(c *compiled) ([]string, error) {
+// check compares c with the running code and returns what to patch.
+func (s *session) check(c *compiled) (*diff.Result, error) {
+	if s.added {
+		return &diff.Result{}, nil
+	}
 	var why []string
+	if c.res.Asm != s.asm {
+		why = append(why, "assembly changed: "+shortName(c.res.PkgPath))
+	}
 	for _, f := range diff.SignatureChanges(s.sigs, c.sigs) {
 		why = append(why, "signature changed: "+shortName(c.res.PkgPath+"."+f))
 	}
-	d, err := diff.Objects(s.base, c.res.Object, c.res.PkgPath)
+	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Gone: s.gone}, diff.Object{File: c.res.Object, Captures: c.res.Captures}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
@@ -198,27 +258,32 @@ func (s *session) check(c *compiled) ([]string, error) {
 	if len(d.Added) > 0 {
 		details("new: %s", names(d.Added))
 	}
-	if len(d.Changed) == 0 {
-		return nil, errNoChange
-	}
-	return d.Changed, nil
+	return d, nil
 }
 
-// apply patches funcs from c into the process and records c as running.
-func (s *session) apply(c *compiled, funcs []string) error {
+// kept tells about closures that a patch could not reach.
+func kept(funcs []string) {
+	if len(funcs) > 0 {
+		detail("closures already created by " + names(funcs) + " keep their old code: what they capture changed")
+	}
+}
+
+// apply patches what d lists from c into the process and records c as
+// running.
+func (s *session) apply(c *compiled, d *diff.Result) error {
 	t0 := time.Now()
-	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: funcs}, c.res.ImportCfg)
+	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures}, c.res.ImportCfg)
 	if err != nil {
 		return err
 	}
-	if err := s.accept(c); err != nil {
+	if err := s.accept(c, d); err != nil {
 		return err
 	}
-	cached := ""
-	if c.res.Cached {
-		cached = " (cached)"
+	listed := ""
+	if c.res.Listed > 0 {
+		listed = " (after go list " + ms(c.res.Listed) + ")"
 	}
-	details("%s: compile %s%s, apply %s, total %s, code pool %d KiB", path.Base(c.res.PkgPath), ms(c.res.Compile), cached,
+	details("%s: compile %s%s, apply %s, total %s, code pool %d KiB", path.Base(c.res.PkgPath), ms(c.res.Compile), listed,
 		ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
 	return nil
 }

@@ -18,7 +18,8 @@ import (
 // the patch is written only after checking, with the world stopped, that no
 // goroutine would resume inside it. Otherwise the world is started again
 // and the write retried a moment later. The same check keeps goroutines out
-// of the old function's stack-growth stub when that is unsafe (stub.go).
+// of the old function's stack-growth stub when that is unsafe and the stub
+// can't be changed (stub.go, reroute.go).
 
 // Like stopTheWorld (stw.go), these need -ldflags=-checklinkname=0, which
 // every hotgraft dev build uses.
@@ -96,17 +97,25 @@ func busy(g guard) bool {
 }
 
 // errBusy is returned when goroutines kept being paused where the jump may not
-// be written under them; in practice a later attempt succeeds.
-var errBusy = errors.New("trampoline: a goroutine stayed paused inside the function's first instructions or its stack-growth stub; try again")
+// be written under them.
+var errBusy = errors.New("trampoline: goroutines call the function so often that one was always paused at its start")
+
+// retry gives up after this long, but not before it made this many attempts:
+// on a loaded system stopping the world takes a while.
+const (
+	patience = time.Second
+	attempts = 200
+)
 
 // retry runs write until it reports that it wrote the code (true), sleeping
-// briefly between attempts, for at most about a second.
+// briefly between attempts.
 func retry(write func() bool) error {
-	for i := 0; i < 1000; i++ {
-		if write() {
-			return nil
+	t0 := time.Now()
+	for i := 1; !write(); i++ {
+		if i >= attempts && time.Since(t0) > patience {
+			return errBusy
 		}
 		time.Sleep(time.Millisecond)
 	}
-	return errBusy
+	return nil
 }

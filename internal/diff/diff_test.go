@@ -8,26 +8,15 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
 // compile compiles one file of package main and returns the object.
-func compile(t *testing.T, dir, name, src string) string {
+func compile(t *testing.T, dir, name, src string) Object {
 	t.Helper()
-	f := filepath.Join(dir, name+".go")
-	if err := os.WriteFile(f, []byte(src), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(dir, name+".o")
-	gobin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	c := exec.Command(gobin, "tool", "compile", "-p", "main", "-l", "-o", out, f)
-	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
-	if b, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, b)
-	}
-	return out
+	return compilePkg(t, dir, name, "main", src)
 }
-
 func changed(t *testing.T, before, after string) []string {
 	t.Helper()
 	dir := t.TempDir()
@@ -64,8 +53,29 @@ func sprintf(format, s string) string {
 	return fmt.Sprintf(format, s)
 }
 
+// importcfg returns the file that tells the compiler where fmt and what it
+// imports are.
+func importcfg(t *testing.T) string {
+	t.Helper()
+	data, err := fmtArchives()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(t.TempDir(), "importcfg")
+	if err := os.WriteFile(f, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+var fmtArchives = sync.OnceValues(func() ([]byte, error) {
+	c := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "list", "-export", "-deps", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "fmt")
+	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	return c.Output()
+})
+
 // compilePkg compiles one file as package pkgPath and returns the object.
-func compilePkg(t *testing.T, dir, name, pkgPath, src string) string {
+func compilePkg(t *testing.T, dir, name, pkgPath, src string) Object {
 	t.Helper()
 	f := filepath.Join(dir, name+".go")
 	if err := os.WriteFile(f, []byte(src), 0o644); err != nil {
@@ -73,12 +83,17 @@ func compilePkg(t *testing.T, dir, name, pkgPath, src string) string {
 	}
 	out := filepath.Join(dir, name+".o")
 	gobin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	c := exec.Command(gobin, "tool", "compile", "-p", pkgPath, "-l", "-o", out, f)
+	c := exec.Command(gobin, "tool", "compile", "-p", pkgPath, "-l", ClosureFlag, "-importcfg", importcfg(t), "-o", out, f)
 	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
-	if b, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("compile: %v\n%s", err, b)
+	b, err := c.CombinedOutput()
+	caps, msg := ParseCaptures(string(b), map[string][]byte{f: []byte(src)})
+	if err != nil {
+		t.Fatalf("compile: %v\n%s", err, msg)
 	}
-	return out
+	if msg = strings.TrimSpace(msg); msg != "" {
+		t.Fatalf("unexpected compiler output: %s", msg)
+	}
+	return Object{File: out, Captures: func() Captures { return caps }}
 }
 
 func objects(t *testing.T, pkgPath, before, after string) *Result {

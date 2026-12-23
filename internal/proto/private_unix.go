@@ -27,3 +27,16 @@ func checkPrivate(dir string) error {
 	}
 	return nil
 }
+
+// ownDir reports whether dir is a directory of the current user.
+func ownDir(dir string) bool {
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}
+
+// refused reports whether a connection failed because nobody listens.
+func refused(err error) bool { return errors.Is(err, syscall.ECONNREFUSED) }

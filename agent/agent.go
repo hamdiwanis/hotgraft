@@ -41,7 +41,15 @@ var (
 	// by name. A patch of a function redirects these copies too, so code
 	// that still calls one (an older patch, a method table) runs the new
 	// body, and a function a patch added can be patched again.
+	//
+	// The names are those of the newest code. A closure is named by its
+	// position, so a patch can rename it: Request.Closures tells, and copies
+	// move to the new name.
 	loadedFuncs = map[string][]uintptr{}
+	// moved are functions of the binary that have another name in the newest
+	// code: their entries are in loadedFuncs, under that name, unless no
+	// function there may take over from them.
+	moved = map[string]bool{}
 	// initedPkgs are packages whose init ran in a loaded module.
 	initedPkgs = map[string]bool{}
 )
@@ -55,7 +63,9 @@ func init() {
 		return
 	}
 	path := proto.SocketPath(os.Getpid())
+	// Left by a killed process that had the same id.
 	_ = os.Remove(path)
+	_ = os.Remove(proto.FailurePath(os.Getpid()))
 	ln, err := net.Listen("unix", path)
 	if err == nil {
 		err = os.Chmod(path, 0o600)
@@ -65,6 +75,7 @@ func init() {
 			ln.Close()
 		}
 		fmt.Fprintln(os.Stderr, "hotgraft: agent disabled:", err)
+		_ = os.WriteFile(proto.FailurePath(os.Getpid()), []byte(err.Error()), 0o600)
 		return
 	}
 	go serve(ln)
@@ -135,12 +146,21 @@ func Apply(req proto.Request) (resp proto.Response) {
 		step("read %d host symbols", len(hostSyms))
 	}
 
+	// Recorded only once the patch is in: one that fails leaves the old code
+	// running, under the old names.
+	funcs, away := renumber(req.Closures)
+	if len(req.Funcs) == 0 {
+		loadedFuncs, moved = funcs, away
+		resp.OK = true
+		return resp
+	}
+
 	symPtr := maps.Clone(hostSyms)
 	maps.Copy(symPtr, shared)
 	// Functions earlier patches added (the binary has no copy): a patch of
 	// another package may call them. Any copy will do, since patching one
 	// redirects them all.
-	for name, addrs := range loadedFuncs {
+	for name, addrs := range funcs {
 		if _, ok := symPtr[name]; !ok {
 			symPtr[name] = addrs[len(addrs)-1]
 		}
@@ -155,11 +175,21 @@ func Apply(req proto.Request) (resp proto.Response) {
 	// Where each function runs now: its entry in the binary, if it has
 	// one, and every copy an earlier patch loaded.
 	targets := map[string][]uintptr{}
+	n := 0
 	for _, f := range req.Funcs {
-		if addr, ok := hostSyms[f]; ok {
+		if addr, ok := hostSyms[f]; ok && !away[f] {
 			targets[f] = append(targets[f], addr)
 		}
-		targets[f] = append(targets[f], loadedFuncs[f]...)
+		targets[f] = append(targets[f], funcs[f]...)
+		n += len(targets[f])
+	}
+	if n == 0 {
+		// Nothing calls any of them: the linker left them out, or no patch
+		// used them yet. One that does will load them as they are then.
+		step("not in the program: %v", req.Funcs)
+		loadedFuncs, moved = funcs, away
+		resp.OK = true
+		return resp
 	}
 
 	var extra [][2]string
@@ -208,7 +238,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	for name, addr := range mod.Syms {
-		loadedFuncs[name] = append(loadedFuncs[name], addr)
+		funcs[name] = append(funcs[name], addr)
+		// Code of other packages stays whatever happens to the patch: its
+		// package may just have been initialized.
+		if !strings.HasPrefix(name, prefix+".") && !mustLoadFresh(name, prefix, req.Funcs) {
+			loadedFuncs[name] = append(loadedFuncs[name], addr)
+		}
 	}
 	for _, pkg := range needInit {
 		initedPkgs[pkg] = true
@@ -253,8 +288,31 @@ func Apply(req proto.Request) (resp proto.Response) {
 		done = append(done, p)
 		step("%s: %s", r.name, p.Info())
 	}
+	loadedFuncs, moved = funcs, away
 	resp.OK = true
 	return resp
+}
+
+// renumber returns loadedFuncs and moved as they are once the closures of the
+// running code have the names in closures.
+func renumber(closures map[string]string) (funcs map[string][]uintptr, away map[string]bool) {
+	funcs, away = maps.Clone(loadedFuncs), maps.Clone(moved)
+	for old := range closures {
+		delete(funcs, old)
+		away[old] = true
+	}
+	for old, name := range closures {
+		if name == "" {
+			continue
+		}
+		var copies []uintptr
+		if addr, ok := hostSyms[old]; ok && !moved[old] {
+			copies = append(copies, addr)
+		}
+		copies = append(copies, loadedFuncs[old]...)
+		funcs[name] = append(copies, funcs[name]...)
+	}
+	return funcs, away
 }
 
 // mustLoadFresh reports whether a symbol has to come from the new object even

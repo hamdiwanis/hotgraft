@@ -2,6 +2,54 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Fixed
+
+Patches that ran the wrong code:
+
+- A closure that exists already no longer reads the wrong variable when an edit makes it use another one of the same type. hgo now compares what closures capture. Those that can't run the new code keep the old, and hgo says so. A further edit of such a closure used to crash the program.
+- Adding or removing a closure no longer makes the ones after it in the function run each other's code.
+- A function, method, variable or type that one save deletes and a later one puts back changed is no longer mixed up with the old one: the function ran its old body, the type or variable gave garbage or a crash.
+- A name that changes from a function to a variable, or back, restarts instead of crashing.
+- Patches are never compiled against a dependency that changed since the program was built. After an edit in a module that a `replace` directive points to, a patch could read the wrong struct field. The on-disk package cache that caused this, and failed builds after a Go upgrade, is gone.
+- Editing a generic function patches the packages that use it. It was reported as patched, without effect, if another package declared it. An edit that needs to know more about its type parameters restarts instead of printing garbage.
+- Editing a large map literal (more than 25 entries) in a global restarts. It was reported as patched, without effect.
+- When a patch brings in packages that don't import each other, all of them are initialized.
+- Packages that import a package indirectly are recompiled when its constants, types or generic functions change.
+
+Patches that did not happen:
+
+- A save while the program is being built or restarted is no longer lost, and one during a compile no longer mixes two versions.
+- A package that a patch imports for the first time is watched.
+- A function that goroutines call without a pause patches at once when the new version uses an argument the old one ignored. hgo waited for a moment that sometimes never came, and restarted.
+- Changes to assembly files and to the set of embedded files are noticed.
+- The first global with a constant value in a package patches live.
+
+Starting and stopping:
+
+- Programs whose packages take more than 5 seconds to initialize are no longer killed. hgo waits, and starts over if a file is saved meanwhile.
+- Programs with a `vendor` folder build, in modules and workspaces.
+- Closing the terminal ends the program with hgo (SIGHUP). It kept running.
+- A signal during a build ends hgo at once, without leaving temporary files.
+- `XDG_RUNTIME_DIR` is ignored if it names a folder that doesn't exist or isn't the user's.
+- `HOTGRAFT=off` is refused by `hgo run` with an explanation, and an agent that can't open its socket says why. Both used to end in a time-out.
+- Files that go build ignores, such as `_x.go` and the editor locks `.#x.go`, no longer slow down or break patches.
+- Several hgo started at the same time no longer fail over the unpacked agent source.
+- Sockets left by killed programs are removed by the next `hgo run`.
+
+### Security
+- The agent's source in the cache folder is compared with the one in hgo before each use. Without a user cache directory, the cache is a folder private to the user instead of a shared one in the temp directory.
+
+### Changed
+- In a very large package, a patch takes about 10% longer: hgo now also asks the compiler what closures capture. Small packages take as long as before.
+- hgo uses at most 5% of a core to watch files. With 3,000 files it was 56%.
+- After an edit, functions further down in the file that didn't change keep the line numbers they were compiled with in stack traces. This was always so and is now [documented](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#line-numbers).
+- `-v` no longer prints `(cached)`; it prints the time of `go list` when hgo had to ask again.
+
+### Added
+- Tests that load patches into the test binary (`./agent`), end-to-end tests for the fixes above, and unit tests for the watcher, vendoring, the socket folder and closure matching.
+
 ## v0.4.1 — 2026-12-19
 
 ### Fixed

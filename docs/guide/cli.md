@@ -13,7 +13,7 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | `-go CMD` | `go` | Go command to build and patch with. Use it to pick a toolchain, e.g. `-go go1.26.12`. |
 | `-tags LIST` | | Build tags, as for `go build`. |
 | `-ldflags FLAGS` | | Extra linker flags, e.g. `-X main.version=dev`. `-s` is overridden (with a warning): patching needs the symbol table. |
-| `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. |
+| `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
 | `-v` | | Also print per-package timings, new functions, packages loaded for a patch, and code pool use. |
 | `-race` | | Refused: race-instrumented code can't be patched. |
 
@@ -55,7 +55,12 @@ Restart reasons:
 | `type changed: T` | A type's layout changed, or fields were reordered. |
 | `global changed type: V` | A package-level variable has another type. |
 | `initial value changed: V` | A package-level variable's initial value changed; it only applies at startup. |
-| `initialization changed: pkg.init` | An `init` function or other package initialization code changed. |
+| `initialization changed: pkg.init` | An `init` function or other package initialization code changed. The map literal of a global is filled by such code. |
+| `function became a variable: F`, `variable became a function: V` | A name changed its kind. |
+| `generic function uses its type parameters differently: F` | The new body needs types that running callers don't pass. |
+| `assembly changed: pkg` | A `.s` file changed. |
+| `dependency changed: P` | A package outside your module isn't the one the program was built with any more, and the save needs it. |
+| `go.mod changed` | The save imports something that `go.mod` gained since the program was built. |
 | `new global set by init: V` | A new global whose value is computed at startup. |
 | `... uses cgo, which cannot be patched` | The package uses cgo. |
 | `... code pool full ...` | The pool for patched code is full; a restart empties it. |
@@ -70,12 +75,12 @@ With `-v`, each package a save compiles and patches adds a line under the save's
 ```console
 hgo ✓ patched store.Name · 31ms
       new: store.Extra
-      store: compile 20ms (cached), apply 14ms, total 15ms, code pool 16 KiB
+      store: compile 20ms, apply 14ms, total 15ms, code pool 16 KiB
 ```
 
 | Part | Meaning |
 |---|---|
-| `compile` | Time to compile the package. `(cached)` means its `go list` information was reused. |
+| `compile` | Time to compile the package. `(after go list ...)` adds the time to ask the go command about the package, which is needed when its files or imports changed. |
 | `apply` | Time the agent took to load the code and redirect the functions. |
 | `total` | The agent's round trip, as hgo saw it. |
 | `code pool` | Memory used so far for patched code (48 MiB available; each patch takes at least one page, usually 16 KiB). |
@@ -86,7 +91,7 @@ hgo ✓ patched store.Name · 31ms
 
 ### Stopping and exit codes
 
-Ctrl-C stops the program and then hgo. In a terminal the program gets Ctrl-C directly, as it would under `go run`; hgo doesn't send it a second one. A `SIGTERM` sent to hgo is passed on to the program. If the program hasn't exited after 5 seconds, or on a second Ctrl-C, hgo kills it.
+Ctrl-C stops the program and then hgo. In a terminal the program gets Ctrl-C directly, as it would under `go run`; hgo doesn't send it a second one. A `SIGTERM` sent to hgo is passed on to the program, and `SIGHUP` (the terminal was closed) ends it too, unless hgo was started with `nohup`. If the program hasn't exited after 5 seconds, or on a second Ctrl-C, hgo kills it.
 
 hgo exits with the program's exit code, or 128 plus the signal number if a signal ended it, so scripts see what they would see without hgo. Errors of hgo's own (a bad flag, a failed first build) exit with 1. A program that exits before its agent starts ends hgo with its exit code:
 
@@ -126,12 +131,12 @@ Prints the version of `hgo`.
 | `HOTGRAFT_NO_INIT=1` | agent | Restart instead of running the `init` code of packages a patch brings in. |
 | `HOTGRAFT_POOL_LIMIT=N` | agent | Use only `N` bytes of the code pool (for testing what happens when it fills). |
 | `NO_COLOR`, `FORCE_COLOR` | hgo | Turn colored output off or on. |
-| `XDG_RUNTIME_DIR` | both | When set, the agent's socket lives in `$XDG_RUNTIME_DIR/hotgraft`; otherwise in `hotgraft-<uid>` under the temp directory (`%TEMP%\hotgraft` on Windows). |
+| `XDG_RUNTIME_DIR` | both | When set, the agent's socket lives in `$XDG_RUNTIME_DIR/hotgraft`; if it isn't, or names a folder that doesn't exist or isn't yours, in `hotgraft-<uid>` under the temp directory (`%TEMP%\hotgraft` on Windows). |
 
 ## Files
 
 | Path | Contents |
 |---|---|
-| User cache dir`/hotgraft/` | Extracted agent source, per-program build settings, per-package compile caches and `hgo patch`'s last objects. Safe to delete. |
+| User cache dir`/hotgraft/` | Extracted agent source, per-program build settings and `hgo patch`'s last objects. Safe to delete. Where there is no user cache directory, `hotgraft-cache-<uid>` in the temp directory. |
 | `hotgraft-*` in the temp directory | One per `hgo run` or `hgo patch`: the dev binary, the objects of the running code and of each patch. Removed when hgo exits. |
-| `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`. Private to you. Removed when the program exits. |
+| `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`. Private to you. Removed when the program exits; `hgo run` also removes sockets that killed programs left. |

@@ -6,6 +6,7 @@ package link
 import (
 	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"unsafe"
 
@@ -68,63 +69,38 @@ func doInit(ptr, fakeInitPtr uintptr) {
 	}
 }
 
-func (linker *Linker) isDependent(pkgPath string) bool {
-	for _, pkg := range linker.Packages {
+// initOrder lists the loaded packages, each after the packages it imports.
+// hotgraft: upstream started at one package that no other one imports, chosen
+// at random if there were several, and never initialized the rest.
+func (linker *Linker) initOrder() []string {
+	var order []string
+	seen := map[string]bool{}
+	var visit func(pkgPath string)
+	visit = func(pkgPath string) {
+		pkg, ok := linker.Packages[pkgPath]
+		if !ok || seen[pkgPath] {
+			return
+		}
+		seen[pkgPath] = true
 		for _, imported := range pkg.ImportPkgs {
-			if imported == pkgPath {
-				return false
-			}
+			visit(imported)
 		}
+		order = append(order, pkgPath)
 	}
-	return true
-}
-
-func (linker *Linker) getEntryPackage() *obj.Pkg {
-	for _, pkg := range linker.Packages {
-		if linker.isDependent(pkg.PkgPath) {
-			return pkg
-		}
+	paths := make([]string, 0, len(linker.Packages))
+	for pkgPath := range linker.Packages {
+		paths = append(paths, pkgPath)
 	}
-	return nil
-}
-
-func (linker *Linker) importedPackages() []string {
-	if len(linker.Packages) == 0 {
-		return nil
+	sort.Strings(paths)
+	for _, pkgPath := range paths {
+		visit(pkgPath)
 	}
-	mainPkg := linker.getEntryPackage()
-	if mainPkg == nil {
-		return nil
-	}
-	iPackages := make([]string, 0)
-	seen := make(map[string]bool)
-	linker.sortedImportedPackages(mainPkg.PkgPath, &iPackages, seen)
-	return iPackages
-}
-
-func (linker *Linker) sortedImportedPackages(targetPkg string, iPackages *[]string, seen map[string]bool) {
-	if _, ok := seen[targetPkg]; !ok {
-		seen[targetPkg] = true
-		if _, ok := linker.Packages[targetPkg]; ok {
-			for _, imported := range linker.Packages[targetPkg].ImportPkgs {
-				linker.sortedImportedPackages(imported, iPackages, seen)
-				if _, ok := linker.Packages[imported]; ok {
-					nImporteds := linker.Packages[imported].ImportPkgs
-					for _, nImported := range nImporteds {
-						if _, ok := seen[nImported]; !ok {
-							*iPackages = append(*iPackages, nImported)
-						}
-					}
-				}
-			}
-		}
-		*iPackages = append(*iPackages, targetPkg)
-	}
+	return order
 }
 
 func (linker *Linker) doInitialize(symPtr, symbolMap map[string]uintptr) error {
 	fakeInitPtr := reflect.ValueOf(fakeInit).Pointer()
-	for _, pkgPath := range linker.importedPackages() {
+	for _, pkgPath := range linker.initOrder() {
 		if ptr, ok := symbolMap[getInitFuncName(pkgPath)]; ok {
 			doInit(ptr, fakeInitPtr)
 		}

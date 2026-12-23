@@ -28,7 +28,8 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
         go: ["1.25.x", "1.26.x", "1.27.x"]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # More than the go test timeouts below, which say what hung.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -37,7 +38,7 @@ jobs:
           cache: false
       - run: go version && go env GOOS GOARCH
       - run: go test -count=1 ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
-      - run: go test -count=1 -gcflags=all=-l -ldflags=-checklinkname=0 -v ./internal/trampoline
+      - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
@@ -53,7 +54,7 @@ jobs:
           cache: false
       - name: gofmt (hotgraft's own code)
         run: |
-          out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/trampoline source.go)
+          out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/testprog internal/trampoline source.go)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       # unsafeptr is off: the loader and trampoline turn addresses into
       # pointers on purpose.
