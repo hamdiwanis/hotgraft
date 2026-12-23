@@ -202,6 +202,17 @@ func settle(t *testing.T, dirs ...string) {
 	}
 }
 
+// compileQuick compiles the package in dir. The report about closures may still
+// be under way when that returns, so the test waits for it before it removes
+// its temporary folders.
+func compileQuick(t *testing.T, b *Builder, dir, out string) (*Result, error) {
+	res, err := b.Compile(dir, out, nil, true)
+	if err == nil {
+		t.Cleanup(func() { res.Captures() })
+	}
+	return res, err
+}
+
 func write(t *testing.T, dir, name, data string) {
 	t.Helper()
 	f := filepath.Join(dir, filepath.FromSlash(name))
@@ -242,7 +253,7 @@ func TestBuilder(t *testing.T) {
 	if got, want := b.Deps("example.com/app"), map[string]bool{"example.com/app": true, "example.com/app/lib": true}; !maps.Equal(got, want) {
 		t.Errorf("Deps = %v, want %v", got, want)
 	}
-	res, err := b.Compile(lib, t.TempDir(), nil, true)
+	res, err := compileQuick(t, b, lib, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +269,7 @@ func TestBuilder(t *testing.T) {
 	// are compiled against what the program has.
 	write(t, dir, "dep/dep.go", strings.Replace(dep, "A, B int", "S string; A, B int", 1))
 	write(t, dir, "lib/lib.go", "package lib\n\nimport \"example.com/dep\"\n\nfunc F() int { return dep.T{B: 3}.B }\n")
-	if res, err = b.Compile(lib, t.TempDir(), nil, true); err != nil {
+	if res, err = compileQuick(t, b, lib, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if now, _ := PackageFiles(res.ImportCfg); now["example.com/dep"] != files["example.com/dep"] {
@@ -267,7 +278,7 @@ func TestBuilder(t *testing.T) {
 
 	// A new import: the go command has to be asked, and finds out.
 	write(t, dir, "lib/lib.go", "package lib\n\nimport (\n\t\"example.com/app/new\"\n\t\"example.com/dep\"\n)\n\nfunc F() int { return dep.T{B: 3}.B + new.N() }\n")
-	_, err = b.Compile(lib, t.TempDir(), nil, true)
+	_, err = compileQuick(t, b, lib, t.TempDir())
 	var changed *DepsChanged
 	if !errors.As(err, &changed) || !slices.Equal(changed.Packages, []string{"example.com/dep"}) {
 		t.Fatalf("Compile = %v, want example.com/dep changed", err)
@@ -283,12 +294,12 @@ func TestBuilder(t *testing.T) {
 	// Its compile errors look like any other's.
 	write(t, dir, "lib/lib.go", "package lib\n\nimport \"strings\"\n\nfunc F() int { return strings.Nope }\n")
 	var ce *CompileError
-	if _, err = b.Compile(lib, t.TempDir(), nil, true); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "undefined: strings.Nope") || strings.Contains(ce.Msg, "# ") {
+	if _, err = compileQuick(t, b, lib, t.TempDir()); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "undefined: strings.Nope") || strings.Contains(ce.Msg, "# ") {
 		t.Errorf("Compile = %v, want a compile error", err)
 	}
 
 	if _, err := exec.LookPath("cc"); err == nil && runtime.GOOS != "windows" {
-		if _, err := b.Compile(filepath.Join(dir, "cgo"), t.TempDir(), nil, true); !errors.Is(err, ErrCgo) {
+		if _, err := compileQuick(t, b, filepath.Join(dir, "cgo"), t.TempDir()); !errors.Is(err, ErrCgo) {
 			t.Errorf("Compile of a cgo package = %v, want ErrCgo", err)
 		}
 	}
@@ -314,7 +325,7 @@ func TestCompileParallel(t *testing.T) {
 	objs := make([]string, len(names))
 	for i, n := range names {
 		wg.Go(func() {
-			res, err := b.Compile(filepath.Join(dir, filepath.FromSlash(n)), out, nil, true)
+			res, err := compileQuick(t, b, filepath.Join(dir, filepath.FromSlash(n)), out)
 			if err != nil {
 				t.Error(err)
 				return
