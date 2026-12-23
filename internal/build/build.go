@@ -94,7 +94,10 @@ type Builder struct {
 	mu     sync.Mutex
 	cache  map[string]*pkgInfo
 	linked map[string]string // the archives the program was linked from (Load)
-	asmD   []string          // -D flags for the assembler, from go env
+	// imports are the imports of the program's own packages, by import path,
+	// as last listed. Unlike cache it has all of them.
+	imports map[string][]string
+	asmD    []string // -D flags for the assembler, from go env
 }
 
 // Load asks the go command about the program in dir, which was just built,
@@ -135,14 +138,10 @@ func (b *Builder) Imports(dir string) ([]string, error) {
 func (b *Builder) Deps(pkg string) map[string]bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	imports := map[string][]string{}
-	for _, info := range b.cache {
-		imports[info.importPath] = info.imports
-	}
 	out := map[string]bool{}
 	var visit func(p string)
 	visit = func(p string) {
-		if imps, ok := imports[p]; ok && !out[p] {
+		if imps, ok := b.imports[p]; ok && !out[p] {
 			out[p] = true
 			for _, i := range imps {
 				visit(i)
@@ -331,7 +330,8 @@ func report(run func(files []string, flags ...string) (string, error), sources m
 			return
 		}
 		for _, dir := range names { // all files of a package are in one
-			msgs = strings.ReplaceAll(msgs, copies+string(filepath.Separator), dir+string(filepath.Separator))
+			// The compiler prints paths with slashes, on Windows too.
+			msgs = strings.ReplaceAll(msgs, filepath.ToSlash(copies)+"/", filepath.ToSlash(dir)+"/")
 			break
 		}
 		caps, _ := diff.ParseCaptures(msgs, sources)
@@ -473,6 +473,12 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 			return nil, err
 		}
 		info.archives, info.own, last = archives, own, info
+		b.mu.Lock()
+		if b.imports == nil {
+			b.imports = map[string][]string{}
+		}
+		b.imports[p.ImportPath] = info.imports
+		b.mu.Unlock()
 		// Something saved since may not be in the answer: ask again then.
 		if !changedSince(p.Dir, t0) {
 			b.mu.Lock()
