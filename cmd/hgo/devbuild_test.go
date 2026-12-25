@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
 )
@@ -106,6 +109,51 @@ func TestCheckGoflags(t *testing.T) {
 				t.Errorf("checkGoflags = %v, want refused: %q", err, tc.refused)
 			}
 		})
+	}
+}
+
+// A program with a profile for the compiler has the same archives as its
+// packages have on their own: a new import must not look like a changed
+// dependency.
+func TestProfile(t *testing.T) {
+	for _, v := range []string{"GOCACHE", "GOPATH"} { // in the home folder
+		out, err := goOutput("go", ".", nil, "env", v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(v, strings.TrimSpace(out))
+	}
+	ownCache(t)
+	t.Setenv("GOWORK", "off")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const lib = "package lib\n\nimport \"strings\"\n\nfunc F() string { return strings.ToUpper(\"f\") }\n"
+	write(t, filepath.Join(dir, "go.mod"), "module example.com/app\n\ngo 1.25\n")
+	write(t, filepath.Join(dir, "main.go"), "package main\n\nimport \"example.com/app/lib\"\n\nfunc main() { println(lib.F()) }\n")
+	write(t, filepath.Join(dir, "lib", "lib.go"), lib)
+	var profile bytes.Buffer
+	if err := pprof.StartCPUProfile(&profile); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); {
+		_ = strings.Repeat("x", 1000)
+	}
+	pprof.StopCPUProfile()
+	write(t, filepath.Join(dir, "default.pgo"), profile.String())
+
+	dev, err := prepareDevBuild("go", dir, devOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &build.Builder{Go: "go", ListFlags: dev.Flags, Env: dev.Env}
+	if _, err := b.Load(dir); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "lib", "lib.go"), strings.Replace(lib, "import ", "import _ \"strconv\"\nimport ", 1))
+	if _, err := b.Own(filepath.Join(dir, "lib")); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -61,7 +61,11 @@ type devOptions struct {
 }
 
 func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
-	var base []string
+	// With a default.pgo in the main package, the go command compiles every
+	// package for that program anew. A package listed on its own would seem to
+	// have other dependencies than the program was linked from. Without
+	// inlining there is little to optimize anyway.
+	base := []string{"-pgo=off"}
 	if opts.Tags != "" {
 		base = append(base, "-tags="+opts.Tags)
 	}
