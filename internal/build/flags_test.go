@@ -75,7 +75,7 @@ func TestTrace(t *testing.T) {
 
 // A copy that begins with LineDirective goes by the name of the original.
 func TestLineDirective(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "my app")
 	copied, orig := filepath.Join(dir, "zzz.go"), filepath.Join(dir, "a_test.go")
 	info := &pkgInfo{importPath: "example.com/x", dir: dir, goFiles: []string{"zzz.go"}}
 	data := map[string][]byte{copied: []byte(LineDirective(orig) + "package x\n")}

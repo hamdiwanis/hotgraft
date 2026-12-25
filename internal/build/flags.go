@@ -54,7 +54,6 @@ func shellQuote(s string) string {
 // overlay are elsewhere.
 type sourceNames struct {
 	names   map[string]string // by the path of the file with the contents
-	paths   map[string]string // where the user sees that file, by name
 	overlay map[string]string // the file with the contents, by path of the copy, if it is elsewhere
 	copies  string            // the folder with the copies
 	dir     string            // and that of the package
@@ -65,7 +64,7 @@ type sourceNames struct {
 // sourceNames returns the names of the package's Go files, which are what go
 // build gives them. The compiler gets the copies in the folder copies.
 func (b *Builder) sourceNames(info *pkgInfo, copies string) sourceNames {
-	n := sourceNames{names: map[string]string{}, paths: map[string]string{}, overlay: map[string]string{}, copies: copies, dir: info.dir}
+	n := sourceNames{names: map[string]string{}, overlay: map[string]string{}, copies: copies, dir: info.dir}
 	dir := info.dir // in the names
 	if b.Flags.Trimpath {
 		dir = info.importPath
@@ -75,7 +74,7 @@ func (b *Builder) sourceNames(info *pkgInfo, copies string) sourceNames {
 	for _, f := range info.goFiles {
 		path, name := filepath.Join(info.dir, f), filepath.ToSlash(filepath.Join(dir, f))
 		actual := FS.Actual(path)
-		n.names[actual], n.paths[name] = name, path
+		n.names[actual] = name
 		if actual != path {
 			n.overlay[filepath.Join(copies, f)] = actual
 		}
@@ -118,20 +117,13 @@ func (n sourceNames) located(msg string) string {
 		msg = strings.ReplaceAll(msg, c+":", actual+":")
 	}
 	msg = strings.ReplaceAll(msg, n.copies+string(filepath.Separator), n.dir+string(filepath.Separator))
-	return sourcePos.ReplaceAllStringFunc(msg, func(s string) string {
-		m := sourcePos.FindStringSubmatch(s)
-		if path, ok := n.paths[m[2]]; ok {
-			return m[1] + path + m[3]
-		}
-		if in, ok := strings.CutPrefix(m[2], filepath.ToSlash(n.base)+"/"); ok { // LineDirective
-			return m[1] + filepath.Join(n.dir, in) + m[3]
-		}
-		return s
+	// The folder has a colon on Windows, and may have spaces.
+	pos := regexp.MustCompile(`(?m)(^|\s)` + regexp.QuoteMeta(filepath.ToSlash(n.base)) + `/([^\s:]+\.go)(:\d+)`)
+	return pos.ReplaceAllStringFunc(msg, func(s string) string {
+		m := pos.FindStringSubmatch(s)
+		return m[1] + filepath.Join(n.dir, m[2]) + m[3]
 	})
 }
-
-// sourcePos is a position in a source file.
-var sourcePos = regexp.MustCompile(`(?m)(^|\s)([^\s:]+\.go)(:\d+)`)
 
 // goEnv returns settings of the go command.
 func (b *Builder) goEnv(dir string, names ...string) (map[string]string, error) {
