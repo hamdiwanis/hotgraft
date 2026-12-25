@@ -81,6 +81,7 @@ Restart reasons:
 | `signature changed: F` | A constant in the signature changed (the `n` of `[n]int`). |
 | `type changed: T` | A type's layout changed, or fields were reordered. |
 | `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
+| `constants renumbered: A was 1, which is B now` | A constant of an `iota` block, or of a type like `type Status int`, lost its value to another name, and the program may have stored it. See [Renumbered constants](what-patches-live.md#renumbered-constants). |
 | `global changed type: V` | A package-level variable has another type. |
 | `initial value changed: V` | A package-level variable's initial value changed, and the old or the new one is computed at startup. |
 | `initial value changed, but the program had changed the variable: V` | The variable, or something its value contains, is not as it was at startup any more. |

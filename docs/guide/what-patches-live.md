@@ -10,7 +10,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Closures, including ones created at startup (middleware, handlers registered in `init`), if [what they capture](#closures) stays the same | <span class="chip live">live</span> |
 | Generic functions and methods of generic types, in every package that uses them | <span class="chip live">live</span> |
 | Range-over-func loop bodies | <span class="chip live">live</span> |
-| Constants, including ones used by other packages (the packages that import it are recompiled and patched too) | <span class="chip live">live</span> |
+| Constants, including ones used by other packages (the packages that import it are recompiled and patched too), and new names at the end of an `iota` block | <span class="chip live">live</span> |
 | New functions, including one called from another package in the same save | <span class="chip live">live</span> |
 | Editing a function an earlier patch added | <span class="chip live">live</span> |
 | Using a type in a new way: printing it, passing it as an interface, calling a method that nothing called before | <span class="chip live">live</span> |
@@ -29,6 +29,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | A function that now keeps a pointer it only looked at before, if [a loop that is running passes it a variable on its stack](#pointers-to-the-stack) | <span class="chip restart">restart</span> |
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
 | A method that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
+| A new name in the middle of an `iota` block, or another edit after which [a value belongs to another name](#renumbered-constants) | <span class="chip restart">restart</span> |
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
 | New globals whose value is computed in [other cases](#new-globals-with-a-computed-value), and removing one | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
@@ -91,7 +92,7 @@ A new global with a constant or zero value (`var hits int`, `var greeting = "hi"
 
 A global that is there but was never used restarts on its first use if it points to something computed at startup (`var conf = &Config{Port: port()}`): it was left out of the program.
 
-`init` functions and other package initialization code already ran, and a patch can't run them again, so changing them restarts. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package.
+`init` functions and other package initialization code already ran, and a patch can't run them again, so changing them restarts. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package. It restarts if [a value belongs to another name](#renumbered-constants) then, since the program may have stored it.
 
 ### New initial values
 
@@ -250,6 +251,32 @@ func loop() {
 If an edit makes `handle` keep `j`, the new `loop` puts the variable on the heap, and hgo patches both, also if they are in different packages. But the old `loop` may be in the middle of its loop, and what it passes on would be overwritten as soon as it goes on. So the patch takes effect at a moment when no goroutine is in an old version of a function like `loop`. A request handler gets out of the way by itself. If one is still running after half a second, hgo restarts the program, and says which function keeps what: `main.handle now keeps j, which can be on the stack of main.loop, which is still running`.
 
 It also restarts if `main` is such a function, or one that was deleted, or a closure that [kept its old code](#closures). The same goes for a function that now returns what it gets, or passes it on to one that keeps it, for strings and slices made for a call, and for variables that closures share with the function around them. Keeping a copy (`c := *j; queue = append(queue, &c)`) always patches live, and so does an edit after which a function keeps less than before.
+
+## Renumbered constants
+
+```go
+type Status int
+
+const (
+	New Status = iota
+	Packed            // new: Shipped was 1 and is 2 now
+	Shipped
+	Done
+)
+```
+
+What the program has stored as `Shipped` is the number 1. The new code would take it for `Packed`. So hgo restarts, and says which name lost its value to which: `constants renumbered: main.Shipped was 1, which is main.Packed now`.
+
+It compares the constants of a `const` block that uses `iota`, and those of a type that the package defines, such as `type Status int` or `type Kind string`, wherever they are declared, also inside a function. It restarts if a value that one name had since the program started now belongs to another name, and one of the two is a name that got another value. So these edits restart: a new name in front of others, also of flags (`1 << iota`), one that is removed from the middle, and two that swap. These patch live:
+
+- a new name at the end, and removing the last one;
+- another name for the same value, and `_` in place of a name;
+- a new value that no other name had, such as `const limit = 5` to `10`, or another text for a `Kind`. What the program has stored stays as it was, and may be a value without a name then;
+- a constant that stands for another one, such as `const Default = Low` to `High`.
+
+A name that only counts, such as `numStatus` at the end of the block, is a name like the others: a new one in front of it restarts the program. A program can store it too, for "none" for example, and a new name in front of the last real one looks just the same to hgo. To add names live, count outside the block: `const numStatus = int(Done) + 1`. What the program made with the old count, such as a slice with an element for each name, keeps its size then.
+
+Values that depend on constants of other packages count as well. If hgo can't read the compiled package they come from, for example because it was compiled by a newer version of Go than hgo itself, it doesn't compare such a constant.
 
 ## Types inside functions
 

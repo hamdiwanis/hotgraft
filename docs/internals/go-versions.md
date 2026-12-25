@@ -8,9 +8,10 @@ It also builds and patches with the **Go 1.28 release candidate** (made for go1.
 
 To load compiled code, the agent reads the object files the Go compiler writes. Their format has been stable (`go120ld`) since Go 1.20, but every release renumbers a few tables: the runtime's built-in functions, relocation types, symbol kinds and function IDs. The loader must use the numbering of the compiler that built your program.
 
-What the go command and the compiler say about a build can change too. Go 1.28 did both:
+What the go command and the compiler say about a build can change too. Three things in Go 1.28:
 
 - `go list -export` no longer names the compiled packages the linker reads, only files with type information. With Go 1.28 hgo takes the list from `go build -n`, which prints what it would link, for a made-up main package that exists only in an overlay. Up to Go 1.27 it asks `go list -export`.
+- The type information in compiled packages is marked as private to the compiler. It is what it was, so hgo reads it like before, for [constants](../guide/what-patches-live.md#renumbered-constants) that depend on other packages. If a later version changes it, hgo doesn't compare those constants (`openArchive` in `internal/diff/constants.go`).
 - The compiler leaves the functions that compare and hash values out of a type's descriptor in packages that only allocate the type, and marks the descriptor as weak. The loader prefers a full descriptor, as the linker does, and never shares a weak one with later patches.
 
 The debug information in the objects changes as well: DWARF 5 since Go 1.25, or DWARF 4 with `GOEXPERIMENT=nodwarf5`, and each release may number its entries in another way. `internal/debuginfo` reads that numbering from the program's file, where the linker wrote it down. It runs in hgo, which can be built with another release than the program, so it can't use the tables of the loader. It goes by numbers that have been the same in every release, and has one of its own for each: where the types begin in the list of built-in things (`firstBuiltinType`).

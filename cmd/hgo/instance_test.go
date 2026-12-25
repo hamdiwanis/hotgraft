@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamdiwanis/hotgraft/internal/diff"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
@@ -78,7 +79,7 @@ func TestLoadInstance(t *testing.T) {
 		known bool
 	}{{"now", true}, {"before", false}} {
 		id := tc.saved
-		s := &session{pid: os.Getpid(), instance: &id, base: filepath.Join(t.TempDir(), "base.o"), asm: "x"}
+		s := &session{pid: os.Getpid(), instance: &id, base: filepath.Join(t.TempDir(), "base.o"), asm: "x", consts: diff.Constants{{Name: "A", Values: []string{"1"}}}}
 		if err := os.WriteFile(s.base, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -88,7 +89,7 @@ func TestLoadInstance(t *testing.T) {
 		s = &session{pid: s.pid, instance: new(string), base: s.base}
 		s.load()
 		_, err := os.Stat(s.base)
-		if known := s.asm == "x" && *s.instance == tc.saved && err == nil; known != tc.known {
+		if known := s.asm == "x" && len(s.consts) == 1 && *s.instance == tc.saved && err == nil; known != tc.known {
 			t.Errorf("saved by %q: used %v, want %v (%+v, %v)", tc.saved, known, tc.known, s, err)
 		}
 	}

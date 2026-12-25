@@ -142,6 +142,7 @@ type session struct {
 	imports    []string                  // import paths, from the last compilation
 	sigs       map[string]string         // signatures of the functions the process has
 	locals     map[string]diff.LocalType // and of its types declared inside functions, the numbers
+	consts     diff.Constants            // of the running code, and what they were earlier in the process
 	gone       diff.Gone                 // what else it has that the running code no longer declares
 	api        string                    // diff.API of the running code
 	captures   func() diff.Captures      // what the closures of the running code capture; nil if unknown
@@ -183,6 +184,7 @@ type saved struct {
 	Remains  diff.Remains
 	Pointers diff.Pointers
 	Behind   map[string]bool
+	Consts   diff.Constants
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -195,7 +197,7 @@ func (s *session) save() error {
 	if s.leaks != nil {
 		leaks = s.leaks()
 	}
-	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind})
+	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind, s.consts})
 	if err != nil {
 		return err
 	}
@@ -216,7 +218,7 @@ func (s *session) load() {
 		}
 		*s.instance = v.Instance
 		s.sigs, s.locals, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Locals, v.Gone, v.Asm, v.Blank, v.Methods
-		s.pointers, s.behind = v.Pointers, v.Behind
+		s.pointers, s.behind, s.consts = v.Pointers, v.Behind, v.Consts
 		s.captures = func() diff.Captures { return v.Captures }
 		s.leaks, s.remains = func() diff.Leaks { return v.Leaks }, v.Remains
 	}
@@ -243,6 +245,7 @@ type compiled struct {
 	// weaker is whether its importers have to be compiled for that (weaker).
 	weaker   bool
 	pointers diff.Pointers
+	consts   diff.Constants
 	began    time.Time
 	// against and deps are what it was compiled against: runner.against, and
 	// the objects of the program's own packages it imports, by import path.
@@ -275,6 +278,9 @@ func (s *session) compile(ctx context.Context, outDir string, overrides map[stri
 		c.pointers, err = diff.PointersIn(res.Files)
 	}
 	if err == nil {
+		c.consts, err = constantsIn(res)
+	}
+	if err == nil {
 		err = c.findInit()
 	}
 	if err != nil {
@@ -282,6 +288,15 @@ func (s *session) compile(ctx context.Context, outDir string, overrides map[stri
 		return nil, err
 	}
 	return c, nil
+}
+
+// constantsIn returns the constants of a package that was compiled.
+func constantsIn(res *build.Result) (diff.Constants, error) {
+	archives, err := build.PackageFiles(res.ImportCfg)
+	if err != nil {
+		return nil, err
+	}
+	return diff.ConstantsIn(res.Files, archives)
 }
 
 // findInit sets c.init and c.blank.
@@ -346,6 +361,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 		s.locals = map[string]diff.LocalType{}
 	}
 	maps.Copy(s.locals, c.locals) // and types
+	s.consts = s.consts.With(c.consts)
 	if s.pointers == nil {
 		s.pointers = diff.Pointers{}
 	}
@@ -452,6 +468,10 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 			types[i] = c.res.PkgPath + "." + t
 		}
 		why = append(why, "types declared inside functions got other numbers: "+names(types))
+	}
+	if name, value, owner := s.consts.Renumbered(c.consts); name != "" {
+		in := c.res.PkgPath + "."
+		why = append(why, fmt.Sprintf("constants renumbered: %s was %s, which is %s now", shortName(in+name), value, shortName(in+owner)))
 	}
 	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Leaks: s.leaks, Gone: s.gone, Remains: s.remains},
 		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Replaced: c.replaced}, c.res.PkgPath)

@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// types has a type of each kind that can get methods from T.
-const types = `package main
+// typesProg has a type of each kind that can get methods from T.
+const typesProg = `package main
 
 import (
 	"fmt"
@@ -41,7 +41,7 @@ func main() {
 
 func TestMethodSets(t *testing.T) {
 	dir := t.TempDir()
-	was := compile(t, dir, "a", types)
+	was := compile(t, dir, "a", typesProg)
 	for _, tc := range []struct {
 		name, add string
 		want      map[string]string // the new methods by type
@@ -55,7 +55,7 @@ func TestMethodSets(t *testing.T) {
 			map[string]string{"*main.Box[string]": "Set func(string) error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			now := compile(t, dir, "b", types+tc.add)
+			now := compile(t, dir, "b", typesProg+tc.add)
 			added := func(from, to Object, more func(MethodSets) (Methods, Methods)) map[string]string {
 				res, err := Objects(from, to, "main")
 				if err != nil {
@@ -258,7 +258,7 @@ func TestMethodSymbol(t *testing.T) {
 // TestForeignMethods checks how the unexported methods of another package are
 // named.
 func TestForeignMethods(t *testing.T) {
-	syms, err := readSymbols(compile(t, t.TempDir(), "a", types).File, "main")
+	syms, err := readSymbols(compile(t, t.TempDir(), "a", typesProg).File, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestForeignMethods(t *testing.T) {
 }
 
 func TestReadDynamic(t *testing.T) {
-	d, err := ReadDynamic(compile(t, t.TempDir(), "a", types+`
+	d, err := ReadDynamic(compile(t, t.TempDir(), "a", typesProg+`
 func find(name string) (any, any) {
 	return reflect.ValueOf(all[0]).MethodByName(name), reflect.ValueOf(all[0]).MethodByName("Constant")
 }

@@ -78,6 +78,7 @@ The diff also decides when **not** to patch:
 - a type alias that stands for something else now;
 - a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts. Its methods are compared on their own, see below;
 - types declared inside functions whose number changed: their symbols are named by it (`main.row·2`), and hashes of the names are compiled into type switches;
+- constants of an `iota` block or of one of the package's types, if a value one name had since the program started belongs to another now. They leave no trace in the object, so hgo gets them from the sources, with `go/types`;
 - a global whose type changed, or its initial value if init code computes it;
 - a name that was a function and is now a variable, or the reverse;
 - a generic function whose dictionary (the types its body needs, passed by its callers) changed;
