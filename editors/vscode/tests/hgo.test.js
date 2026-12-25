@@ -70,7 +70,7 @@ function build() {
 
 // open opens a window for the program. hgo makes its temporary files in tmp.
 function open(t, source) {
-  let dir = tempDir(t);
+  let dir = tempDir(t, () => extension.deactivate());
   const tmp = tempDir(t);
   writeFiles(dir, program(source));
   if (!windows) { // opened by a symbolic link: errors have to be in the same files
@@ -81,7 +81,6 @@ function open(t, source) {
   const env = { TMPDIR: tmp, TMP: tmp, TEMP: tmp, XDG_RUNTIME_DIR: null };
   const window = fake({ folders: [dir], settings: { hgoPath: hgo, env } });
   const extension = load(window.vscode);
-  t.after(() => extension.deactivate());
   extension.activate(window.context);
   const { seen } = window;
   return {

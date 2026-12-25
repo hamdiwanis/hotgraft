@@ -25,12 +25,11 @@ const child = require('node:child_process');
 // open returns the extension in a window with a workspace that has a main
 // package and a run.js that does what hgo says.
 function open(t, hgo, { files = { 'main.go': 'package main\n' }, settings = {}, folders, ...options } = {}) {
-  const dir = tempDir(t);
+  const dir = tempDir(t, () => extension.deactivate());
   writeFiles(dir, { ...files, 'run.js': HGO + hgo });
   const window = fake({ folders: folders?.(dir) ?? [dir], settings: { hgoPath: process.execPath, ...settings }, ...options });
   const extension = load(window.vscode);
   const { seen } = window;
-  t.after(() => extension.deactivate());
   return {
     ...window, dir, extension,
     run: (name) => seen.commands[`hotgraft.${name}`](),

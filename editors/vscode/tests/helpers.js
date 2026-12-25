@@ -4,11 +4,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-// tempDir returns a folder that is removed after the test t.
-function tempDir(t) {
+// tempDir returns a folder that is removed after the test t, once stop has ended
+// what runs in it: Windows does not remove the folder a process is in.
+function tempDir(t, stop = () => {}) {
   // The real path: on macOS and Windows the temp folder has another name too.
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hgv-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
+  t.after(async () => {
+    await stop();
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  });
   return dir;
 }
 
