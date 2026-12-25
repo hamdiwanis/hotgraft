@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/onpatch"
 
@@ -32,6 +33,19 @@ func patched(p onpatch.Patch) {
 	if !callbacks.running {
 		callbacks.running = true
 		go runCallbacks()
+	}
+}
+
+// callbacksDone waits until the functions were called for all patches so far.
+func callbacksDone() {
+	for {
+		callbacks.mu.Lock()
+		running := callbacks.running
+		callbacks.mu.Unlock()
+		if !running {
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

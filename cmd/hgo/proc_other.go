@@ -36,6 +36,9 @@ func isTerminal(fd uintptr) bool {
 	return e == 0
 }
 
+// linkFolder makes link lead to folder.
+func linkFolder(folder, link string) error { return os.Symlink(folder, link) }
+
 // shellCommand returns a command that runs line in the shell, in a process
 // group of its own, so that endGroups reaches all that it starts. If hgo is
 // killed it is left alone, as the program is.
@@ -62,5 +65,16 @@ func endGroups(pids []int) {
 			}
 			return
 		}
+	}
+}
+
+// shield keeps Ctrl-C in the terminal from a command that hgo starts.
+func shield(c *exec.Cmd) { c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+
+// signalGroup sends a signal to a process that was started with shield, and to
+// those that it started.
+func signalGroup(p *os.Process, sig os.Signal) {
+	if s, ok := sig.(syscall.Signal); ok {
+		_ = syscall.Kill(-p.Pid, s)
 	}
 }

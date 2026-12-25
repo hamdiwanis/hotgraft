@@ -20,8 +20,8 @@ import (
 func readFlags(t *testing.T, goflags string, args ...string) (*buildFlags, error) {
 	t.Helper()
 	t.Setenv("GOFLAGS", goflags)
-	t.Cleanup(func() { userGoflags.hidden = false })
-	userGoflags.hidden = false
+	t.Cleanup(func() { clear(userVars) })
+	clear(userVars)
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	f := newBuildFlags(fs)

@@ -110,11 +110,11 @@ func TestOverlay(t *testing.T) {
 	if fi, err := FS.Stat(p("only/deep")); err != nil || !fi.IsDir() {
 		t.Errorf("a folder only the overlay has: %v, %v", fi, err)
 	}
-	if cwd, arg := placeOf(p("only/deep")); cwd != dir || arg != "./only/deep" {
-		t.Errorf("placeOf = %s, %s", cwd, arg)
+	if cwd, arg := PlaceOf(p("only/deep")); cwd != dir || arg != "./only/deep" {
+		t.Errorf("PlaceOf = %s, %s", cwd, arg)
 	}
-	if cwd, arg := placeOf(p("sub")); cwd != p("sub") || arg != "." {
-		t.Errorf("placeOf = %s, %s", cwd, arg)
+	if cwd, arg := PlaceOf(p("sub")); cwd != p("sub") || arg != "." {
+		t.Errorf("PlaceOf = %s, %s", cwd, arg)
 	}
 }
 

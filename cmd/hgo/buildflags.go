@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,8 @@ type buildFlags struct {
 	values map[string]string // the last value of each, which counts
 	linked []string          // the variables that -ldflags -X sets, as symbols
 	names  bool              // hgo -v: name the packages that are built, as go build -v does
+	other  map[string]string // for hgo test: the flags of go test in GOFLAGS
+	test   bool              // for a test binary
 
 	debug, debugGiven bool // hgo -debug, or -gcflags with -N; the first was on the command line
 }
@@ -304,6 +307,16 @@ func (f *buildFlags) readGoflags(goBin, goflags string) error {
 	other := false
 	for _, s := range list {
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(s, "-"), "-"), "=")
+		if t := slices.IndexFunc(testFlags, func(k testFlag) bool { return k.name == name }); f.other != nil && t >= 0 && s[0] == '-' {
+			if !hasValue && !testFlags[t].boolean {
+				return fmt.Errorf("GOFLAGS: flag needs an argument: -%s", name)
+			}
+			f.other[name] = value
+			if !hasValue {
+				f.other[name] = "true"
+			}
+			continue
+		}
 		i := slices.IndexFunc(goBuildFlags, func(k flagKind) bool { return k.name == name })
 		j := slices.IndexFunc(goflagsOnly, func(k flagKind) bool { return k.name == name })
 		g := givenFlag{value: value, inGoflags: true}
@@ -417,6 +430,9 @@ func (f *buildFlags) ldflags() string {
 	if f.debug {
 		own += " -w=false"
 	}
+	if f.test {
+		own += " -X=" + testBinaryVar + "=1"
+	}
 	return "-ldflags=" + strings.TrimSpace(strings.TrimSpace(f.values["ldflags"])+own)
 }
 
@@ -427,6 +443,9 @@ func (f *buildFlags) gcflags() string {
 	}
 	return build.DevGCFlags
 }
+
+// testBinaryVar is what testing.Testing looks at. go test sets it.
+const testBinaryVar = "testing.testBinary"
 
 // common are the flags that every go build and go list of the program gets.
 func (f *buildFlags) common() []string { return f.having(everywhere) }
@@ -472,6 +491,9 @@ func (f *buildFlags) devOptions() devOptions {
 // package.
 func (f *buildFlags) forPatches() build.Flags {
 	b := build.Flags{Trimpath: f.on("trimpath"), LinkVars: f.linked}
+	if f.test {
+		b.LinkVars = append(slices.Clip(b.LinkVars), testBinaryVar)
+	}
 	b.P, _ = strconv.Atoi(f.values["p"])
 	if f.on("x") {
 		b.X = os.Stderr
@@ -498,33 +520,40 @@ func (f *buildFlags) output(tmp, dir string) (string, error) {
 	return file, nil
 }
 
-// userGoflags is the GOFLAGS that hgo was started with, if hideGoflags ran.
-var userGoflags struct {
-	hidden, set bool
-	value       string
+// userVars are the environment variables that hgo has other values of, for the
+// go commands it runs, as NAME=value of what it was started with, or "" for
+// those that were not set.
+var userVars = map[string]string{}
+
+// hideVar sets an environment variable for the go commands that hgo runs, but
+// not for the user's program.
+func hideVar(name, value string) {
+	if _, again := userVars[name]; !again {
+		userVars[name] = ""
+		if old, ok := os.LookupEnv(name); ok {
+			userVars[name] = name + "=" + old
+		}
+	}
+	_ = os.Setenv(name, value)
 }
 
 // hideGoflags sets a GOFLAGS that changes nothing for the go commands that hgo
 // runs. An empty one would not do: the go command then looks at what go env -w
 // set.
-func hideGoflags() {
-	if !userGoflags.hidden {
-		userGoflags.value, userGoflags.set = os.LookupEnv("GOFLAGS")
-		userGoflags.hidden = true
-	}
-	_ = os.Setenv("GOFLAGS", "-pgo=off")
-}
+func hideGoflags() { hideVar("GOFLAGS", "-pgo=off") }
 
 // userEnv is the environment that hgo was started with, for a command that is
 // not a go command of hgo's own. As without it, PWD is the command's folder.
 func userEnv(c *exec.Cmd) []string {
-	env := c.Environ()
-	if !userGoflags.hidden {
-		return env
-	}
-	env = slices.DeleteFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "GOFLAGS=") })
-	if userGoflags.set {
-		env = append(env, "GOFLAGS="+userGoflags.value)
+	env := slices.DeleteFunc(c.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		_, hidden := userVars[name]
+		return hidden
+	})
+	for _, name := range slices.Sorted(maps.Keys(userVars)) {
+		if old := userVars[name]; old != "" {
+			env = append(env, old)
+		}
 	}
 	return env
 }

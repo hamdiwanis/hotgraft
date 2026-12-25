@@ -21,6 +21,16 @@ When the program starts, the agent's `init` opens a Unix socket in a private per
 
 The agent also gives the runtime a second place for what it prints in a crash, with `debug.SetCrashOutput`, unless the program has one: a file that hgo makes before it starts the program. It has hgo's process id in its name, so the agent looks for that of its parent. A program that hgo did not start finds none, and neither does a child of the program, but the program itself does after an `exec`. If there is something in the file when the program has ended with status 2, it crashed.
 
+### The test program
+
+`hgo test` patches a test program the same way. Your `_test.go` files can't be part of an ordinary build, and hgo has to compile them like other files, so its overlay shows the go command a program made from them:
+
+- The tests of the package itself appear as normal files of the package, under other names, with a `//line` comment that keeps the names and lines of the originals in messages. Those of `store_test` appear as a package of their own.
+- The main package has the list of tests, as the one that `go test` generates, and calls `TestMain` if there is one. The list is a function, so a patch brings a new test.
+- `testing.go` of the standard library is replaced by a copy in which `m.Run` runs the tests, waits for a request of hgo, and runs them again, with new flags, counters and lists. The rest of it is as it was, so the output is that of `go test`. The go command accepts no overlay for files in the module cache, and that is where a Go toolchain is that it downloaded itself. For such a toolchain, hgo makes a link to it in its own cache folder, and runs it under that name. The module cache is not changed.
+
+After each patch hgo reads the calls in the objects of your packages. What `main`, the packages' initialization, `sync.Once` and `TestMain` reach by direct calls ran before the tests and won't run again, so a change there restarts the program. For what they could reach through function values and interfaces, hgo can't tell, and says so. To find variables that the tests changed, the agent copies the contents of your packages' variables before the first run and compares them after each.
+
 ## 2. Compile on save
 
 `hgo` polls the `.go` and `.s` files of every package the program uses from your module. It lists a folder only when the folder's own modification time changed, and checks the size and time of the files it knows. When one changes, it waits until the files stop changing (editors often write in two steps), then compiles **only the changed packages** with `go tool compile`. Dependencies outside your module come from the same archives your program was linked from; your own packages come from the objects of the code the program is running now, so a package always sees the latest API of the others. Packages are compiled in import order, and a package whose API changed (constants, types, signatures, generic bodies) also has the packages that import it recompiled. So has one with a function that [now keeps a pointer](#_3-find-what-changed). Nothing is patched unless every package of the save compiles.

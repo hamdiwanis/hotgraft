@@ -60,6 +60,7 @@ var (
 )
 
 func init() {
+	forTests()
 	if os.Getenv("HOTGRAFT") == "off" {
 		return
 	}
@@ -75,7 +76,29 @@ func init() {
 		_ = os.WriteFile(proto.FailurePath(os.Getpid()), []byte(err.Error()), 0o600)
 		return
 	}
-	go proto.Serve(ln, Apply)
+	start(ln)
+}
+
+// answer answers a request of hgo.
+func answer(req proto.Request) proto.Response {
+	if req.Test != "" {
+		return test(req)
+	}
+	return Apply(req)
+}
+
+// readHostSyms sets hostSyms, the first time.
+func readHostSyms() error {
+	if hostSyms != nil {
+		return nil
+	}
+	syms := make(map[string]uintptr)
+	if err := goloader.RegSymbol(syms); err != nil {
+		return fmt.Errorf("read host symbols: %w", err)
+	}
+	hostSyms = syms
+	trampoline.HostCode = goloader.HostCode
+	return nil
 }
 
 // Apply loads the requested functions and redirects the host's copies to
@@ -154,14 +177,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return show(req.View)
 	}
 	if hostSyms == nil {
-		syms := make(map[string]uintptr)
-		if err := goloader.RegSymbol(syms); err != nil {
-			resp = fail(fmt.Errorf("read host symbols: %w", err))
+		if err := readHostSyms(); err != nil {
+			resp = fail(err)
 			resp.NeedsRestart = true
 			return resp
 		}
-		hostSyms = syms
-		trampoline.HostCode = goloader.HostCode
 		step("read %d host symbols", len(hostSyms))
 	}
 

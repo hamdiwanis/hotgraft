@@ -7,6 +7,11 @@
 //	    patched restart it. hgo exits with the program's exit code. The build
 //	    flags are those of go build; what hgo cannot do, it refuses.
 //
+//	hgo test [flags] [PKG] [flags] [-args ARGS...]
+//	    Run the tests of the package PKG as go test does, and again after each
+//	    save that changes what they run. The test process stays: it is patched
+//	    between the runs, and what TestMain made is still there.
+//
 //	hgo patch -pid PID [-funcs pkg.F,...] [-go GO] [-debug] [-v] DIR
 //	    Compile the package in DIR once and patch it into process PID. Without
 //	    -funcs, changed functions are found by comparing with the last object
@@ -36,6 +41,8 @@ func main() {
 	switch os.Args[1] {
 	case "run":
 		err = runCmd(os.Args[2:])
+	case "test":
+		err = testCmd(os.Args[2:])
 	case "patch":
 		err = patchCmd(os.Args[2:])
 	case "restart":
@@ -68,6 +75,7 @@ func usage() {
 
 %s
   hgo run [flags] PKG [ARGS...]     build and run PKG, patching it on every save
+  hgo test [flags] [PKG]            run the tests of PKG, again on every save
   hgo patch -pid PID [flags] PKG    patch a running program once
   hgo restart [DIR|PID]             build and start the program of an hgo run again
   hgo version                       print the version
@@ -81,7 +89,7 @@ func usage() {
   -v              print timings, loaded packages and code pool use
   -tags, -ldflags, -mod, -trimpath, -C and others, as for go build
 
-Run "hgo run -h" or "hgo patch -h" for every flag.
+Run "hgo run -h", "hgo test -h" or "hgo patch -h" for every flag.
 Docs: https://github.com/hamdiwanis/hotgraft
 `, b("hgo"), b("Usage:"), b("Flags for run:"))
 	os.Exit(2)

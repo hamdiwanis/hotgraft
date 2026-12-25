@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -57,6 +58,7 @@ type sourceNames struct {
 	overlay map[string]string // the file with the contents, by path of the copy, if it is elsewhere
 	copies  string            // the folder with the copies
 	dir     string            // and that of the package
+	base    string            // the same in the names
 	rewrite string            // the compiler's -trimpath flag
 }
 
@@ -69,7 +71,7 @@ func (b *Builder) sourceNames(info *pkgInfo, copies string) sourceNames {
 		dir = info.importPath
 		n.rewrite = info.dir + "=>" + dir + ";" // for //line comments
 	}
-	n.rewrite = copies + "=>" + dir + ";" + n.rewrite
+	n.base, n.rewrite = dir, copies+"=>"+dir+";"+n.rewrite
 	for _, f := range info.goFiles {
 		path, name := filepath.Join(info.dir, f), filepath.ToSlash(filepath.Join(dir, f))
 		actual := FS.Actual(path)
@@ -86,14 +88,28 @@ func (n sourceNames) flags() []string {
 	return []string{"-trimpath", n.rewrite}
 }
 
-// named returns the contents of files by the names instead of the paths.
+// named returns the contents of files by the names instead of the paths. A
+// file that begins with a line made by LineDirective has the name in it.
 func (n sourceNames) named(sources map[string][]byte) map[string][]byte {
 	out := make(map[string][]byte, len(sources))
 	for path, data := range sources {
-		out[n.names[path]] = data
+		name := n.names[path]
+		if rest, ok := bytes.CutPrefix(data, []byte("//line ")); ok {
+			if line, rest, ok := bytes.Cut(rest, []byte("\n")); ok && bytes.HasSuffix(line, []byte(":1:1")) {
+				name, data = strings.TrimSuffix(string(line), ":1:1"), rest
+				if in, ok := strings.CutPrefix(name, filepath.ToSlash(n.dir)+"/"); ok {
+					name = filepath.ToSlash(n.base) + "/" + in
+				}
+			}
+		}
+		out[name] = data
 	}
 	return out
 }
+
+// LineDirective is the first line of a copy of file that stands for it in the
+// overlay: with it, the code and the compiler's messages name the original.
+func LineDirective(file string) string { return "//line " + filepath.ToSlash(file) + ":1:1\n" }
 
 // located puts the paths of the files in the place of their names, and of the
 // copies, in the compiler's messages.
@@ -106,6 +122,9 @@ func (n sourceNames) located(msg string) string {
 		m := sourcePos.FindStringSubmatch(s)
 		if path, ok := n.paths[m[2]]; ok {
 			return m[1] + path + m[3]
+		}
+		if in, ok := strings.CutPrefix(m[2], filepath.ToSlash(n.base)+"/"); ok { // LineDirective
+			return m[1] + filepath.Join(n.dir, in) + m[3]
 		}
 		return s
 	})
@@ -165,9 +184,9 @@ func existing(dir string) string {
 	}
 }
 
-// placeOf returns the folder to run the go command in for the package in dir,
+// PlaceOf returns the folder to run the go command in for the package in dir,
 // and the argument that names the package there.
-func placeOf(dir string) (cwd, arg string) {
+func PlaceOf(dir string) (cwd, arg string) {
 	cwd = existing(dir)
 	rel, err := filepath.Rel(cwd, dir)
 	if err != nil || rel == "." {

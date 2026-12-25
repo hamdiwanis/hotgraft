@@ -563,7 +563,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	// Same compiler flags as the host's dev build, so these are the very
 	// archives the host was linked from: patches may load code from them.
 	flags := append(slices.Clip(b.ListFlags), "-gcflags=all="+cmp.Or(b.GCFlags, "-l"))
-	cwd, arg := placeOf(dir)
+	cwd, arg := PlaceOf(dir)
 	args := append(append([]string{"list"}, flags...), "-deps",
 		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,Imports,EmbedPatterns,EmbedFiles,Module")
 	if export {
@@ -605,7 +605,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 		if len(p.CgoFiles) > 0 {
 			imports = append(imports, "runtime/cgo", "syscall") // in the code cgo generates
 		}
-		if files, err = (archives.Go{Cmd: b.Go, Flags: flags, Env: b.Env}).Linked(p.Dir, imports); err != nil {
+		if files, err = (archives.Go{Cmd: b.Go, Flags: flags, Env: b.Env}).Linked(existing(p.Dir), imports); err != nil {
 			var ge *archives.Error
 			if errors.As(err, &ge) {
 				if err := buildError(ge.Stderr, dir); err != nil {

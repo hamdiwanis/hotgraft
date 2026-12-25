@@ -680,7 +680,8 @@ func waitForDebugger() {
 }
 
 // ask is send with a limit for the time without a debugger. held, unless it is
-// nil, is called once if a debugger holds the program.
+// nil, is called once if a debugger holds the program. Without a limit (0) it
+// waits for as long as the program runs.
 func ask(pid int, req proto.Request, limit time.Duration, interrupts <-chan os.Signal, held func()) (*proto.Response, error) {
 	// Only talk to an agent in a folder no one else can write to.
 	if _, err := proto.SocketDir(); err != nil {
@@ -721,7 +722,7 @@ func ask(pid int, req proto.Request, limit time.Duration, interrupts <-chan os.S
 				held()
 				held = nil
 			}
-		case time.Now().After(deadline):
+		case limit > 0 && time.Now().After(deadline):
 			return nil, fmt.Errorf("the program's agent did not answer for %s", limit)
 		}
 	}

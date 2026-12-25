@@ -61,6 +61,7 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 - **Zero setup.** `hgo run` instead of `go run`. Your source files, `go.mod` and `go.work` are never modified.
 - **Real Go.** Methods, closures (even ones built at startup), generics, constants (their users in other packages are patched too), new functions, new imports, new globals, and code in any package of your module or workspace.
 - **Never worse than a restart.** When a change can't be patched, hgo says why and restarts the program for you.
+- **Tests on save.** [`hgo test`](https://hamdiwanis.github.io/hotgraft/guide/hgo-test) runs a package's tests again after each save, in a process that keeps what `TestMain` set up: a database container starts once, not with each run.
 - **Fits your tools.** Run a command after each save, rebuild what was made at startup with `reload.OnPatch`, or see what each save did in [VS Code](editors/vscode) or, from JSON events, in another editor.
 - **Runtime-aware.** Patched code is registered with the Go runtime: stack traces, `panic`/`recover`, profilers and the GC all work in it.
 - **Tested hard.** 20,000 live redirects under load, real open-source programs edited unmodified, and the unit and end-to-end tests on every supported platform and Go version in CI.

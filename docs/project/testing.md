@@ -87,6 +87,16 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |
 | `TestJSON`, `TestJSONEmbed` | The events of `-json`, while the program prints lines like them, and for embedded files. hgo stops as soon as nobody reads them. |
+| `TestHgoTest` | `hgo test`: an edited function, edited, new and removed tests, a failure that is fixed, compile errors, a panic, and restarts, with what `TestMain` set up kept or made anew. |
+| `TestHgoTestOutput`, `TestHgoTestExit` | The output is that of `go test` but for the times, with `-v`, `-json` and others, and so are the exit codes, also after Ctrl-C during and between runs. |
+| `TestHgoTestOnce` | A change in something that ran before the tests restarts, whatever called it: `TestMain`, `init`, `sync.Once`, a variable's value. |
+| `TestHgoTestState` | Variables that the tests changed, and functions that the setup may have called, are named; with `-fresh` each run has a new process. |
+| `TestHgoTestFresh` | `-fresh` with several packages, `-cover`, an embedded file, a compile error, a test that hangs, and a wrong flag. |
+| `TestHgoTestStuck` | A save ends a run that would not end by itself, and `hgo restart` starts the tests again. |
+| `TestHgoTestOnPatch` | The tests wait for the functions registered with `reload.OnPatch`. |
+| `TestHgoTestProcess` | What a test can see of its process is as under `go test`: folder, environment, arguments, goroutines, stacks. |
+| `TestHgoTestMainPackage`, `TestHgoTestModules`, `TestHgoTestEmbed` | Tests of a main package, with build flags in a module with an old go line and in a workspace, and with embedded files. |
+| `TestHgoTestRefused` | Flags of `go test` and packages that `hgo test` refuses, with the messages. |
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
 | `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |

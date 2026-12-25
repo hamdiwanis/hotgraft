@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -82,6 +83,20 @@ func isTerminal(fd uintptr) bool {
 	return syscall.GetConsoleMode(syscall.Handle(fd), &mode) == nil
 }
 
+// linkFolder makes link lead to folder. Windows allows symbolic links only in
+// developer mode, but junctions always.
+func linkFolder(folder, link string) error {
+	if os.Symlink(folder, link) == nil {
+		return nil
+	}
+	c := exec.Command("cmd")
+	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd /d /c mklink /J "` + link + `" "` + folder + `"`}
+	if out, err := c.CombinedOutput(); err != nil {
+		return fmt.Errorf("mklink: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 // shellCommand returns a command that runs line in the shell. cmd.exe does not
 // read its command line as other programs do: with /s it takes what is between
 // the first quote and the last as it is.
@@ -101,3 +116,12 @@ func groupExists(pid int) bool { return false }
 
 // endGroups leaves the commands to the job, which ends them when hgo exits.
 func endGroups(pids []int) {}
+
+// shield keeps Ctrl-C in the console from a command that hgo starts.
+func shield(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
+}
+
+// signalGroup ends a process that was started with shield. Windows has no
+// signals.
+func signalGroup(p *os.Process, sig os.Signal) { _ = p.Kill() }

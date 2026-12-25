@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
@@ -11,6 +12,7 @@ import (
 // The go command takes one -overlay only, so hgo adds its own to a copy.
 type devOverlay struct {
 	file  string // "" without -overlay
+	ours  bool   // hgo test made it, and changes it itself
 	stamp string
 	files *build.Overlay
 }
@@ -32,7 +34,7 @@ func (o *devOverlay) read() (err error) {
 // changed reports whether the file was edited since. The files it names are
 // watched in the place of those that they replace.
 func (o devOverlay) changed() bool {
-	return o.file != "" && build.Stamp([]string{o.file}) != o.stamp
+	return o.file != "" && !o.ours && build.Stamp([]string{o.file}) != o.stamp
 }
 
 // why is the reason to restart once changed.
@@ -47,17 +49,32 @@ func writeOverlay(file string, replace map[string]string) error {
 	return os.WriteFile(file, data, 0o600)
 }
 
+// look returns the state of the program's packages on disk.
+func (r *runner) look() map[string]string {
+	if r.tests != nil {
+		err := r.tests.pkg.refresh(r)
+		if err != nil && fmt.Sprint(err) != fmt.Sprint(r.tests.lookErr) {
+			warn("%v", err)
+		}
+		r.tests.lookErr = err
+	}
+	return r.watch.snapshot(r.dirs)
+}
+
 // readOverlay reads the user's -overlay file for a new build, and sets r.seen
 // to what the watcher sees with it: with another overlay, folders have other
 // files.
 func (r *runner) readOverlay(o *devOverlay) error {
+	if r.tests != nil {
+		*o = devOverlay{file: r.tests.pkg.file, ours: true}
+	}
+	r.seen = r.look() // hgo test may change the overlay here
 	err := o.read()
-	if o.file != "" {
-		r.watch = watcher{file: o.file}
+	if o.file == "" || o.ours {
+		return err
 	}
+	r.watch = watcher{file: o.file}
 	r.seen = r.watch.snapshot(r.dirs)
-	if o.file != "" {
-		r.seen[o.file] = o.stamp // not that of a save after read
-	}
+	r.seen[o.file] = o.stamp // not that of a save after read
 	return err
 }

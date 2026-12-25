@@ -49,7 +49,10 @@ type devBuild struct {
 	modFiles []string // the program's files this was made from
 	modStamp string
 	overlay  devOverlay
-	complete func(dir string) // with -mod=mod: adds what the package in dir needs to go.mod
+
+	overlayFile string            // for the go command: the user's overlay and hgo's part
+	replace     map[string]string // what is in it
+	complete    func(dir string)  // with -mod=mod: adds what the package in dir needs to go.mod
 }
 
 // changed reports whether the program's go.mod or go.work, or what belongs to
@@ -92,7 +95,8 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	base := append([]string{"-pgo=off"}, opts.Flags...)
 	// With -mod=mod, this changes the program's go.mod if something is missing
 	// there, as go build would. All that follows works on copies.
-	out, err := goOutput(goBin, dir, nil, append(append([]string{"list"}, opts.flags()...), "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}\t{{.GoVersion}}\t{{.Dir}}{{end}}", ".")...)
+	dir, pkg := build.PlaceOf(dir)
+	out, err := goOutput(goBin, dir, nil, append(append([]string{"list"}, opts.flags()...), "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}\t{{.GoVersion}}\t{{.Dir}}{{end}}", pkg)...)
 	if err != nil {
 		return nil, err
 	}
@@ -131,10 +135,11 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	if err := writeOverlay(overlayFile, replace); err != nil {
 		return nil, err
 	}
-	b := &devBuild{Flags: append(base, "-overlay="+overlayFile), overlay: opts.Overlay, complete: func(string) {}}
+	b := &devBuild{Flags: append(base, "-overlay="+overlayFile), overlay: opts.Overlay, overlayFile: overlayFile, replace: replace, complete: func(string) {}}
 	if opts.Mod == "mod" {
 		b.complete = func(dir string) {
-			_, _ = goOutput(goBin, dir, nil, append(append([]string{"list"}, opts.flags()...), ".")...)
+			dir, pkg := build.PlaceOf(dir)
+			_, _ = goOutput(goBin, dir, nil, append(append([]string{"list"}, opts.flags()...), pkg)...)
 		}
 	}
 

@@ -96,6 +96,10 @@ func readCrash(err error, file string) *crash {
 // crashed reports whether the program, which has ended, crashed and hgo goes on
 // without it. It says so then.
 func (r *runner) crashed() bool {
+	if r.tests != nil {
+		r.tests.exited(r)
+		return true
+	}
 	c := r.app.crash
 	if c == nil {
 		return false

@@ -79,6 +79,13 @@ type Request struct {
 	Linked []string `json:"linked,omitempty"`
 	// PatchedVars are the variables that they set, likewise.
 	PatchedVars []string `json:"patched_vars,omitempty"`
+	// Test is for the program of hgo test: TestRun runs the tests, and is
+	// answered with their exit code; TestEnd lets the program exit.
+	Test string `json:"test,omitempty"`
+	// Vars are package-level variables, with their sizes, for TestRun to look
+	// at: Response.Changed has those that have changed since before the first
+	// run.
+	Vars map[string]int64 `json:"vars,omitempty"`
 	// Instance is Response.Instance of the earlier patches, if there were
 	// any. A program that is another one by now refuses the request.
 	Instance string `json:"instance,omitempty"`
@@ -117,6 +124,14 @@ type View struct {
 	Replace bool `json:"replace,omitempty"`
 }
 
+// The requests of hgo test, and the variable that tells the agent about them.
+// Its value ends the output of each run.
+const (
+	TestRun = "run"
+	TestEnd = "end"
+	TestEnv = "HOTGRAFT_TEST"
+)
+
 // Archive is a compiled package archive (a build-cache .a file).
 type Archive struct {
 	Path    string `json:"path"`
@@ -154,7 +169,11 @@ type Response struct {
 	Found map[string][]string `json:"found,omitempty"`
 	// Still answers Request.Still, with functions that a goroutine is in an old
 	// version of, and none in the newest.
-	Still    []string `json:"still,omitempty"`
+	Still []string `json:"still,omitempty"`
+	// Code is the exit code of the tests, and Changed what Request.Vars asks
+	// for, in the answer to TestRun.
+	Code     int      `json:"code,omitempty"`
+	Changed  []string `json:"changed,omitempty"`
 	PoolUsed int64    `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
 	PoolSize int64    `json:"pool_size,omitempty"`
 	// Loaded answers Request.Debug, if the patch loaded anything.

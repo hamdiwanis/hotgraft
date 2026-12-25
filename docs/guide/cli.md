@@ -239,6 +239,39 @@ Errors of hgo's own (a bad flag, a failed first build) exit with 1. A program th
 hgo ✗ program exited before the agent started (exit status 3)
 ```
 
+## `hgo test`
+
+```
+hgo test [flags] [PKG] [flags] [-args ARGS...]
+```
+
+Runs the tests of `PKG`, or of the package in the current folder, and again after each save, in the same process. [Tests on save](hgo-test.md) says when that is faster than `go test`, and when a result can differ from it.
+
+| Flag | Meaning |
+|---|---|
+| `-fresh` | Run `go test` itself after each save, with any of its flags and packages: slower, but nothing that an earlier run or the setup left behind can change a result. |
+| `-run`, `-skip`, `-v`, `-json`, `-count`, `-short`, `-failfast`, `-timeout`, `-parallel`, `-cpu`, `-shuffle`, `-fullpath` | As for `go test`. `-timeout` holds for each run. `-json` writes the events of `go test -json`, not those of [`hgo run -json`](#json). |
+| `-args ARGS...` | What follows is for the tests. |
+| `-go`, `-poll`, `-debug` | As for [`hgo run`](#hgo-run). |
+| `-tags`, `-ldflags`, `-mod`, ... | The [flags of `go build`](#build-flags), as for `hgo run`, except `-overlay`, which is refused. |
+| `-bench`, `-cpuprofile` and other profiles, `-coverprofile`, `-fuzz`, `-vet`, `-c`, `-list`, `-artifacts` | Refused, with the reason. They work with `-fresh`. |
+
+Flags in `GOFLAGS` count too, as for `go test`.
+
+The tests run in the folder of their package. Their output, and the lines `ok` and `FAIL`, go to standard output as `go test` would write them. hgo's own messages go to standard error, [as above](#output), with these additions:
+
+| Message | Meaning |
+|---|---|
+| `runs only once: F, for G` | A restart: `F` ran before the tests, called by `G`, so a patch of it would have no effect on them. |
+| `TestMain is new, or gone` | A restart, for the same reason. |
+| `this run starts with what earlier ones left in V` | The tests changed the package-level variable `V`. Shown once for each variable. |
+| `F may have run before the tests, and what it did then stays` | `F` was patched, but `TestMain` or the package's initialization can have called it through a function value or an interface. Shown once for each function. |
+| `ending the tests, which still run the code from before the save` | A run went on for 5 seconds after a save. |
+
+Ctrl-C ends hgo with the result of the last run: 0 if the tests passed and 1 if not, or if a run was going on. Between two runs, `TestMain` goes on after `m.Run` first, so that it can clean up. It has 30 seconds for that, or until a second Ctrl-C. A save that doesn't compile is not a run.
+
+[`hgo restart`](#hgo-restart) works for `hgo test` too: the setup and the tests run again in a new process. During a run it waits for the end of it.
+
 ## `hgo patch`
 
 ```
@@ -316,6 +349,6 @@ Prints the version of `hgo`.
 
 | Path | Contents |
 |---|---|
-| User cache dir`/hotgraft/` | Extracted agent source, per-program build settings and `hgo patch`'s last objects. Safe to delete. Where there is no user cache directory, `hotgraft-cache-<uid>` in the temp directory. |
+| User cache dir`/hotgraft/` | Extracted agent source, per-program build settings, `hgo patch`'s last objects, and for `hgo test` links to Go toolchains that are in the module cache. Safe to delete. Where there is no user cache directory, `hotgraft-cache-<uid>` in the temp directory. |
 | `hotgraft-*` in the temp directory | One per `hgo run` or `hgo patch`: the dev binary, the objects of the running code and of each patch. Removed when hgo exits, unless it runs with `-work`. |
 | `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`; for each `hgo run` one for `hgo restart`, `<pid of hgo>.run`, and one file for what the program says if it crashes, `<pid of hgo>.crash`. Private to you. Removed when the program or hgo exits; `hgo run` also removes what killed programs left. |

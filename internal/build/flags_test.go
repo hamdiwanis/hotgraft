@@ -72,3 +72,21 @@ func TestTrace(t *testing.T) {
 	}
 	Flags{}.trace("", nil, "go", nil) // prints nothing
 }
+
+// A copy that begins with LineDirective goes by the name of the original.
+func TestLineDirective(t *testing.T) {
+	dir := t.TempDir()
+	copied, orig := filepath.Join(dir, "zzz.go"), filepath.Join(dir, "a_test.go")
+	info := &pkgInfo{importPath: "example.com/x", dir: dir, goFiles: []string{"zzz.go"}}
+	data := map[string][]byte{copied: []byte(LineDirective(orig) + "package x\n")}
+	for name, want := range map[bool]string{false: filepath.ToSlash(orig), true: "example.com/x/a_test.go"} {
+		n := (&Builder{Flags: Flags{Trimpath: name}}).sourceNames(info, filepath.Join(dir, "copies"))
+		got := n.named(data)
+		if len(got) != 1 || string(got[want]) != "package x\n" {
+			t.Errorf("trimpath %v: %q, want %s", name, got, want)
+		}
+		if msg := n.located(want + ":3:1: undefined: y"); msg != orig+":3:1: undefined: y" {
+			t.Errorf("trimpath %v: message %q", name, msg)
+		}
+	}
+}

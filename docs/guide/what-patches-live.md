@@ -251,5 +251,5 @@ Patched functions have the line numbers of the file as you saved it. A function 
 
 - Packages outside your module or workspace: dependencies in the module cache, in `vendor`, or in a folder named by a `replace` directive. A patch is always compiled against the versions the program was built with, so editing one has no effect until the next restart, and hgo restarts on its own when a save needs the new version.
 - `go.mod`, `go.sum` and `go.work`: hgo looks at them with each save of Go code.
-- Files the go command ignores: names that begin with `_` or `.` (many editors keep lock files like `.#main.go`), and tests.
+- Files the go command ignores: names that begin with `_` or `.` (many editors keep lock files like `.#main.go`), and tests, except those that [`hgo test`](hgo-test.md) runs.
 - Other files that no package embeds with `//go:embed`: configuration, or templates the program reads from disk. The program has to read those again itself, or be restarted.

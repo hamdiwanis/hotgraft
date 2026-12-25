@@ -115,7 +115,19 @@ func runCmd(args []string) error {
 		defer r.hook.stop()
 	}
 
+	return r.loop()
+}
+
+// loop patches or restarts the program after each save, until it exits or a
+// signal ends hgo.
+func (r *runner) loop() error {
 	for {
+		if r.tests != nil && r.tests.live && r.app != nil {
+			if stop, err := r.tests.run(r); stop {
+				return err
+			}
+			continue
+		}
 		select {
 		case <-r.exited():
 			if r.crashed() {
@@ -143,14 +155,14 @@ func runCmd(args []string) error {
 			r.still = nil
 			stillOld(old)
 			continue
-		case <-time.After(r.watch.interval(*poll)):
+		case <-time.After(r.watch.interval(r.poll)):
 		}
 		if r.app != nil && r.why == nil && r.app.replaced() {
 			r.restartNow("the program replaced itself (exec) and runs without the earlier patches")
 			continue
 		}
 		r.updateDebugInfo()
-		cur := r.watch.snapshot(r.dirs)
+		cur := r.look()
 		if !r.lookAtEmbeds(r.poll) && maps.Equal(cur, r.seen) {
 			continue
 		}
@@ -215,7 +227,7 @@ func packageDir(goBin, arg string, flags []string) (string, error) {
 func (r *runner) settle(cur map[string]string, limit time.Duration) (changed []string, ended bool) {
 	for t0 := time.Now(); ; {
 		time.Sleep(r.embeds.settle(r.poll))
-		next := r.watch.snapshot(r.dirs)
+		next := r.look()
 		same := !(r.lookAtEmbeds(r.poll) && r.embeds.refresh()) && maps.Equal(next, cur)
 		cur = next
 		if same || time.Since(t0) > limit {
@@ -306,7 +318,7 @@ func (r *runner) patch(dirs []string) {
 			warn("files change all the time in %s: the patch may have an old version of one with a new one of another", names(r.importPaths(changed)))
 			break
 		}
-		saved, ended := r.settle(r.watch.snapshot(r.dirs), time.Second)
+		saved, ended := r.settle(r.look(), time.Second)
 		for _, d := range saved {
 			r.pending[d] = true
 		}
@@ -353,6 +365,7 @@ func (r *runner) patch(dirs []string) {
 		r.embeds.patched(e.c.s.dir, r.builder.Embeds(e.c.s.dir), e.c.began)
 	}
 	r.signatures.patched(w.replaced, edits)
+	patched = r.tests.edited(patched)
 	// An instance of a generic function is in every package using it.
 	old = sortedOnce(old)
 	if len(patched)+len(vars) == 0 {
@@ -364,9 +377,17 @@ func (r *runner) patch(dirs []string) {
 	done("patched %s · %s", names(slices.Concat(patched, vars)), ms(took))
 	kept(old)
 	emit("patched", patchedEvent{fullNames(patched), fullNames(vars), float64(took.Microseconds()) / 1000, fullNames(old)})
-	r.hook.live(change{pid: r.app.cmd.Process.Pid, funcs: patched, vars: vars})
+	r.live(change{pid: r.app.cmd.Process.Pid, funcs: patched, vars: vars})
 	if len(patched) > 0 {
 		r.lookLater(patched)
+	}
+}
+
+// live is called when a save is live, by a patch or a restart.
+func (r *runner) live(c change) {
+	r.hook.live(c)
+	if r.tests != nil {
+		r.tests.live = true
 	}
 }
 
@@ -470,9 +491,13 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	}
 	edits := make([]edit, len(all))
 	renamed := map[string]bool{}
+	r.tests.checkAnew()
 	for i, c := range all {
 		d, err := c.s.check(c)
 		if err != nil {
+			return nil, err
+		}
+		if err := r.tests.check(r, c, d); err != nil {
 			return nil, err
 		}
 		// Every package that uses an instance of a generic function has a
@@ -529,7 +554,7 @@ func (r *runner) against(s *session, apis map[string]string) string {
 // already, doesn't count.
 func (r *runner) savedSince(w *work) []string {
 	r.lookAtEmbeds(r.poll)
-	cur := r.watch.snapshot(r.dirs)
+	cur := r.look()
 	for d, c := range w.done {
 		if !c.res.Unchanged() {
 			r.seen[d] = "changed" // also if the file is as old as before
@@ -732,22 +757,28 @@ func (r *runner) failed(err error) {
 		return // so does this
 	}
 	r.control.failed(err)
+	show := func() {
+		failed(err)
+		if r.tests != nil {
+			r.tests.unbuilt(err)
+		}
+	}
 	if r.app != nil {
 		// What ended the build may have ended the program too, as Ctrl-C does.
 		select {
 		case <-r.exited():
-			failed(err)
+			show()
 			return
 		case sig := <-r.sigs:
 			r.sigs <- sig
 			return
 		case <-time.After(moment):
 		}
-		failed(err)
+		show()
 		idle("the old program goes on, waiting for the next save")
 		return
 	}
-	failed(err)
+	show()
 	idle("waiting for the next save")
 	emit("waiting", noDetails{})
 }
@@ -843,6 +874,27 @@ type runner struct {
 	hook            *hook // -on-patch; nil without it, and until the program first ran
 	control         *control
 	still           *stillLook // nil if there is none to come
+	tests           *testRun   // hgo test; nil in hgo run
+}
+
+// count is the number of the program's own packages.
+func (r *runner) count() int {
+	n := len(r.dirs)
+	if r.tests != nil { // hgo made up the program, and maybe another
+		n = len(slices.DeleteFunc(slices.Clone(r.dirs), func(d string) bool {
+			_, err := os.Stat(d)
+			return err != nil
+		}))
+	}
+	return n
+}
+
+// shown is how messages name the package.
+func (r *runner) shown() string {
+	if r.tests != nil {
+		return "the tests of " + relDir(r.tests.pkg.dir)
+	}
+	return relDir(r.dir)
 }
 
 // exited returns a channel that is closed when the program that runs has ended.
@@ -864,11 +916,13 @@ type process struct {
 	instance string      // proto.Response.Instance, once it has a patch
 	socket   os.FileInfo // its agent's socket when hgo last looked (replaced)
 	asked    chan answer // the answer about a later socket, once there is one (replaced)
+
+	end func() bool // asks it to exit, and tells whether it did; nil in hgo run
 }
 
 // startProcess starts a program. If crashes is set, hgo wants to know if it ends
-// with one.
-func startProcess(bin string, args []string, crashes bool) (*process, error) {
+// with one. prepare can change how it is started.
+func startProcess(bin string, args []string, crashes bool, prepare ...func(*exec.Cmd)) (*process, error) {
 	p := &process{cmd: exec.Command(bin, args...), done: make(chan struct{})}
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	p.cmd.Env = userEnv(p.cmd)
@@ -877,6 +931,9 @@ func startProcess(bin string, args []string, crashes bool) (*process, error) {
 	}
 	if crashes {
 		p.crashFile = newCrashFile()
+	}
+	for _, f := range prepare {
+		f(p.cmd)
 	}
 	if err := p.cmd.Start(); err != nil {
 		_ = os.Remove(p.crashFile)
@@ -969,12 +1026,13 @@ func (e interrupted) exitCode() exitCode {
 // build builds the program to the file out. It gives up if the program that runs
 // meanwhile ends and hgo ends with it.
 func (r *runner) build(out string) error {
-	step("building %s", relDir(r.dir))
+	step("building %s", r.shown())
 	emit("building", buildingEvent{relDir(r.dir), r.dir})
 	r.builds++
-	args := slices.Concat([]string{"build", "-gcflags=all=" + r.flags.gcflags(), r.flags.ldflags() + r.debugInfoFlags()}, r.dev.Flags, r.flags.building(!r.built), []string{"-o", out, "."})
+	dir, pkg := build.PlaceOf(r.dir)
+	args := slices.Concat([]string{"build", "-gcflags=all=" + r.flags.gcflags(), r.flags.ldflags() + r.debugInfoFlags()}, r.dev.Flags, r.flags.building(!r.built), []string{"-o", out, pkg})
 	b := exec.Command(r.goBin, args...)
-	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
+	b.Dir, b.Stdout, b.Stderr = dir, os.Stderr, os.Stderr
 	var output bytes.Buffer
 	if events != nil {
 		w := io.MultiWriter(os.Stderr, &output)
@@ -1116,9 +1174,16 @@ func (r *runner) startOnce() error {
 	}
 	r.debugInfo.remove()
 	r.debugInfo = info
-	app, err := startProcess(r.bin, r.args, r.outlives)
+	var prepare []func(*exec.Cmd)
+	if r.tests != nil {
+		prepare = append(prepare, r.tests.attach)
+	}
+	app, err := startProcess(r.bin, r.args, r.outlives, prepare...)
 	if err != nil {
 		return err
+	}
+	if r.tests != nil {
+		app.end = func() bool { return r.tests.endForRestart(r, app) }
 	}
 	if err := bindToHgo(app.cmd.Process); err != nil {
 		warn("%v", err)
@@ -1145,13 +1210,13 @@ func (r *runner) startOnce() error {
 	started = true
 	r.app, r.why, r.pending = app, nil, map[string]bool{}
 	wrote := r.embeds.started() // first: what is saved after the next line counts
-	ready("watching %s · %s · pid %d", relDir(r.dir), plural(len(r.dirs), "package", "packages"), app.cmd.Process.Pid)
+	ready("watching %s · %s · pid %d", r.shown(), plural(r.count(), "package", "packages"), app.cmd.Process.Pid)
 	emit("watching", watchingEvent{relDir(r.dir), r.dir, app.cmd.Process.Pid, len(r.dirs)})
 	if len(wrote) > 0 {
 		warn("changed while the program started, which does not count as a save: %s", few(wrote))
 	}
 	r.control.started(app.cmd.Process.Pid)
-	r.hook.live(change{restarted: true, pid: app.cmd.Process.Pid})
+	r.live(change{restarted: true, pid: app.cmd.Process.Pid})
 	return nil
 }
 
@@ -1160,7 +1225,7 @@ func (r *runner) startOnce() error {
 // its state now unless a file in it was saved since.
 func (r *runner) watchDirs(own map[string]string, t0 time.Time) {
 	r.dirs = slices.Sorted(maps.Keys(own))
-	now := r.watch.snapshot(r.dirs)
+	now := r.look()
 	seen := make(map[string]string, len(now))
 	for d, state := range now {
 		if before, ok := r.seen[d]; ok {
@@ -1174,7 +1239,7 @@ func (r *runner) watchDirs(own map[string]string, t0 time.Time) {
 }
 
 // savedSource reports whether a source file changed since the state in r.seen.
-func (r *runner) savedSource() bool { return !maps.Equal(r.watch.snapshot(r.dirs), r.seen) }
+func (r *runner) savedSource() bool { return !maps.Equal(r.look(), r.seen) }
 
 // saved is savedSource, for embedded files too.
 func (r *runner) saved() bool {
@@ -1204,8 +1269,9 @@ func (r *runner) watchBroken(t0 time.Time) {
 // compile, and the patterns of what they embed.
 func (r *runner) imported(dir string) (own map[string]string, patterns map[string][]string) {
 	own, patterns = map[string]string{}, map[string][]string{}
+	dir, pkg := build.PlaceOf(dir)
 	out, err := goOutput(r.goBin, dir, r.dev.Env, append(append([]string{"list", "-e", "-deps"}, r.dev.Flags...),
-		"-json=ImportPath,Dir,Module,EmbedPatterns", ".")...)
+		"-json=ImportPath,Dir,Module,EmbedPatterns", pkg)...)
 	if err != nil {
 		return own, patterns
 	}
@@ -1307,6 +1373,9 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 // stop handles a signal for hgo: the program gets it too and hgo waits for
 // it to exit. A second signal, or 5 seconds, kills it.
 func (r *runner) stop(sig os.Signal) error {
+	if r.tests != nil {
+		return r.tests.stop(r, sig)
+	}
 	if r.app == nil {
 		return interrupted{sig}.exitCode()
 	}
@@ -1335,6 +1404,10 @@ func (r *runner) stop(sig os.Signal) error {
 // stop asks the program to exit, kills it if it has not within 3 seconds, and
 // waits for it.
 func (p *process) stop() {
+	if p.end != nil && p.end() {
+		p.cleanup()
+		return
+	}
 	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		_ = p.cmd.Process.Kill() // Windows can't send SIGTERM
 	}

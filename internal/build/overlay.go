@@ -43,7 +43,7 @@ func ReadOverlay(file string) (*Overlay, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("-overlay: %s: %w", file, err)
 	}
-	o := &Overlay{replace: map[string]string{}, dirs: map[string]bool{}}
+	replace := map[string]string{}
 	for from, to := range cfg.Replace {
 		if from == "" {
 			return nil, fmt.Errorf("-overlay: %s: empty path in Replace", file)
@@ -55,13 +55,25 @@ func ReadOverlay(file string) (*Overlay, error) {
 			if to, err = filepath.Abs(to); err != nil {
 				return nil, err
 			}
-			for d := filepath.Dir(from); !o.dirs[d]; d = filepath.Dir(d) {
-				o.dirs[d] = true
-			}
 		}
-		o.replace[from] = to
+		replace[from] = to
 	}
-	return o, nil
+	return NewOverlay(replace), nil
+}
+
+// NewOverlay returns an overlay that puts files in the place of others. All
+// paths are absolute; "" takes a file away.
+func NewOverlay(replace map[string]string) *Overlay {
+	o := &Overlay{replace: replace, dirs: map[string]bool{}}
+	for from, to := range replace {
+		if to == "" {
+			continue
+		}
+		for d := filepath.Dir(from); !o.dirs[d]; d = filepath.Dir(d) {
+			o.dirs[d] = true
+		}
+	}
+	return o
 }
 
 // Replace returns what the overlay replaces, by absolute path, as in the

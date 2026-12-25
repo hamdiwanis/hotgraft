@@ -53,6 +53,7 @@ export default defineConfig({
           items: [
             { text: 'What patches live', link: '/guide/what-patches-live' },
             { text: 'Real projects', link: '/guide/projects' },
+            { text: 'Tests on save', link: '/guide/hgo-test' },
             { text: 'Debugging', link: '/guide/debugging' },
             { text: 'Editors', link: '/guide/editors' },
             { text: 'Command reference', link: '/guide/cli' },

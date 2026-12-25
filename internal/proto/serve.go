@@ -27,6 +27,11 @@ func Listen(path string) (net.Listener, error) {
 
 // Serve answers requests, one for each connection, until ln is closed.
 func Serve[Req, Resp any](ln net.Listener, answer func(Req) Resp) {
+	Accept(ln, func(c net.Conn) { go Answer(c, answer) })
+}
+
+// Accept calls serve for each connection, until ln is closed.
+func Accept(ln net.Listener, serve func(net.Conn)) {
 	var wait time.Duration
 	for {
 		c, err := ln.Accept()
@@ -41,23 +46,26 @@ func Serve[Req, Resp any](ln net.Listener, answer func(Req) Resp) {
 			continue
 		}
 		wait = 0
-		go func() {
-			defer c.Close()
-			var req Req
-			if err := json.NewDecoder(c).Decode(&req); err != nil {
-				return
-			}
-			_ = json.NewEncoder(c).Encode(answer(req))
-			// Close only once hgo has read the response and hung up. The
-			// decoder can leave bytes unread (the newline after the
-			// request), and on Windows closing a socket with unread data
-			// resets the connection, which can discard the response
-			// before hgo reads it.
-			if uc, ok := c.(*net.UnixConn); ok {
-				_ = uc.CloseWrite()
-			}
-			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-			_, _ = io.Copy(io.Discard, c)
-		}()
+		serve(c)
 	}
+}
+
+// Answer answers the request that comes over c, and closes it.
+func Answer[Req, Resp any](c net.Conn, answer func(Req) Resp) {
+	defer c.Close()
+	var req Req
+	if err := json.NewDecoder(c).Decode(&req); err != nil {
+		return
+	}
+	_ = json.NewEncoder(c).Encode(answer(req))
+	// Close only once hgo has read the response and hung up. The
+	// decoder can leave bytes unread (the newline after the
+	// request), and on Windows closing a socket with unread data
+	// resets the connection, which can discard the response
+	// before hgo reads it.
+	if uc, ok := c.(*net.UnixConn); ok {
+		_ = uc.CloseWrite()
+	}
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.Copy(io.Discard, c)
 }
