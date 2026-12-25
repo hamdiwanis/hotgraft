@@ -186,6 +186,14 @@ func main() { handler(); println(sum, rows) }
 		}
 	}
 
+	// What else ran once.
+	if s, err = NewStartup(map[string]string{"main": o.File}, "main.handler"); err != nil {
+		t.Fatal(err)
+	}
+	if by, ok := s.Uses(Value{Value: proto.Value{Name: "main.late"}}); !ok || by != "main.handler" {
+		t.Errorf("late, with handler: used by %q (%v)", by, ok)
+	}
+
 	// A variable of another package, and what the compiler made for a value.
 	lib := compilePkg(t, dir, "lib", "example.com/lib", "package lib\n\nvar V = 1\n\nvar W = V\n\nvar L = []int{1, f()}\n\nfunc f() int { return 2 }\n\nfunc F() {}\n")
 	if s, err = NewStartup(map[string]string{"example.com/lib": lib.File}); err != nil {

@@ -687,6 +687,80 @@ func TestA(t *testing.T) {
 	})
 }
 
+// TestHgoTestValues: a new initial value is there for the next run, unless what
+// runs once used the old one, or a test changed the variable.
+func TestHgoTestValues(t *testing.T) {
+	prog := func(limit, name, count, row string) map[string]string {
+		return map[string]string{"a.go": `package app
+
+import "sync"
+
+var limit = ` + limit + `
+
+var name = "` + name + `"
+
+var count = ` + count + `
+
+var opened string
+
+var Kind = sync.OnceValue(func() string { return "kind " + kind })
+
+var kind = "k1"
+
+func Open() { opened = "db of " + name }
+
+func Allowed(n int) bool { return n <= limit }
+`, "a_test.go": `package app
+
+import (
+	"os"
+	"testing"
+)
+
+var runs int
+
+var cases = []struct {
+	n    int
+	want bool
+}{
+	{1, true},
+	` + row + `
+}
+
+func TestMain(m *testing.M) {
+	Open()
+	os.Exit(m.Run())
+}
+
+func TestAllowed(t *testing.T) {
+	runs++
+	t.Log("run", runs, "with", opened, limit, Kind())
+	for _, c := range cases {
+		if got := Allowed(c.n); got != c.want {
+			t.Errorf("Allowed(%d) = %v", c.n, got)
+		}
+	}
+}
+
+func TestCount(t *testing.T) {
+	if count++; count > 50 {
+		count = 0
+	}
+}
+`}
+	}
+	const left = "this run starts with what earlier ones left in "
+	s := startTests(t, prog("10", "a", "0", "{20, false},"), "-v")
+	s.run("first run", nil, true, "run 1 with db of a 10")
+	s.run("a value", prog("20", "a", "0", "{20, false},"), false, "patched app.limit ·", "run 2 with db of a 20", "Allowed(20) = true", left+"app.count, app.runs;", "!restarting")
+	s.run("a row of a table", prog("20", "a", "0", "{20, true}, {21, false},"), true, "patched app.cases ·", "run 3 with db of a 20", "!"+left, "!restarting")
+	s.run("used by TestMain", prog("20", "b", "0", "{20, true}, {21, false},"), true, "which runs only once, may have used the old one: app.name", "run 1 with db of b 20")
+	files := prog("20", "b", "5", "{20, true}, {21, false},")
+	s.run("changed by a test", files, true, "restarting", "app.count", "run 1 with db of b 20 kind k1")
+	files["a.go"] = strings.Replace(files["a.go"], "k1", "k2", 1)
+	s.run("used in sync.OnceValue", files, true, "the initialization of variables in app may have used the old one: app.kind", "run 1 with db of b 20 kind k2")
+}
+
 // TestHgoTestFresh: with -fresh all that go test does works.
 func TestHgoTestFresh(t *testing.T) {
 	file := func(pkg, test, embedded string) map[string]string {

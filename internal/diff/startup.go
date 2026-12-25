@@ -25,8 +25,9 @@ type Startup struct {
 }
 
 // NewStartup reads the objects of a program's packages, by package path. Only
-// what those packages contain is looked at.
-func NewStartup(objects map[string]string) (*Startup, error) {
+// what those packages contain is looked at. more are functions that ran only
+// once too, by symbol, such as TestMain in a program of hgo test.
+func NewStartup(objects map[string]string, more ...string) (*Startup, error) {
 	s := &Startup{syms: map[string]*obj.ObjSymbol{}, by: map[string]string{}}
 	var roots []string
 	for _, pkg := range slices.Sorted(maps.Keys(objects)) {
@@ -45,7 +46,7 @@ func NewStartup(objects map[string]string) (*Startup, error) {
 		}
 	}
 	slices.Sort(roots)
-	for _, r := range roots {
+	for _, r := range append(roots, more...) {
 		s.visit(r, r)
 	}
 	return s, nil
@@ -97,7 +98,8 @@ func (s *Startup) methods(name string) []string {
 }
 
 // Uses reports whether startup code may use the variable of v, or what the
-// compiler made for its new value, and which init function leads to that.
+// compiler made for its new value, and which of the functions
+// that NewStartup begins with leads to that.
 func (s *Startup) Uses(v Value) (by string, ok bool) {
 	for _, name := range append([]string{v.Name}, v.data...) {
 		if by, ok := s.by[name]; ok {

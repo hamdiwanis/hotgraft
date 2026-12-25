@@ -76,7 +76,7 @@ func TestCheckValues(t *testing.T) {
 			"initial value got shorter, and code that is no longer in the source may still use it: lib.X"},
 		{"pointer to a variable of the same name", value(true, "lib.X"), []*session{lib, {importPath: "unrelated", pointers: diff.Pointers{"X": true}}}, ""},
 	} {
-		err := checkValues(edit{c, tc.d}, []edit{{c, tc.d}}, tc.sessions)
+		err := checkValues(edit{c, tc.d}, []edit{{c, tc.d}}, tc.sessions, nil)
 		got := ""
 		if err != nil {
 			if !errors.Is(err, errNeedsRestart) {
@@ -152,6 +152,8 @@ func TestStartupCode(t *testing.T) {
 		"main.init.0":                    "an init function in main",
 		"example.com/app/lib.map.init.1": "the initialization of variables in lib",
 		"example.com/lib%2ev1.init.2":    "an init function in lib.v1",
+		"example.com/app.TestMain":       "app.TestMain, which runs only once,",
+		"example.com/app.initial":        "app.initial, which runs only once,",
 	} {
 		if got := startupCode(sym); got != want {
 			t.Errorf("%s: %q, want %q", sym, got, want)

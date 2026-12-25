@@ -758,6 +758,20 @@ func (t *testRun) variables(r *runner) (map[string]int64, error) {
 	return t.vars, nil
 }
 
+// setup returns the functions that run once, for checkValues. main leads to the
+// tests too, so it is not among them, but what it calls is.
+func (t *testRun) setup(r *runner) ([]string, error) {
+	if t == nil {
+		return nil, nil
+	}
+	once, _, err := t.once(r)
+	if err != nil {
+		return nil, err
+	}
+	delete(once, "main.main")
+	return slices.Sorted(maps.Keys(once)), nil
+}
+
 // once returns the functions of the running program that ran before the tests,
 // or run only once, and those that may have.
 func (t *testRun) once(r *runner) (once, maybe map[string]string, err error) {

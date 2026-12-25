@@ -518,7 +518,14 @@ func (r *runner) compile(w *work) ([]edit, error) {
 		return nil, needsRestart(why...)
 	}
 	for _, e := range edits {
-		if err := checkValues(e, edits, slices.Collect(maps.Values(r.sessions))); err != nil {
+		if len(e.d.Values) == 0 {
+			continue
+		}
+		once, err := r.tests.setup(r)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkValues(e, edits, slices.Collect(maps.Values(r.sessions)), once); err != nil {
 			return nil, &refusedError{err}
 		}
 	}

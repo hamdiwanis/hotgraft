@@ -19,7 +19,8 @@ import (
 
 // checkValues returns why the variables of e can't get their new values, if so.
 // all are the changes of the save, and sessions the packages of the program.
-func checkValues(e edit, all []edit, sessions []*session) error {
+// once are functions that ran like startup code, and that do not run again.
+func checkValues(e edit, all []edit, sessions []*session, once []string) error {
 	c, d := e.c, e.d
 	if len(d.Values) == 0 {
 		return nil
@@ -44,7 +45,7 @@ func checkValues(e edit, all []edit, sessions []*session) error {
 			objects[pkg] = object
 		}
 	}
-	startup, err := diff.NewStartup(objects)
+	startup, err := diff.NewStartup(objects, once...)
 	if err != nil {
 		return err
 	}
@@ -93,9 +94,13 @@ func importing(s *session, sessions []*session) []*session {
 }
 
 // startupCode describes an init function, by its symbol: PKG.init sets the
-// variables of a package, PKG.init.0 is the first func init in it.
+// variables of a package, PKG.init.0 is the first func init in it. Others are
+// those that checkValues is given.
 func startupCode(sym string) string {
 	i := strings.LastIndex(sym, ".init")
+	if i < 0 || strings.Trim(sym[i+len(".init"):], ".0123456789") != "" {
+		return shortName(sym) + ", which runs only once,"
+	}
 	pkg, large := strings.CutSuffix(sym[:i], ".map")
 	if large || sym[i:] == ".init" {
 		return "the initialization of variables in " + shortName(pkg)

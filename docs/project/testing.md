@@ -91,6 +91,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestHgoTestOutput`, `TestHgoTestExit` | The output is that of `go test` but for the times, with `-v`, `-json` and others, and so are the exit codes, also after Ctrl-C during and between runs. |
 | `TestHgoTestOnce` | A change in something that ran before the tests restarts, whatever called it: `TestMain`, `init`, `sync.Once`, a variable's value. |
 | `TestHgoTestState` | Variables that the tests changed, and functions that the setup may have called, are named; with `-fresh` each run has a new process. |
+| `TestHgoTestValues` | A new initial value of a variable, also of a table of test cases, is there for the next run. It restarts if `TestMain` used the old one or a test changed the variable. |
 | `TestHgoTestFresh` | `-fresh` with several packages, `-cover`, an embedded file, a compile error, a test that hangs, and a wrong flag. |
 | `TestHgoTestStuck` | A save ends a run that would not end by itself, and `hgo restart` starts the tests again. |
 | `TestHgoTestOnPatch` | The tests wait for the functions registered with `reload.OnPatch`. |

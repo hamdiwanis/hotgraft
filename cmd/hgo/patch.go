@@ -95,7 +95,7 @@ func patchCmd(args []string) error {
 			return errors.New("no function bodies changed")
 		}
 		if c.res.PkgPath == "main" {
-			err = checkValues(edit{c, d}, []edit{{c, d}}, []*session{s})
+			err = checkValues(edit{c, d}, []edit{{c, d}}, []*session{s}, nil)
 		} else if len(d.Values) > 0 {
 			// Those that import the package are not known here.
 			err = needsRestart("initial value changed, and other packages may have used the old one at startup: " + names(varsOf(d)))

@@ -508,6 +508,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	for _, v := range values {
 		v.record(mod)
+		tests.set(v.name)
 		step("%s: set to its new initial value", v.name)
 	}
 	return live()

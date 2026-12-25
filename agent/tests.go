@@ -11,9 +11,8 @@ import (
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
-// tests is what hgo test, which started the program, wants of its tests. mark
-// is "" in every other program.
-var tests = struct {
+// testState is what hgo test, which started the program, wants of its tests.
+type testState struct {
 	mark  string
 	run   chan *testRequest
 	end   chan struct{} // a request to let TestMain go on
@@ -21,7 +20,10 @@ var tests = struct {
 	// before is what the variables of the program had in them before the first
 	// run, after TestMain set up what the tests need.
 	before map[string][]byte
-}{run: make(chan *testRequest), end: make(chan struct{}, 1)}
+}
+
+// tests.mark is "" in every other program.
+var tests = testState{run: make(chan *testRequest), end: make(chan struct{}, 1)}
 
 // testRequest is a request to run the tests.
 type testRequest struct {
@@ -72,6 +74,15 @@ func RunTests(run func() int) int {
 			req.resp.Code = code
 			close(req.done)
 		}
+	}
+}
+
+// set notes that a patch gave the variable name a new initial value: the next
+// run starts with it, as a new process would. mu is held, and no run is under way.
+func (t *testState) set(name string) {
+	if data, ok := t.before[name]; ok {
+		addr := hostSyms[name]
+		t.before[name] = bytes.Clone(unsafe.Slice(*(**byte)(unsafe.Pointer(&addr)), len(data)))
 	}
 }
 
