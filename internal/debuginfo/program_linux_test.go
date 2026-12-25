@@ -331,7 +331,12 @@ func testProgram(t *testing.T, v variant) {
 // take over from each other begin in the functions before them.
 func TestMoved(t *testing.T) {
 	r := start(t, variant{flags: "-N "})
-	for range 40 { // more than there is between two functions
+	// 40 are more than there is between two functions. The one in front of
+	// main.state is short, but how short depends on the architecture.
+	for n := 0; n < 40 || len(r.old) == 0; n++ {
+		if n == 200 {
+			t.Fatal("still room for the new lines of main.state")
+		}
 		r.edit(t, "main.go", "func state(", "\nfunc state(")
 		r.patch(t, ".")
 		r.publish(t, r.p.New)
@@ -348,7 +353,7 @@ func TestMoved(t *testing.T) {
 		t.Errorf("only %d entries begin in another function", inside)
 	}
 	r.check(t)
-	// The function in front of it is too short for more.
+	// Now the function in front of it is too short for more.
 	if !maps.Equal(r.old, map[string]bool{"main.state": true}) {
 		t.Errorf("old lines for %v, want main.state", r.old)
 	}
