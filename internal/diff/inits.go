@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"maps"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -74,7 +75,7 @@ func Initializers(sources map[string][]byte) (map[string][]byte, []Init, error) 
 				return true
 			})
 			at := fset.Position(value.Pos()) // as a //line in the file says, if any
-			at.Filename = strings.TrimPrefix(at.Filename, path.Dir(file)+"/")
+			at.Filename = strings.TrimPrefix(filepath.ToSlash(at.Filename), path.Dir(file)+"/")
 			fmt.Fprintf(&code, "\nfunc %s() { %s/*line %s*/%s\n}\n", in.Func, assign, at, text(value))
 			inits = append(inits, in)
 		}
