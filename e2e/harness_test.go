@@ -16,6 +16,7 @@ package e2e
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -162,6 +163,11 @@ func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, ar
 			s.log.WriteString(sc.Text() + "\n")
 			s.logMu.Unlock()
 			s.lines <- sc.Text()
+		}
+		if err := sc.Err(); err != nil && !errors.Is(err, os.ErrClosed) { // closed: hgo ended
+			s.logMu.Lock()
+			fmt.Fprintf(s.log, "(reading hgo's output: %v)\n", err)
+			s.logMu.Unlock()
 		}
 		close(s.lines)
 	}()
