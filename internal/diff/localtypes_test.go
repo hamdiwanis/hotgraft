@@ -113,6 +113,7 @@ func TestRenumbered(t *testing.T) {
 		a  = "func a() { type row struct{} }\n"
 		b  = "func b() { type row struct{} }\n"
 		c  = "func c() { type col struct{} }\n"
+		i  = "func init() { type row struct{} }\n"
 		b2 = "func b() { { type row struct{} }; type row struct{} }\n"
 	)
 	for _, tc := range []struct{ name, old, new, want string }{
@@ -125,6 +126,8 @@ func TestRenumbered(t *testing.T) {
 		{"another function's", a, b, "row"},
 		{"another of the name in the function", b, b2, "row"},
 		{"back to one", b2, b, "row"},
+		{"in init functions", i + a + i, i + "func z() {}\n" + a + i, ""},
+		{"another init function's", i, "func init() {}\n" + i, "row"},
 		{"alias", a, "func z() { type row = int }\n" + a, ""},
 		{"of the package", a, "type row int\n" + a, ""},
 	} {

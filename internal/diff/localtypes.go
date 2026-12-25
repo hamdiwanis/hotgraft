@@ -6,12 +6,13 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"path/filepath"
 	"slices"
 )
 
 // LocalTypes returns the number of every type declared inside a function in
 // the Go files, given in the order in which they are compiled. The keys say
-// where a type is declared.
+// where a type is declared, without the folder: the files can be copies.
 //
 // The compiler tells such types apart by number: main.row·2 is the second one
 // of the package, and one more in front of it makes it main.row·3. Values that
@@ -37,7 +38,7 @@ func LocalTypes(files []string) (map[string]LocalType, error) {
 					place = "method " + receiver(d.Recv.List[0].Type) + "." + d.Name.Name
 				} else if d.Name.Name == "init" {
 					inits++
-					place = fmt.Sprintf("init %d of %s", inits, file)
+					place = fmt.Sprintf("init %d of %s", inits, filepath.Base(file))
 				}
 			case *ast.GenDecl: // a function literal in a variable's value
 				if len(d.Specs) > 0 {

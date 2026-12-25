@@ -48,6 +48,11 @@ func known() bool {
 	e, ok := v.(*entry)
 	return ok && e.n == 5
 }
+
+func init() {
+	type entry struct{ n int }
+	pool.Store("init", &entry{6})
+}
 `)}
 	}
 	const other = "\nfunc other() any {\n\ttype entry struct{ n int }\n\treturn &entry{7}\n}\n"
