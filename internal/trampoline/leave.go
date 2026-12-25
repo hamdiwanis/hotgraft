@@ -40,17 +40,21 @@ func setLeave(entries []uintptr) {
 	leave.bottom = bottom()
 }
 
+// waitLeft looks as often as it can without stopping the program for more than
+// a tenth of the time: a function that is called again and again may be left
+// only for moments.
 func waitLeft(patience time.Duration) uintptr {
-	t0 := time.Now()
-	for wait := time.Millisecond; ; wait = min(2*wait, 50*time.Millisecond) {
+	for t0 := time.Now(); ; {
 		leave.in = 0
 		w := stopTheWorld(0)
+		stopped := time.Now()
 		forEachGRace(leaveG)
+		took := time.Since(stopped)
 		startTheWorld(w)
 		if leave.in == 0 || time.Since(t0) > patience {
 			return leave.in
 		}
-		time.Sleep(wait)
+		time.Sleep(min(max(10*took, time.Millisecond), 50*time.Millisecond))
 	}
 }
 

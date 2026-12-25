@@ -142,6 +142,41 @@ func TestWaitLeftBusy(t *testing.T) {
 	t.Logf("%d rounds", n)
 }
 
+// TestWaitLeftMoments waits for a function that is called again and again, and
+// is left for a sixth of the time.
+func TestWaitLeftMoments(t *testing.T) {
+	stop, done := make(chan bool), make(chan bool)
+	go func() {
+		defer close(done)
+		ch := make(chan bool, 1)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			go func() { time.Sleep(5 * time.Millisecond); ch <- true }()
+			returns(ch)
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	missed := 0
+	for i := range 100 {
+		time.Sleep(time.Duration(i%7) * time.Millisecond) // not the same moment again
+		if WaitLeft([]uintptr{funcAddr(returns)}, 500*time.Millisecond) != 0 {
+			missed++
+		}
+	}
+	close(stop)
+	<-done
+	if missed > 0 {
+		t.Errorf("%d of 100 times, there was no moment without the function", missed)
+	}
+}
+
+//go:noinline
+func returns(ch chan bool) { <-ch }
+
 func TestIn(t *testing.T) {
 	in := []uintptr{funcAddr(target), funcAddr(holds), funcAddr(holdsDeep), funcAddr(leaf)}
 	check := func(when string, want ...uintptr) {
