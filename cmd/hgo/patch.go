@@ -742,6 +742,7 @@ func (e *breakpointError) Error() string {
 var (
 	agentTimeout = time.Minute
 	agentCheck   = time.Second // how often to look for a debugger meanwhile
+	agentRetry   = 100 * time.Millisecond
 )
 
 // send sends req to the agent of process pid and waits for its answer. A
@@ -764,30 +765,30 @@ func ask(pid int, req proto.Request, limit time.Duration, interrupts <-chan os.S
 	if _, err := proto.SocketDir(); err != nil {
 		return nil, err
 	}
-	c, err := net.DialTimeout("unix", proto.SocketPath(pid), 5*time.Second)
+	c, answer, err := request(pid, req)
 	if err != nil {
-		return nil, fmt.Errorf("connect to agent: %w", err)
+		return nil, err
 	}
-	defer c.Close()
-	var resp proto.Response
-	answer := make(chan error, 1)
-	go func() {
-		err := json.NewEncoder(c).Encode(req)
-		if err == nil {
-			if err = json.NewDecoder(c).Decode(&resp); err != nil {
-				err = fmt.Errorf("read agent response: %w", err)
-			}
-		}
-		answer <- err
-	}()
-	deadline := time.Now().Add(limit)
+	defer func() { c.Close() }()
+	begin := time.Now()
+	deadline := begin.Add(limit)
+	var dropped error          // why the last connection ended without an answer
+	var again <-chan time.Time // when to ask once more
 	for {
 		select {
-		case err := <-answer:
-			if err != nil {
-				return nil, err
+		case a := <-answer:
+			if !a.dropped || time.Since(begin) > agentTimeout {
+				return a.resp, a.err
 			}
-			return &resp, nil
+			dropped, again = a.err, time.After(agentRetry)
+		case <-again:
+			again = nil
+			next, ch, err := request(pid, req)
+			if err != nil { // the program ended
+				return nil, dropped
+			}
+			c.Close()
+			c, answer = next, ch
 		case sig := <-interrupts:
 			return nil, interrupted{sig}
 		case <-time.After(agentCheck):
@@ -803,6 +804,41 @@ func ask(pid int, req proto.Request, limit time.Duration, interrupts <-chan os.S
 			return nil, fmt.Errorf("the program's agent did not answer for %s", limit)
 		}
 	}
+}
+
+// A reply is what came back over one connection to an agent.
+type reply struct {
+	resp *proto.Response
+	err  error
+	// The connection was closed instead of an answer. The agent never does that
+	// with a request that it has read. But macOS drops a connection that a
+	// program without free file descriptors can't accept, where others leave it
+	// in the queue.
+	dropped bool
+}
+
+// request sends req to the agent of process pid. The answer comes later.
+func request(pid int, req proto.Request) (net.Conn, <-chan reply, error) {
+	c, err := net.DialTimeout("unix", proto.SocketPath(pid), 5*time.Second)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to agent: %w", err)
+	}
+	ch := make(chan reply, 1)
+	go func() {
+		if err := json.NewEncoder(c).Encode(req); err != nil {
+			var lost *net.OpError
+			ch <- reply{err: err, dropped: errors.As(err, &lost)}
+			return
+		}
+		var resp proto.Response
+		if err := json.NewDecoder(c).Decode(&resp); err != nil {
+			var lost *net.OpError
+			ch <- reply{err: fmt.Errorf("read agent response: %w", err), dropped: err == io.EOF || errors.As(err, &lost)}
+			return
+		}
+		ch <- reply{resp: &resp}
+	}()
+	return c, ch, nil
 }
 
 func copyFile(src, dst string) error {

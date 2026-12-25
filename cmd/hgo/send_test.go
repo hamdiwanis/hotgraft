@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
 	"github.com/hamdiwanis/hotgraft/internal/diff"
@@ -53,6 +54,50 @@ func listen(t *testing.T, pid int, answer func(proto.Request) proto.Response) {
 			}()
 		}
 	}()
+}
+
+// A connection that ends without an answer, before or after the request was
+// written, is one that the agent never had: hgo asks again. If the program is
+// gone, the first reason counts.
+func TestAskDropped(t *testing.T) {
+	short(t, &agentRetry, time.Millisecond)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	if _, err := proto.SocketDir(); err != nil {
+		t.Fatal(err)
+	}
+	pid := os.Getpid()
+	big := proto.Request{Find: slices.Repeat([]string{strings.Repeat("x", 1<<10)}, 4<<10)}
+	for name, req := range map[string]proto.Request{"small": {}, "more than a socket holds": big} {
+		for _, back := range []bool{true, false} {
+			ln, err := net.Listen("unix", proto.SocketPath(pid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := make(chan int, 1)
+			go func() {
+				for range 3 {
+					if c, err := ln.Accept(); err == nil {
+						c.Close()
+					}
+				}
+				n := 0
+				if back {
+					if c, err := ln.Accept(); err == nil {
+						proto.Answer(c, func(proto.Request) proto.Response { n++; return proto.Response{OK: true, Instance: "x"} })
+					}
+				}
+				ln.Close()
+				asked <- n
+			}()
+			resp, err := ask(pid, req, time.Minute, nil, nil)
+			if n := <-asked; back && (err != nil || resp.Instance != "x" || n != 1) {
+				t.Errorf("%s: %+v, %v after %d requests, want an answer after one", name, resp, err, n)
+			}
+			if !back && (err == nil || strings.Contains(err.Error(), "connect to agent")) {
+				t.Errorf("%s: %+v, %v without a program, want why the connection ended", name, resp, err)
+			}
+		}
+	}
 }
 
 // All packages of a save go to the agent in one request. If it refuses that

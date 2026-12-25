@@ -40,7 +40,8 @@ func Accept(ln net.Listener, serve func(net.Conn)) {
 		}
 		if err != nil {
 			// The program may be out of file descriptors for now. hgo is in
-			// the queue and can wait for one.
+			// the queue and can wait for one, or asks again if the system
+			// dropped it (macOS).
 			wait = min(max(2*wait, 5*time.Millisecond), 250*time.Millisecond)
 			time.Sleep(wait)
 			continue
