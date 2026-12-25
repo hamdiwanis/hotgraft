@@ -124,6 +124,10 @@ Go 1.28 release candidate.
   the process, and `obj/dynamic.go` reads what a compiled package can find
   methods by at run time (interface types, lookups by name): hgo restarts if
   the descriptor lacks a method that code would look for.
-- `obj/readobj.1.16.go`: a reference to a builtin that this Go version's list
+- `obj/builtin.go`: a reference to a builtin that this Go version's list
   does not have gets a made-up name. `hgo` built with an older Go than the
   program's panicked there, though it needs the names for comparisons only.
+- `link/ld.go`: string constants are placed with the module's data. Upstream put
+  them on the heap, out of the reach of the instructions that read them, and its
+  replacements for those load eight bytes, whatever the width, and compare with
+  the wrong operand.

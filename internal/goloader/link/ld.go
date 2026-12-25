@@ -67,7 +67,6 @@ type CodeModule struct {
 	// again would be a different type to the runtime. Weak ones stay out
 	// (see isTypelink).
 	Types     map[string]uintptr
-	stringMap map[string]*string
 	module    *moduledata
 }
 
@@ -87,7 +86,6 @@ type Linker struct {
 	SymMap             map[string]*obj.Sym
 	ObjSymbolMap       map[string]*obj.ObjSymbol
 	NameMap            map[string]int
-	StringMap          map[string]*string
 	CgoImportMap       map[string]*obj.CgoImport
 	CgoFuncs           map[string]int
 	UnImplementedTypes map[string]map[string]int
@@ -106,7 +104,6 @@ func initLinker() *Linker {
 		SymMap:             make(map[string]*obj.Sym),
 		ObjSymbolMap:       make(map[string]*obj.ObjSymbol),
 		NameMap:            make(map[string]int),
-		StringMap:          make(map[string]*string),
 		CgoImportMap:       make(map[string]*obj.CgoImport),
 		CgoFuncs:           make(map[string]int),
 		UnImplementedTypes: make(map[string]map[string]int),
@@ -177,7 +174,6 @@ func (linker *Linker) adaptSymbolOffset(codeModule *CodeModule) {
 					offset += segment.dataLen
 				} else if isItabName(sym.Name) {
 					offset += segment.dataLen + segment.noPtrTypeDataLen
-				} else if isStringTypeName(sym.Name) {
 				} else {
 					offset += segment.dataLen + segment.noPtrTypeDataLen + segment.noPtrItabDataLen
 				}
@@ -256,14 +252,11 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 			symbol.Offset = len(linker.NoPtrItabData)
 			linker.NoPtrItabData = append(linker.NoPtrItabData, objsym.Data...)
 			bytearrayAlign(&linker.NoPtrItabData, constants.PtrSize)
-		} else if isStringTypeName(symbol.Name) {
-			//because golang string assignment is pointer assignment, so store go.string constants in heap.
-			symbol.Offset = 0
-			data := make([]byte, len(objsym.Data))
-			copy(data, objsym.Data)
-			stringVal := string(data)
-			linker.StringMap[symbol.Name] = &stringVal
 		} else {
+			// hotgraft: string constants too. Upstream puts them on the heap, to
+			// outlive the module. That is too far away for the instructions that
+			// read one, and the ones upstream puts in their place compare or load
+			// something else. Hotgraft never unloads a module that code ran in.
 			symbol.Offset = len(linker.NoPtrData)
 			linker.NoPtrData = append(linker.NoPtrData, objsym.Data...)
 			bytearrayAlign(&linker.NoPtrData, constants.PtrSize)
@@ -440,8 +433,6 @@ func (linker *Linker) addSymbolMap(symPtr map[string]uintptr, codeModule *CodeMo
 		} else if symkind.IsText(sym.Kind) {
 			symbolMap[name] = uintptr(sym.Offset + segment.codeBase)
 			codeModule.Syms[sym.Name] = symbolMap[name]
-		} else if isStringTypeName(sym.Name) {
-			symbolMap[name] = (*stringHeader)(unsafe.Pointer(linker.StringMap[name])).Data
 		} else if isNeedInitTaskInPlugin(name) {
 			symbolMap[name] = uintptr(sym.Offset + segment.dataBase)
 		} else if isPreprocessSymbol(name) {
@@ -647,7 +638,6 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	copy(dataSeg.dataByte[dataSeg.dataOff:], linker.NoPtrBss)
 	dataSeg.dataOff += dataSeg.noPtrBssLen
 
-	codeModule.stringMap = linker.StringMap
 
 	linker.adaptSymbolOffset(codeModule)
 

@@ -29,9 +29,8 @@ func expandFunc(linker *Linker, objsym *obj.ObjSymbol, symbol *obj.Sym) {
 	// the PCData, PCLine, PCFile, PCSP etc.
 	for i, reloc := range objsym.Reloc {
 		// on linux/amd64, mmap force return < 32bit address,
-		// doesn't need to add extra instructions except relocate symbol is a string.
-		// because string is dynamic allocate in a far address
-		if !isMmapInLowAddress(linker.Arch.Name) || isStringTypeName(reloc.SymName) {
+		// doesn't need to add extra instructions.
+		if !isMmapInLowAddress(linker.Arch.Name) {
 			epilogue := &(objsym.Reloc[i].Epilogue)
 			epilogue.Offset = len(linker.Code) - symbol.Offset
 			switch reloc.Type {
