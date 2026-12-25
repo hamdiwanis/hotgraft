@@ -414,9 +414,9 @@ func gcflags() string {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GOFLAGS", tc.goflags)
 			s := startFlags(t, prog("1"), append(tc.flags, "-x")...)
-			flags := "all=-l -d=wrapglobalmapctl=1"
+			flags := "all=-l -d=zerocopy=0 -d=wrapglobalmapctl=1"
 			if tc.debug {
-				flags = "all=-N -l -d=wrapglobalmapctl=1"
+				flags = "all=-N -l -d=zerocopy=0 -d=wrapglobalmapctl=1"
 			}
 			if b := s.Body("/"); b != flags+" 6\n" {
 				t.Fatalf("before any patch: %q", b)
