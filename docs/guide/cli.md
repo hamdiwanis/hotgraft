@@ -100,6 +100,7 @@ Restart reasons:
 | `the program replaced itself (exec) ...` | The program called `exec` on itself, as some do to load their configuration again. It then runs the code it was built from, so hgo builds it anew. |
 | `needs code the running program does not have: ...` | The patch uses code hgo couldn't find to load. |
 | `the program has already made the type T with reflect` | The program built a type at run time (`reflect.SliceOf`, `reflect.New`, ...) that its code didn't have, and now the code has it. There would be two of it. |
+| `asked for with hgo restart` | Somebody ran [`hgo restart`](#hgo-restart). |
 | `uses a map the program was linked without: V` | A large global map that nothing used was dropped from the program with the code that fills it. Only in programs built without `hgo run`. |
 
 The agent can also refuse a patch and ask for a restart, for example when the program file on disk is no longer the running program.
@@ -254,6 +255,35 @@ A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-sta
 
 Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`. Without `-funcs`, it refuses a [changed signature](what-patches-live.md#signatures), also if all callers were updated: it doesn't know all the code that the program ran before.
 
+## `hgo restart`
+
+```
+hgo restart [DIR|PID]
+```
+
+Makes an `hgo run` in another terminal build its program and start it again, for example to run `main` again after an edit in it, or to begin with fresh state:
+
+```console
+$ hgo restart
+hgo › restarting .
+hgo ● restarted . · pid 4803
+```
+
+`DIR` is the folder of the program, or one above it if hgo runs only one program below that. The default is the current folder. `PID` is the process id of the program, as in the `watching` line, or of its `hgo run`. If it isn't clear which one you mean, hgo restart restarts none and lists what you can say:
+
+```console
+$ hgo restart
+hgo ✗ more than one hgo run for ., say which:
+      hgo restart 4785     ./cmd/server
+      hgo restart 4911     ./cmd/worker
+```
+
+It is a restart like any other: the old program runs until the new one is built, and goes on if that fails. After a crash or a failed build, when hgo waits for the next save, it tries again at once. If hgo is patching, the restart comes after that. If hgo is building already, that build is the restart you asked for.
+
+hgo restart returns when the new program runs. Its exit code is 1 if there is none; the errors are where `hgo run` is.
+
+There is no key for it in the terminal of `hgo run`: what you type there goes to your program.
+
 ## `hgo version`
 
 Prints the version of `hgo`.
@@ -270,7 +300,7 @@ Prints the version of `hgo`.
 | `HOTGRAFT_POOL_LIMIT=N` | agent | Use only `N` bytes of the code pool (for testing what happens when it fills). |
 | `HOTGRAFT_EVENT`, `HOTGRAFT_PID`, `HOTGRAFT_FUNCS` | the command of `-on-patch` | Set by hgo: [what was saved](#on-patch). |
 | `NO_COLOR`, `FORCE_COLOR` | hgo | Turn colored output off or on. |
-| `XDG_RUNTIME_DIR` | both | When set, the agent's socket lives in `$XDG_RUNTIME_DIR/hotgraft`; if it isn't, or names a folder that doesn't exist or isn't yours, in `hotgraft-<uid>` under the temp directory (`%TEMP%\hotgraft` on Windows). |
+| `XDG_RUNTIME_DIR` | both | When set, the sockets of the agent and of `hgo run` live in `$XDG_RUNTIME_DIR/hotgraft`; if it isn't, or names a folder that doesn't exist or isn't yours, in `hotgraft-<uid>` under the temp directory (`%TEMP%\hotgraft` on Windows). |
 
 ## Files
 
@@ -278,4 +308,4 @@ Prints the version of `hgo`.
 |---|---|
 | User cache dir`/hotgraft/` | Extracted agent source, per-program build settings and `hgo patch`'s last objects. Safe to delete. Where there is no user cache directory, `hotgraft-cache-<uid>` in the temp directory. |
 | `hotgraft-*` in the temp directory | One per `hgo run` or `hgo patch`: the dev binary, the objects of the running code and of each patch. Removed when hgo exits, unless it runs with `-work`. |
-| `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`, and one file per `hgo run` for what the program says if it crashes, `<pid of hgo>.crash`. Private to you. Removed when the program exits; `hgo run` also removes what killed programs left. |
+| `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`; for each `hgo run` one for `hgo restart`, `<pid of hgo>.run`, and one file for what the program says if it crashes, `<pid of hgo>.crash`. Private to you. Removed when the program or hgo exits; `hgo run` also removes what killed programs left. |

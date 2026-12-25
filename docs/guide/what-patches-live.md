@@ -71,7 +71,7 @@ A package that a save imports for the first time is loaded, and its `init` runs 
 
 The `init` runs just before the save's other changes take effect. If it calls code of your program that the same save changes, it could keep what the old code says, so hgo restarts: `a new package starts with code that this save changes: config.Get`. hgo finds such calls through functions and methods, but not those through an interface or a function value.
 
-The `init` of a package doesn't run backwards. Removing `import _ "x"` restarts the program. Removing a named import doesn't, although a package can register something as well: restart by hand if that matters.
+The `init` of a package doesn't run backwards. Removing `import _ "x"` restarts the program. Removing a named import doesn't, although a package can register something as well: run [`hgo restart`](cli.md#hgo-restart) if that matters.
 
 ## Globals and state
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -131,6 +132,19 @@ type Response struct {
 	PoolSize int64               `json:"pool_size,omitempty"`
 }
 
+// RunRequest asks an hgo run, at its RunPath, what it runs, and with Restart to
+// build the program and start it again. The answer comes when that is done.
+type RunRequest struct {
+	Restart bool `json:"restart,omitempty"`
+}
+
+// RunResponse is the answer.
+type RunResponse struct {
+	Dir     string `json:"dir"`             // the folder of the package
+	Program int    `json:"program"`         // the process id of the program that runs, or ran last; 0 before the first one
+	Error   string `json:"error,omitempty"` // why the program was not started
+}
+
 // SocketPath is where the agent of process pid listens: a folder only the
 // user can open (see SocketDir).
 func SocketPath(pid int) string {
@@ -143,6 +157,26 @@ func FailurePath(pid int) string {
 	return filepath.Join(socketDir(), fmt.Sprintf("%d.failed", pid))
 }
 
+// RunPath is where hgo run with the process id pid listens, for hgo restart.
+func RunPath(pid int) string {
+	return filepath.Join(socketDir(), fmt.Sprintf("%d.run", pid))
+}
+
+// Runs returns the process ids of the hgo run commands that have a socket. Some
+// may have been killed. SocketDir must have accepted the folder.
+func Runs() []int {
+	ents, _ := os.ReadDir(socketDir())
+	var pids []int
+	for _, e := range ents {
+		if id, ok := strings.CutSuffix(e.Name(), ".run"); ok {
+			if pid, err := strconv.Atoi(id); err == nil {
+				pids = append(pids, pid)
+			}
+		}
+	}
+	return pids
+}
+
 // CrashPath is where a program that hgo run with the process id pid started
 // writes what the runtime prints when it crashes. hgo makes the file, and removes
 // it when the program has ended.
@@ -151,9 +185,9 @@ func CrashPath(pid int) string {
 }
 
 // Sweep removes what processes that were killed left in the socket folder:
-// sockets nobody listens on any more. hgo removes the socket of a program it
-// ran; a program started without hgo run, or an hgo that was killed itself,
-// leaves one. SocketDir must have accepted the folder.
+// sockets nobody listens on any more. hgo removes its own and the socket of a
+// program it ran; a program started without hgo run, or an hgo that was killed
+// itself, leaves one. SocketDir must have accepted the folder.
 func Sweep() {
 	dir := socketDir()
 	ents, err := os.ReadDir(dir)
@@ -163,7 +197,7 @@ func Sweep() {
 	for _, e := range ents {
 		id, kind, _ := strings.Cut(e.Name(), ".")
 		pid, err := strconv.Atoi(id)
-		if err != nil || kind != "sock" && kind != "failed" && kind != "crash" {
+		if err != nil || !slices.Contains([]string{"sock", "failed", "run", "crash"}, kind) {
 			continue
 		}
 		// A process that is just starting has a socket before it listens.
@@ -174,7 +208,7 @@ func Sweep() {
 		if kind == "crash" && running(pid) {
 			continue
 		}
-		if kind == "sock" {
+		if kind == "sock" || kind == "run" {
 			c, err := net.DialTimeout("unix", path, time.Second)
 			if err == nil {
 				c.Close()

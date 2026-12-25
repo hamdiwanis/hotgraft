@@ -46,6 +46,8 @@ func TestSweep(t *testing.T) {
 	}
 	socket("1.sock", false) // left by a killed program
 	socket("3.sock", true)  // in use
+	socket("6.run", false)
+	socket("7.run", true)
 	file("4.failed")
 	mine := filepath.Base(CrashPath(os.Getpid())) // of an hgo that runs for long
 	file(mine)
@@ -71,7 +73,7 @@ func TestSweep(t *testing.T) {
 	for _, e := range ents {
 		left = append(left, e.Name())
 	}
-	want := []string{"2.sock", "3.sock", "5.failed", "99999998.crash", mine, "notes.txt", "x.sock"}
+	want := []string{"2.sock", "3.sock", "5.failed", "7.run", "99999998.crash", mine, "notes.txt", "x.sock"}
 	slices.Sort(want)
 	if !slices.Equal(left, want) {
 		t.Errorf("left %v, want %v", left, want)

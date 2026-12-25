@@ -17,6 +17,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - `hgo run -debug` builds the program and its patches without optimizations, so that a debugger finds every variable. `hgo patch -debug` patches a program built that way.
 - A restart builds first. The old program runs until the new one is ready, instead of being gone for the whole build. If the build fails, it goes on, and the next save tries again. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#output)
 - When the program crashes, by a panic for example, hgo stays, says so, and starts it again with the next save. It used to exit. Without a terminal and without `-json`, as in CI, it still exits with the program's exit code, and so it does for a program that ends in any other way. `-json` has a new event for it, `crashed`. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#stopping-and-exit-codes)
+- `hgo restart`, in another terminal, makes `hgo run` build the program and start it again, also after a crash or a build that failed. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#hgo-restart)
 - A page about [debugging](https://hamdiwanis.github.io/hotgraft/guide/debugging): how to attach, what a debugger sees of a patched program, and what it doesn't.
 
 ### Fixed

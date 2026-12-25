@@ -12,6 +12,9 @@
 //	    -funcs, changed functions are found by comparing with the last object
 //	    patched into that process.
 //
+//	hgo restart [DIR|PID]
+//	    Make an hgo run build its program and start it again.
+//
 // hgo run adds the agent to the program's dev build itself. For hgo patch,
 // the program must import github.com/hamdiwanis/hotgraft/agent and be built
 // with -gcflags=all=-l -ldflags=-checklinkname=0. With -debug the program and
@@ -35,6 +38,8 @@ func main() {
 		err = runCmd(os.Args[2:])
 	case "patch":
 		err = patchCmd(os.Args[2:])
+	case "restart":
+		err = restartCmd(os.Args[2:])
 	case "version", "-version", "--version":
 		fmt.Println("hgo", version())
 		return
@@ -64,6 +69,7 @@ func usage() {
 %s
   hgo run [flags] PKG [ARGS...]     build and run PKG, patching it on every save
   hgo patch -pid PID [flags] PKG    patch a running program once
+  hgo restart [DIR|PID]             build and start the program of an hgo run again
   hgo version                       print the version
 
 %s

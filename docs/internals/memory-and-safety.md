@@ -43,6 +43,8 @@ Anyone who can connect to the agent can load code into your program. The socket 
 
 On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting, and removes the socket when the program exits. Sockets that killed programs left behind are removed by the next `hgo run`. The file that a crash is written to is in the same folder, mode `0600`, and removed in the same way.
 
+So is the socket on which `hgo run` listens for `hgo restart`. All that it takes is a request to say what hgo runs, and one to build and start it again: no command, path or argument.
+
 ## Development only
 
 Dev builds run without inlining, which makes them slower than release builds, and they let the agent load code. Don't ship them, and don't run the agent in production. A program that imports the agent can switch it off with `HOTGRAFT=off`.

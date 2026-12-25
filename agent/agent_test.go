@@ -602,7 +602,7 @@ func TestServeErrors(t *testing.T) {
 	flaky := &flakyListener{Listener: ln}
 	flaky.failures.Store(5)
 	served := make(chan bool)
-	go func() { serve(flaky); close(served) }()
+	go func() { proto.Serve(flaky, Apply); close(served) }()
 
 	c, err := net.Dial("unix", ln.Addr().String())
 	if err != nil {
@@ -618,7 +618,7 @@ func TestServeErrors(t *testing.T) {
 	select {
 	case <-served:
 	case <-time.After(30 * time.Second):
-		t.Error("serve did not return when the listener was closed")
+		t.Error("Serve did not return when the listener was closed")
 	}
 }
 

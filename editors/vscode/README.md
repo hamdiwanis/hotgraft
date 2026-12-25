@@ -16,7 +16,7 @@ The extension is new and in no marketplace. [Package it from this folder](#insta
 |---|---|
 | **hotgraft: Start hgo** | Runs the main package in the folder of the open file or in the workspace folder. If neither has one, it looks in the whole workspace. It asks if there are several. |
 | **hotgraft: Stop hgo** | Stops the program and hgo. A second time, it doesn't wait for the program. |
-| **hotgraft: Restart hgo** | Stops and starts the same package, with the settings as they are now. The program's state is lost. |
+| **hotgraft: Restart hgo** | Stops and starts the same package, with the settings as they are now. The program's state is lost. To start only the program again, run `hgo restart` in a terminal: the old one then goes on until the new one is built. |
 | **hotgraft: Show Output** | What hgo and the program print. A click on the status bar item does the same. |
 
 ## Settings

@@ -13,12 +13,9 @@ package agent
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
-	"net"
 	"os"
 	"runtime"
 	"slices"
@@ -70,59 +67,14 @@ func init() {
 		return
 	}
 	crashOutput()
-	path := proto.SocketPath(os.Getpid())
-	// Left by a killed process that had the same id.
-	_ = os.Remove(path)
-	_ = os.Remove(proto.FailurePath(os.Getpid()))
-	ln, err := net.Listen("unix", path)
-	if err == nil {
-		err = os.Chmod(path, 0o600)
-	}
+	_ = os.Remove(proto.FailurePath(os.Getpid())) // left by a killed process that had the same id
+	ln, err := proto.Listen(proto.SocketPath(os.Getpid()))
 	if err != nil {
-		if ln != nil {
-			ln.Close()
-		}
 		fmt.Fprintln(os.Stderr, "hotgraft: agent disabled:", err)
 		_ = os.WriteFile(proto.FailurePath(os.Getpid()), []byte(err.Error()), 0o600)
 		return
 	}
-	go serve(ln)
-}
-
-func serve(ln net.Listener) {
-	var wait time.Duration
-	for {
-		c, err := ln.Accept()
-		if errors.Is(err, net.ErrClosed) {
-			return
-		}
-		if err != nil {
-			// The program may be out of file descriptors for now. hgo is in
-			// the queue and can wait for one.
-			wait = min(max(2*wait, 5*time.Millisecond), 250*time.Millisecond)
-			time.Sleep(wait)
-			continue
-		}
-		wait = 0
-		go func() {
-			defer c.Close()
-			var req proto.Request
-			if err := json.NewDecoder(c).Decode(&req); err != nil {
-				return
-			}
-			_ = json.NewEncoder(c).Encode(Apply(req))
-			// Close only once hgo has read the response and hung up. The
-			// decoder can leave bytes unread (the newline after the
-			// request), and on Windows closing a socket with unread data
-			// resets the connection, which can discard the response
-			// before hgo reads it.
-			if uc, ok := c.(*net.UnixConn); ok {
-				_ = uc.CloseWrite()
-			}
-			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-			_, _ = io.Copy(io.Discard, c)
-		}()
-	}
+	go proto.Serve(ln, Apply)
 }
 
 // Apply loads the requested functions and redirects the host's copies to

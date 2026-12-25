@@ -2,13 +2,17 @@
 
 ## My edit didn't change anything
 
-- **Is the code still running in an old frame?** A function that never returns (a `for` loop in `main`, say) keeps running its old body. Move the loop body into a function. See [When does new code run?](what-patches-live.md#when-does-new-code-run)
+- **Is the code still running in an old frame?** A function that never returns (a `for` loop in `main`, say) keeps running its old body. Move the loop body into a function, or run [`hgo restart`](cli.md#hgo-restart). See [When does new code run?](what-patches-live.md#when-does-new-code-run)
 - **Did hgo print `saved, no function bodies changed`?** The edit compiled to the same code, for example a comment or an unused value.
 - **Did another package of the same save fail to compile?** A save is applied whole or not at all. Fix the error and save again: the edits of the failed save are applied with the next one.
 - **Did hgo say that closures keep their old code?** Closures that existed before the patch can't run code that captures other variables. See [Closures](what-patches-live.md#closures).
 - **Is the file in a watched package?** hgo watches the packages of your module or workspace that the program imports. The `watching ... N packages` line says how many.
 - **Is it not a Go file?** hgo restarts the program for files that a watched package embeds with `//go:embed`. It doesn't watch others, such as templates the program reads from disk: the program has to read them again itself. See [Embedded files](projects.md#embedded-files).
 - **Is the program built by hgo?** A program started any other way isn't watched. Use `hgo run`, or `hgo patch`.
+
+## `no hgo run is running`
+
+`hgo restart` finds an `hgo run` of the same user, by its socket in a [private folder](cli.md#files). Where that is depends on `XDG_RUNTIME_DIR` and `TMPDIR`: they have to be the same in both terminals. For a program in a container, run `hgo restart` in the container.
 
 ## `program exited before the agent started`
 

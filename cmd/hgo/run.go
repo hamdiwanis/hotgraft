@@ -99,6 +99,8 @@ func runCmd(args []string) error {
 	if !signal.Ignored(syscall.SIGHUP) { // it is under nohup
 		signal.Notify(r.sigs, syscall.SIGHUP) // the terminal was closed
 	}
+	r.control = newControl(dir)
+	defer r.control.close()
 	if err := r.start(); err != nil {
 		var in interrupted
 		if errors.As(err, &in) {
@@ -131,6 +133,9 @@ func runCmd(args []string) error {
 			return r.stop(sig)
 		case err := <-r.hook.finishes():
 			r.hook.finished(err)
+			continue
+		case <-r.control.requests():
+			r.asked()
 			continue
 		case <-time.After(r.watch.interval(*poll)):
 		}
@@ -539,6 +544,7 @@ func (r *runner) failed(err error) {
 	if err == errEnded {
 		return // so does this
 	}
+	r.control.failed(err)
 	if r.app != nil {
 		// What ended the build may have ended the program too, as Ctrl-C does.
 		select {
@@ -645,6 +651,7 @@ type runner struct {
 	seen            map[string]string // the state of dirs that was built or patched last
 	sigs            chan os.Signal
 	hook            *hook // -on-patch; nil without it, and until the program first ran
+	control         *control
 }
 
 // exited returns a channel that is closed when the program that runs has ended.
@@ -946,6 +953,7 @@ func (r *runner) startOnce() error {
 	if len(wrote) > 0 {
 		warn("changed while the program started, which does not count as a save: %s", few(wrote))
 	}
+	r.control.started(app.cmd.Process.Pid)
 	r.hook.live(change{restarted: true, pid: app.cmd.Process.Pid})
 	return nil
 }

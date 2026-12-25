@@ -3,12 +3,20 @@
 package e2e
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
 var buildingLine = regexp.MustCompile(`^hgo › building`)
@@ -171,4 +179,118 @@ func init() {
 		t.Fatalf("%s %s, want a restart", v, detail)
 	}
 	step(t, s, "after it", prog("B"), Restart, "{B:0}")
+}
+
+// hgoRestart runs hgo restart in dir, which has to succeed or to fail.
+func hgoRestart(t *testing.T, s *Session, dir string, ok bool, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	c := exec.CommandContext(ctx, hgo(t), append([]string{"restart"}, args...)...)
+	c.Dir, c.Env = dir, env()
+	out, err := c.CombinedOutput()
+	if (err == nil) != ok {
+		t.Fatalf("hgo restart %q: %v\n%s\nhgo run:\n%s", args, err, out, s.Log())
+	}
+	return string(out)
+}
+
+// TestRestartUnseen: hgo restart gets what was saved before, and one build is
+// enough for it, if hgo run has not seen the save yet.
+func TestRestartUnseen(t *testing.T) {
+	s := startCrashing(t, "-json", "-poll", "1h")
+	nextEvent(t, s, "building")
+	nextEvent(t, s, "watching")
+	save(t, s, crashing(`"v2"`, ""))
+	hgoRestart(t, s, s.dir, true)
+	for _, e := range []string{"restarting", "building", "watching"} {
+		nextEvent(t, s, e)
+	}
+	s.waitServing()
+	if got := s.Body("/"); got != "v2\n" {
+		t.Errorf("the page is %q, want v2", got)
+	}
+}
+
+// TestRestartCommand: hgo restart, from another terminal than hgo run's.
+func TestRestartCommand(t *testing.T) {
+	s := startCrashing(t, "-json")
+	next := func(want ...string) (last event) {
+		t.Helper()
+		for _, w := range want {
+			last = nextEvent(t, s, w)
+		}
+		return last
+	}
+	restart := func(dir string, ok bool, args ...string) string {
+		t.Helper()
+		return hgoRestart(t, s, dir, ok, args...)
+	}
+	again := func(out string, pid int) {
+		t.Helper()
+		if want := fmt.Sprintf(" · pid %d\n", pid); !strings.HasSuffix(out, want) {
+			t.Errorf("hgo restart: %q, want %q at the end", out, want)
+		}
+	}
+	first := next("building", "watching").PID
+
+	out := restart(s.dir, true)
+	e := next("restarting")
+	if want := []string{"asked for with hgo restart"}; !slices.Equal(e.Reasons, want) {
+		t.Errorf("reasons: %q, want %q", e.Reasons, want)
+	}
+	pid := next("building", "watching").PID
+	if again(out, pid); pid == first {
+		t.Error("the same process as before")
+	}
+	other := t.TempDir()
+	out = restart(other, true, strconv.Itoa(pid)) // the program
+	again(out, next("restarting", "building", "watching").PID)
+	out = restart(other, true, strconv.Itoa(s.cmd.Process.Pid)) // its hgo
+	pid = next("restarting", "building", "watching").PID
+	again(out, pid)
+	if out := restart(other, false); !strings.Contains(out, fmt.Sprintf("hgo restart %d ", pid)) {
+		t.Errorf("where no hgo runs, it does not say how to name the one there is:\n%s", out)
+	}
+
+	// Nothing runs after a crash.
+	s.waitServing()
+	s.Get("/panic")
+	next("crashed", "exited", "waiting")
+	again(restart(s.dir, true), next("building", "watching").PID)
+
+	// The program goes on if the new one does not build. Then the next save
+	// makes up for it, or the next hgo restart.
+	save(t, s, crashing(`undefined+"v2"`, ""))
+	next("compile_error")
+	if out := restart(s.dir, false); !strings.Contains(out, "build failed") {
+		t.Errorf("of code that does not build:\n%s", out)
+	}
+	next("restarting", "building", "compile_error")
+	if got := s.Body("/"); got != "v1\n" {
+		t.Errorf("after a build that failed, the page is %q", got)
+	}
+	save(t, s, crashing(`"v2"`, ""))
+	next("restarting", "building", "watching")
+
+	// One that is asked for during a build gets the program of that build.
+	save(t, s, crashing(`"v3"`, "var state struct{ A int }\n"))
+	next("patched")
+	save(t, s, crashing(`"v4"`, "var state struct{ B int }\n"))
+	next("restarting", "building")
+	again(restart(s.dir, true), next("watching").PID)
+	s.waitServing()
+	if got := s.Body("/"); got != "v4\n" {
+		t.Errorf("the page is %q, want v4", got)
+	}
+	select {
+	case l := <-s.events:
+		t.Errorf("another restart: %s", l)
+	case <-time.After(2 * time.Second):
+	}
+
+	s.stop()
+	if _, err := os.Stat(proto.RunPath(s.cmd.Process.Pid)); err == nil {
+		t.Error("the socket of hgo run is left")
+	}
 }
