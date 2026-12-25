@@ -10,6 +10,9 @@ import "github.com/hamdiwanis/hotgraft/internal/goloader/x86asm"
 //	CALL runtime.morestack_noctxt(SB)
 //	MOVQ 8(SP), AX   // reload them
 //	JMP  entry
+//
+// Before the JMP there can be a NOP, so that it does not cross a 32-byte
+// boundary, which some CPUs run slowly.
 func findStub(entry uintptr) (s stub, ok bool) {
 	// The prologue's first conditional branch (JLS, or JCS for a huge
 	// frame) goes to the stub. Anything else first, such as the jump an
@@ -57,7 +60,7 @@ func findStub(entry uintptr) (s stub, ok bool) {
 		case x86asm.RET:
 			return stub{}, false
 		default:
-			if s.lo != 0 {
+			if s.lo != 0 && inst.Op != x86asm.NOP {
 				s.reloads = append(s.reloads, string(code(pc, inst.Len)))
 			}
 		}
