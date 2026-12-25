@@ -104,6 +104,15 @@ The tests of the VS Code extension run on Linux, macOS and Windows with one Go v
 
 When there is a release candidate of the next Go version, a separate job runs the same tests with it on Linux (amd64 and arm64), macOS arm64 and Windows amd64. A failure there does not fail a pull request, since the candidate may be at fault, but it does fail the weekly run.
 
+## In an emulator
+
+Without the hardware, Wine runs the Windows tests on Linux, and qemu's user mode the arm64 ones, with `binfmt_misc` to start the programs that `hgo` builds. That finds most mistakes before a push. It does not replace CI on real machines:
+
+- Neither shows a missing flush of the instruction cache, or what a core sees of another one's writes without it. `TestFlushThunksFirst` checks the order of the steps instead.
+- qemu's user mode has no `ptrace`, so nothing with a debugger runs there. Version 8.2 can hang when a program starts another one; 11.0 did not.
+- Wine (9.0 and 12.0-rc3) has no Unix-domain sockets, which `hgo` needs to talk to the agent. It takes a copy of Go whose `net` package sends them over TCP. Wine 9.0 also reports symbolic links as made that are not there, which fails `TestVendorWorkspace` and `TestVendorWorkspaceReload`, and doesn't tell Go 1.28 what it asks before it preempts a goroutine: a program with a goroutine in a tight loop hangs there. Wine 12 does.
+- There is no such thing for macOS. `go vet` with `GOOS=darwin` checks the types, and needs a C compiler for macOS with cgo on.
+
 ## Third-party programs
 
 Two open-source programs run under `hgo` exactly as published, with `git status` clean throughout:
