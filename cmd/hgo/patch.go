@@ -138,6 +138,7 @@ type session struct {
 	blank      []string                  // packages the running code imports as _ for what their init does
 	methods    methodSets                // for hgo patch; hgo run has one for all packages
 	interrupts <-chan os.Signal          // signals for hgo run: they end a wait for the agent
+	debugInfo  *debugInfo                // nil without hgo run -debug; shared by its sessions
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -304,6 +305,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	s.importPath, s.pkgPath, s.imports, s.api = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api
 	s.captures, s.leaks = c.res.Captures, c.res.Leaks
 	s.asm, s.added, s.blank = c.res.Asm, false, c.blank
+	s.debugInfo.changed(s.pkgPath, s.base)
 	if s.sigs == nil {
 		s.sigs = map[string]string{}
 	}
@@ -525,7 +527,7 @@ func (c *compiled) names(d *diff.Result) []string {
 func (s *session) send(req proto.Request, edits []edit) (*proto.Response, error) {
 	var files map[string]string
 	added := map[string]bool{}
-	req.Instance = *s.instance
+	req.Instance, req.Debug = *s.instance, s.debugInfo.works()
 	for round := 0; ; round++ {
 		resp, err := send(s.pid, req, s.interrupts)
 		if err != nil {
@@ -536,6 +538,7 @@ func (s *session) send(req proto.Request, edits []edit) (*proto.Response, error)
 				detail("agent " + st)
 			}
 		}
+		s.debugInfo.patched(req, resp)
 		switch {
 		case len(resp.Breakpoints) > 0:
 			return nil, &breakpointError{resp.Breakpoints}

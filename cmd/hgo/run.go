@@ -145,6 +145,7 @@ func runCmd(args []string) error {
 			r.restartNow("the program replaced itself (exec) and runs without the earlier patches")
 			continue
 		}
+		r.updateDebugInfo()
 		cur := r.watch.snapshot(r.dirs)
 		if !r.lookAtEmbeds(r.poll) && maps.Equal(cur, r.seen) {
 			continue
@@ -258,6 +259,7 @@ func (r *runner) patch(dirs []string) {
 		for _, c := range w.all {
 			c.res.Captures()
 		}
+		r.updateDebugInfo()
 		if !r.flags.on("work") {
 			os.RemoveAll(out)
 		}
@@ -656,7 +658,7 @@ func (r *runner) add(own map[string]string) {
 			continue
 		}
 		r.added++
-		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, instance: &r.app.instance, dir: d, builder: r.builder, importPath: pkg, added: true, interrupts: r.sigs,
+		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, instance: &r.app.instance, dir: d, builder: r.builder, importPath: pkg, added: true, interrupts: r.sigs, debugInfo: r.debugInfo,
 			base: filepath.Join(r.tmp, fmt.Sprintf("added-%d.o", r.added))}
 		r.pending[d] = true
 		r.dirs = append(r.dirs, d)
@@ -811,6 +813,8 @@ type runner struct {
 	dev             *devBuild
 	flags           *buildFlags         // the user's
 	built           bool                // go build ran before
+	debugInfo       *debugInfo          // of app; nil without -debug, and if it doesn't work
+	builds          int                 // so far, also those that failed
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
 	methods         methodSets          // changed since the program started
@@ -953,7 +957,8 @@ func (e interrupted) exitCode() exitCode {
 func (r *runner) build(out string) error {
 	step("building %s", relDir(r.dir))
 	emit("building", buildingEvent{relDir(r.dir), r.dir})
-	args := slices.Concat([]string{"build", "-gcflags=all=" + r.flags.gcflags(), r.flags.ldflags()}, r.dev.Flags, r.flags.building(!r.built), []string{"-o", out, "."})
+	r.builds++
+	args := slices.Concat([]string{"build", "-gcflags=all=" + r.flags.gcflags(), r.flags.ldflags() + r.debugInfoFlags()}, r.dev.Flags, r.flags.building(!r.built), []string{"-o", out, "."})
 	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
 	var output bytes.Buffer
@@ -1076,6 +1081,7 @@ func (r *runner) startOnce() error {
 		return errSaved
 	}
 	r.embeds.remember()
+	info := r.prepareDebugInfo(out, own) // while the old program goes on
 
 	select {
 	case <-r.exited():
@@ -1093,6 +1099,8 @@ func (r *runner) startOnce() error {
 			return err
 		}
 	}
+	r.debugInfo.remove()
+	r.debugInfo = info
 	app, err := startProcess(r.bin, r.args, r.outlives)
 	if err != nil {
 		return err
@@ -1115,6 +1123,7 @@ func (r *runner) startOnce() error {
 	if err != nil {
 		return err
 	}
+	r.debugInfoStarted(app)
 	if err := r.waitForAgent(app); err != nil {
 		return err
 	}

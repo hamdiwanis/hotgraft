@@ -143,6 +143,9 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.Steps = append(resp.Steps, fmt.Sprintf("%6dµs ", time.Since(t0).Microseconds())+fmt.Sprintf(format, args...))
 	}
 
+	if req.View != nil {
+		return show(req.View)
+	}
 	if hostSyms == nil {
 		syms := make(map[string]uintptr)
 		if err := goloader.RegSymbol(syms); err != nil {
@@ -325,6 +328,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return fail(fmt.Errorf("load: %w", err))
 	}
 	modules = append(modules, mod)
+	var jumps []trampoline.Jump
+	var left []string // functions with breakpoints in the old code
+	if req.Debug {
+		defer func() { resp.Loaded = whereabouts(mod, jumps, left, resp.OK) }()
+	}
 	for _, pkg := range needInit {
 		initedPkgs[pkg] = true
 		step("initialized %s (new to this process)", pkg)
@@ -356,7 +364,6 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 
-	var jumps []trampoline.Jump
 	for _, f := range funcs {
 		to := mod.Syms[f]
 		if to == 0 {
@@ -366,6 +373,9 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 		for _, from := range targets[f] {
 			jumps = append(jumps, trampoline.Jump{From: from, To: to})
+		}
+		if req.Debug && slices.ContainsFunc(targets[f], trampoline.HasBreakpoint) {
+			left = append(left, f)
 		}
 	}
 	// All of them or none, and in one moment.
