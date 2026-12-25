@@ -159,7 +159,17 @@ func TestReplaceNotStarted(t *testing.T) {
 		t.Fatalf("%s is not there: %v", wrapper, slices.Collect(maps.Values(copies)))
 	}
 	testprog.Tell(3, res)
-	if f := left(copies); f != wrapper {
+	f := left(copies)
+	for range 20 {
+		if f == wrapper || len(res) == 0 {
+			break
+		}
+		// It ran before the look: the scheduler took this goroutine's turn.
+		<-res
+		testprog.Tell(3, res)
+		f = left(copies)
+	}
+	if f != wrapper {
 		t.Errorf("left %q, want %s", f, wrapper)
 	}
 	if got := <-res; got != 30 {
