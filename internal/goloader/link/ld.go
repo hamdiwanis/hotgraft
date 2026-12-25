@@ -98,9 +98,11 @@ type Linker struct {
 	CUOffset           int32
 	AdaptedOffset      bool
 
-	// Hotgraft additions, see hosttypes.go.
+	// Hotgraft additions, see hosttypes.go and methods.go.
 	useHostTypes bool
 	itabs        map[[2]uintptr]*itab // the runtime's, by type and interface
+	walk         *typeWalk
+	fills        []fill
 	missing      []string // symbols to look for in other packages
 }
 
@@ -664,6 +666,9 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 		if err = linker.relocate(codeModule, symbolMap, symPtr); err == nil {
 			if err = linker.buildModule(codeModule, symbolMap, symPtr); err == nil {
 				MakeThreadJITCodeExecutable(uintptr(codeModule.codeBase), codeSeg.maxLen)
+				if err = linker.fillMethods(symbolMap, symPtr); err != nil {
+					return nil, err
+				}
 				if err = linker.doInitialize(symPtr, symbolMap); err == nil {
 					return codeModule, err
 				}

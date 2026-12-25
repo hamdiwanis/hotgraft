@@ -13,6 +13,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Constants, including ones used by other packages (the packages that import it are recompiled and patched too) | <span class="chip live">live</span> |
 | New functions, including one called from another package in the same save | <span class="chip live">live</span> |
 | Editing a function an earlier patch added | <span class="chip live">live</span> |
+| Using a type in a new way: printing it, passing it as an interface, calling a method that nothing called before | <span class="chip live">live</span> |
 | New methods with a pointer receiver, unless [something looks for them](#methods-and-interfaces) | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |

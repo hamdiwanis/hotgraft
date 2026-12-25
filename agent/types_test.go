@@ -12,6 +12,35 @@ import (
 // These tests patch in code that uses types of the program in ways the
 // program itself does not.
 
+// The linker leaves out methods that the program cannot call. A patch can.
+func TestApplyPrunedMethods(t *testing.T) {
+	in := &testprog.Invoice{Total: testprog.Money{Cents: 1234}, Lines: []testprog.Money{{Cents: 5}}}
+	const old = "return fmt.Sprint(in.Total.Cents, len(in.Lines))"
+	for _, tc := range []struct{ name, body, decls, want string }{
+		{"called on a value", `return in.Total.String()`, "", "$12.34"},
+		{"converted to an interface", `return fmt.Sprint(in.Total)`, "", "$12.34"},
+		{"in a struct that is converted", `return fmt.Sprintf("%v", *in)`, "", "{$12.34 [$0.05]}"},
+		{"not exported", `return fmt.Sprint(interface{ add(int16) uint8 }(&Money{}).add(3), any(&in.Total).(adder).add(0))`,
+			"type adder interface{ add(int16) uint8 }", "1 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patch(t, "Show", old+" }", tc.body+" }\n"+tc.decls)
+			for range 3 {
+				if got := testprog.Show(in); got != tc.want {
+					t.Fatalf("got %q, want %q", got, tc.want)
+				}
+				runtime.GC()
+			}
+		})
+	}
+	// The method in the program's descriptor is one that patches change.
+	patch(t, "Show", old, "return fmt.Sprint(in.Total)")
+	patch(t, "Money.String", `"$%d.%02d"`, `"%d,%02d EUR"`)
+	if got := testprog.Show(in); got != "12,34 EUR" {
+		t.Errorf("after a patch of the method: %q", got)
+	}
+}
+
 // Functions can declare types of the same name.
 func TestApplyLocalTypes(t *testing.T) {
 	first, _ := testprog.First(nil)

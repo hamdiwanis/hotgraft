@@ -62,6 +62,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 			return nil, nil, err
 		}
 	}
+	if err := linker.completeTypes(symPtr); err != nil {
+		return nil, nil, err
+	}
 	// uninitialized reports whether pkg has init work that never ran here.
 	// A package linked into the host was initialized at startup (the host
 	// may still lack its ..inittask symbol, which the linker drops when
@@ -111,6 +114,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 				needInit = append(needInit, pkg)
 			}
 		}
+	}
+	if err := linker.completeTypes(symPtr); err != nil { // for the init tasks
+		return nil, nil, err
 	}
 	if maps := linker.leftOutMaps(needInit); len(maps) > 0 {
 		return nil, nil, &LeftOutMaps{maps}

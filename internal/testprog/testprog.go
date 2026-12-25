@@ -202,6 +202,21 @@ func leaf() int { return step() }
 
 func step() int { return 1 }
 
+// Nothing here converts a Money to an interface or calls a method through
+// one, so the linker leaves the methods out.
+type Money struct{ Cents int }
+
+func (m Money) String() string { return fmt.Sprintf("$%d.%02d", m.Cents/100, m.Cents%100) }
+
+func (m *Money) add(cents int16) uint8 { m.Cents += int(cents); return 1 }
+
+type Invoice struct {
+	Total Money
+	Lines []Money
+}
+
+func Show(in *Invoice) string { return fmt.Sprint(in.Total.Cents, len(in.Lines)) }
+
 // First and Second each have a type row, the same to reflect.
 func First(v any) (any, string) {
 	type row struct{ n int }

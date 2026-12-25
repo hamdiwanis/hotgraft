@@ -26,6 +26,9 @@ import (
 // hostTypes are the types of the running program. RegSymbol sets it.
 var hostTypes struct {
 	byHash map[uint32][]*_type
+	// whole are the types whose methods are all there, and those of every
+	// type that reflection can reach from them (see methods.go).
+	whole map[*_type]bool
 }
 
 // typeHash is the hash the compiler puts in the descriptor of the type with
@@ -41,6 +44,7 @@ func typeHash(name string) uint32 {
 // and those they refer to.
 func registerHostTypes(symPtr map[string]uintptr) {
 	hostTypes.byHash = map[uint32][]*_type{}
+	hostTypes.whole = map[*_type]bool{}
 	seen := map[*_type]bool{}
 	var visit func(t *_type)
 	visit = func(t *_type) {

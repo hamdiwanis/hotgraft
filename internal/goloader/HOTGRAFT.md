@@ -72,6 +72,11 @@ Go 1.28 release candidate.
   their string, as cmd/link does. `reflect` finds the types it is asked to make
   with a binary search, and made another if it missed. A type that it had made
   before a patch brought it is refused (`RestartError`).
+- `link/methods.go`, `mmap/unprotect_*.go`: methods that cmd/link left out of
+  the host, and that the patch makes callable, are loaded and entered in the
+  host's descriptors and itabs, by the rules of cmd/link's `deadcode.go`. Those
+  entries lead to code in the pool, as offsets from the start of the host's
+  code; for func types new to the host its `typemap` is used.
 - `link/linkname.iface.1.23.go`: `itabLock` points at the runtime's own lock
   and `itabTablePtr` at the runtime's `itabTable` variable. Upstream copied
   the lock word (so `itabAdd` ran under a private lock, racing `getitab`) and
