@@ -35,6 +35,7 @@ func (linker *Linker) readObj(file, pkgPath string) error {
 
 	pkg.AddCgoFuncs(linker.CgoFuncs)
 	linker.Packages[pkg.PkgPath] = &pkg
+	linker.order = append(linker.order, pkg.PkgPath)
 	return nil
 }
 
@@ -42,7 +43,11 @@ func (linker *Linker) resolveSymbols() {
 	for _, pkg := range linker.Packages {
 		pkg.AddSymIndex(linker.CgoFuncs)
 	}
-	for _, pkg := range linker.Packages {
+	// hotgraft: in the order they were read, the first one last. Of symbols
+	// that several packages define, it was a random one's that counted.
+	order := append(linker.order[1:len(linker.order):len(linker.order)], linker.order[0])
+	for _, path := range order {
+		pkg := linker.Packages[path]
 		pkg.ResolveSymbols(linker.Packages, linker.ObjSymbolMap, linker.CUOffset)
 		pkg.GoArchive = nil
 		pkg.Syms = nil

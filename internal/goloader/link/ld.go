@@ -64,9 +64,16 @@ type CodeModule struct {
 	Globals   map[string]uintptr
 	// Types holds the type descriptors and itabs placed in this module (a
 	// hotgraft addition), for the same reason: a type a later patch loads
-	// again would be a different type to the runtime.
+	// again would be a different type to the runtime. Weak ones stay out
+	// (see isTypelink).
 	Types     map[string]uintptr
-	stringMap map[string]*string
+	typeOffs  map[uintptr]typeOff // see offsetOf (a hotgraft addition)
+	// Filled is a hotgraft addition: types of the program have methods in
+	// this module now (see methods.go).
+	Filled bool
+	// Values holds the initial values of variables of the host (a hotgraft
+	// addition, see ValueOf), by the variable's name.
+	Values    map[string]uintptr
 	module    *moduledata
 }
 
@@ -86,17 +93,24 @@ type Linker struct {
 	SymMap             map[string]*obj.Sym
 	ObjSymbolMap       map[string]*obj.ObjSymbol
 	NameMap            map[string]int
-	StringMap          map[string]*string
 	CgoImportMap       map[string]*obj.CgoImport
 	CgoFuncs           map[string]int
 	UnImplementedTypes map[string]map[string]int
 	Filetab            []uint32
 	Funcs              []*_func
 	Packages           map[string]*obj.Pkg
+	order              []string // hotgraft: the keys of Packages as they were read
 	Arch               *sys.Arch
 	ExtraData          int
 	CUOffset           int32
 	AdaptedOffset      bool
+
+	// Hotgraft additions, see hosttypes.go and methods.go.
+	useHostTypes bool
+	itabs        map[[2]uintptr]*itab // the runtime's, by type and interface
+	walk         *typeWalk
+	fills        []fill
+	missing      []string // symbols to look for in other packages
 }
 
 // initialize Linker
@@ -105,7 +119,6 @@ func initLinker() *Linker {
 		SymMap:             make(map[string]*obj.Sym),
 		ObjSymbolMap:       make(map[string]*obj.ObjSymbol),
 		NameMap:            make(map[string]int),
-		StringMap:          make(map[string]*string),
 		CgoImportMap:       make(map[string]*obj.CgoImport),
 		CgoFuncs:           make(map[string]int),
 		UnImplementedTypes: make(map[string]map[string]int),
@@ -172,11 +185,10 @@ func (linker *Linker) adaptSymbolOffset(codeModule *CodeModule) {
 			offset := 0
 			switch sym.Kind {
 			case symkind.SNOPTRDATA, symkind.SRODATA, symkind.SNOPTRDATAFIPS, symkind.SRODATAFIPS:
-				if isTypeName(sym.Name) {
+				if isTypelink(sym) {
 					offset += segment.dataLen
 				} else if isItabName(sym.Name) {
 					offset += segment.dataLen + segment.noPtrTypeDataLen
-				} else if isStringTypeName(sym.Name) {
 				} else {
 					offset += segment.dataLen + segment.noPtrTypeDataLen + segment.noPtrItabDataLen
 				}
@@ -215,8 +227,9 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 	if symbol, ok := linker.SymMap[name]; ok && symbol.Offset != constants.InvalidOffset {
 		return symbol, nil
 	}
+	linker.fromHost(name, symPtr)
 	objsym := linker.ObjSymbolMap[name]
-	symbol = &obj.Sym{Name: objsym.Name, Kind: objsym.Kind, Type: objsym.Type}
+	symbol = &obj.Sym{Name: objsym.Name, Kind: objsym.Kind, Type: objsym.Type, Weak: objsym.Weak}
 	linker.SymMap[symbol.Name] = symbol
 	if symPtr != nil {
 		if _, ok := symPtr[name]; ok {
@@ -230,6 +243,11 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		linker.Code = append(linker.Code, objsym.Data...)
 		if isX86_64(linker.Arch.Name) {
 			obj.MarkReloc(objsym.Data, objsym.Reloc, symbol.Offset, linker.Arch.Name)
+			// hotgraft: INT3s, which the Go linker fills up with too. They are
+			// room for a longer jump at the function's end, without which the
+			// next patch may not get at a function that is called all the time
+			// (internal/trampoline/reroute_amd64.go).
+			linker.Code = append(linker.Code, 0xCC, 0xCC, 0xCC)
 		}
 		expandFunc(linker, objsym, symbol)
 		if len(linker.Code)-symbol.Offset < minfunc {
@@ -245,7 +263,7 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		linker.Data = append(linker.Data, objsym.Data...)
 		bytearrayAlign(&linker.Data, constants.PtrSize)
 	case symkind.SNOPTRDATA, symkind.SRODATA, symkind.SNOPTRDATAFIPS, symkind.SRODATAFIPS:
-		if isTypeName(symbol.Name) {
+		if isTypelink(symbol) {
 			//golang 1.27 remove moduledata.typelink, store all type symbols together
 			symbol.Offset = len(linker.NoPtrTypeData)
 			linker.NoPtrTypeData = append(linker.NoPtrTypeData, objsym.Data...)
@@ -255,14 +273,11 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 			symbol.Offset = len(linker.NoPtrItabData)
 			linker.NoPtrItabData = append(linker.NoPtrItabData, objsym.Data...)
 			bytearrayAlign(&linker.NoPtrItabData, constants.PtrSize)
-		} else if isStringTypeName(symbol.Name) {
-			//because golang string assignment is pointer assignment, so store go.string constants in heap.
-			symbol.Offset = 0
-			data := make([]byte, len(objsym.Data))
-			copy(data, objsym.Data)
-			stringVal := string(data)
-			linker.StringMap[symbol.Name] = &stringVal
 		} else {
+			// hotgraft: string constants too. Upstream puts them on the heap, to
+			// outlive the module. That is too far away for the instructions that
+			// read one, and the ones upstream puts in their place compare or load
+			// something else. Hotgraft never unloads a module that code ran in.
 			symbol.Offset = len(linker.NoPtrData)
 			linker.NoPtrData = append(linker.NoPtrData, objsym.Data...)
 			bytearrayAlign(&linker.NoPtrData, constants.PtrSize)
@@ -286,7 +301,9 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 			reloc.Epilogue.Offset += symbol.Offset
 		}
 		if _, ok := linker.ObjSymbolMap[reloc.SymName]; ok {
-			if symPtr != nil && reloctype.IsOffType(loc.Type) {
+			// hotgraft: not a type, or the patch would have one of its own
+			// (see offsetOf).
+			if symPtr != nil && reloctype.IsOffType(loc.Type) && !isTypeName(reloc.SymName) {
 				delete(symPtr, reloc.SymName)
 			}
 			relocSym, err := linker.addSymbol(reloc.SymName, symPtr)
@@ -303,6 +320,7 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 				}
 			}
 		} else {
+			linker.fromHost(reloc.SymName, symPtr)
 			if _, ok := linker.SymMap[reloc.SymName]; !ok && reloc.SymName != constants.EmptyString {
 				relocSym := &obj.Sym{Name: reloc.SymName, Offset: constants.InvalidOffset}
 				if strings.HasPrefix(reloc.SymName, constants.TypeImportPathPrefix) {
@@ -339,12 +357,19 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		symbol.Reloc = append(symbol.Reloc, reloc)
 	}
 
-	if objsym.Type != constants.EmptyString {
+	if _, _, ok := obj.UnnamedType(objsym.Type); ok {
+		// hotgraft: the garbage collector needs the type, if it has pointers.
+		if symkind.IsData(symbol.Kind) || symkind.IsBss(symbol.Kind) {
+			linker.missing = append(linker.missing, objsym.Type)
+		}
+		symbol.Type = constants.EmptyString
+	} else if objsym.Type != constants.EmptyString {
+		linker.fromHost(objsym.Type, symPtr)
 		if _, ok := linker.SymMap[objsym.Type]; !ok {
 			if _, ok := linker.ObjSymbolMap[objsym.Type]; !ok {
 				linker.SymMap[objsym.Type] = &obj.Sym{Name: objsym.Type, Offset: constants.InvalidOffset}
-			} else {
-				return linker.addSymbol(objsym.Type, symPtr)
+			} else if _, err := linker.addSymbol(objsym.Type, symPtr); err != nil {
+				return nil, err // hotgraft: upstream returns the type instead of the symbol
 			}
 		}
 	}
@@ -439,8 +464,6 @@ func (linker *Linker) addSymbolMap(symPtr map[string]uintptr, codeModule *CodeMo
 		} else if symkind.IsText(sym.Kind) {
 			symbolMap[name] = uintptr(sym.Offset + segment.codeBase)
 			codeModule.Syms[sym.Name] = symbolMap[name]
-		} else if isStringTypeName(sym.Name) {
-			symbolMap[name] = (*stringHeader)(unsafe.Pointer(linker.StringMap[name])).Data
 		} else if isNeedInitTaskInPlugin(name) {
 			symbolMap[name] = uintptr(sym.Offset + segment.dataBase)
 		} else if isPreprocessSymbol(name) {
@@ -449,9 +472,11 @@ func (linker *Linker) addSymbolMap(symPtr map[string]uintptr, codeModule *CodeMo
 			symbolMap[name] = symPtr[name]
 		} else {
 			symbolMap[name] = uintptr(sym.Offset + segment.dataBase)
-			if isGlobalVar(sym) {
+			if v, ok := strings.CutSuffix(sym.Name, valueSuffix); ok {
+				codeModule.Values[v] = symbolMap[name]
+			} else if isGlobalVar(sym) {
 				codeModule.Globals[sym.Name] = symbolMap[name]
-			} else if isTypeName(sym.Name) || isItabName(sym.Name) {
+			} else if isTypelink(sym) || isItabName(sym.Name) {
 				codeModule.Types[sym.Name] = symbolMap[name]
 			}
 		}
@@ -544,9 +569,12 @@ func (linker *Linker) buildModule(codeModule *CodeModule, symbolMap, symPtr map[
 			}
 		}
 	}
-	length := len(funcBucket) * FindFuncBucketSize
-	append2Slice(&module.pclntable, uintptr(unsafe.Pointer(&funcBucket[0])), length)
-	module.findfunctab = (uintptr)(unsafe.Pointer(&module.pclntable[len(module.pclntable)-length]))
+	// hotgraft: a module may have data only, and then no PC is in it.
+	if len(funcBucket) > 0 {
+		length := len(funcBucket) * FindFuncBucketSize
+		append2Slice(&module.pclntable, uintptr(unsafe.Pointer(&funcBucket[0])), length)
+		module.findfunctab = (uintptr)(unsafe.Pointer(&module.pclntable[len(module.pclntable)-length]))
+	}
 
 	if err = linker.addgcdata(codeModule, symbolMap); err != nil {
 		return err
@@ -555,6 +583,7 @@ func (linker *Linker) buildModule(codeModule *CodeModule, symbolMap, symPtr map[
 	linker.AddTypeLink(codeModule)
 	linker.AddItabLink(codeModule, symbolMap)
 
+	linker.setTypemap(codeModule)
 	addModule(codeModule.module)
 	moduledataverify1(codeModule.module)
 	modulesinit()
@@ -597,6 +626,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 		Syms:    make(map[string]uintptr),
 		Globals: make(map[string]uintptr),
 		Types:   make(map[string]uintptr),
+		Values:  make(map[string]uintptr),
 		module: &moduledata{typemap: nil},
 	}
 
@@ -610,6 +640,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	}
 	codeSeg.codeByte = codeByte
 	codeSeg.codeBase = int((*sliceHeader)(unsafe.Pointer(&codeByte)).Data)
+	catchFaults(uintptr(codeSeg.codeBase + codeSeg.maxLen)) // hotgraft
 	copy(codeSeg.codeByte, linker.Code)
 	codeSeg.codeOff = codeSeg.length
 
@@ -646,7 +677,6 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	copy(dataSeg.dataByte[dataSeg.dataOff:], linker.NoPtrBss)
 	dataSeg.dataOff += dataSeg.noPtrBssLen
 
-	codeModule.stringMap = linker.StringMap
 
 	linker.adaptSymbolOffset(codeModule)
 
@@ -655,6 +685,10 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 		if err = linker.relocate(codeModule, symbolMap, symPtr); err == nil {
 			if err = linker.buildModule(codeModule, symbolMap, symPtr); err == nil {
 				MakeThreadJITCodeExecutable(uintptr(codeModule.codeBase), codeSeg.maxLen)
+				codeModule.Filled = len(linker.fills) > 0
+				if err = linker.fillMethods(symbolMap, symPtr); err != nil {
+					return nil, err
+				}
 				if err = linker.doInitialize(symPtr, symbolMap); err == nil {
 					return codeModule, err
 				}
@@ -665,7 +699,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 }
 
 func UnresolvedSymbols(linker *Linker, symPtr map[string]uintptr) []string {
-	unresolvedSymbols := make([]string, 0)
+	unresolvedSymbols := append(make([]string, 0), linker.missing...)
 	for name, sym := range linker.SymMap {
 		if sym.Offset == constants.InvalidOffset {
 			if _, ok := linker.CgoImportMap[name]; !ok {
@@ -687,7 +721,7 @@ func UnresolvedSymbols(linker *Linker, symPtr map[string]uintptr) []string {
 
 func checkUnimplementedInterface(linker *Linker, symPtr map[string]uintptr) map[string]map[string]int {
 	for _, sym := range linker.SymMap {
-		if isTypeName(sym.Name) && sym.Offset != constants.InvalidOffset {
+		if isTypelink(sym) && sym.Offset != constants.InvalidOffset {
 			typ := (*_type)(unsafe.Pointer(&(linker.NoPtrTypeData[sym.Offset])))
 			if typ.Kind() == reflect.Interface {
 				for _, typeName := range getUnimplementedInterfaceType(linker.SymMap[sym.Name], symPtr) {

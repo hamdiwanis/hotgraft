@@ -31,7 +31,7 @@ features:
     details: Type hgo run where you'd type go run. Your files, go.mod and go.work are never touched.
   - icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>'
     title: Never worse than a restart
-    details: Changes that can't be patched, like a struct's layout or a computed global, restart the program automatically.
+    details: Changes that can't be patched, like a struct's layout or an init function, restart the program automatically.
   - icon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>'
     title: Real Go
     details: Methods, closures, generics, constants, new functions, imports and globals, in any package of your module or workspace.

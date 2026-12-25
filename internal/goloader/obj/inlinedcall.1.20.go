@@ -1,5 +1,5 @@
-//go:build go1.20 && !go1.28
-// +build go1.20,!go1.28
+//go:build go1.20 && !go1.29
+// +build go1.20,!go1.29
 
 package obj
 

@@ -21,10 +21,11 @@ var ErrPoolFull = errors.New("code pool full")
 // binary is quickly taken by the runtime's and malloc's reservations, and the
 // space below it is outside the task's map, so probing for free pages is slow
 // and soon fails. Instead the binary reserves the space itself: codePool is a
-// zero-filled array in the program's BSS, which the linker places right after
-// the code. It costs no file size and no memory until used. On first use the
-// pool's pages are replaced with a fresh anonymous mapping that may be made
-// executable (BSS is never executable), and loaded code is carved from it.
+// zero-filled array in the program's BSS, which the linker places after the
+// code, the read-only data and most variables. It costs no file size and no
+// memory until used. On first use the pool's pages are replaced with a fresh
+// anonymous mapping that may be made executable (BSS is never executable), and
+// loaded code is carved from it.
 
 const (
 	poolSize = 48 << 20 // keeps pool + a typical dev binary within arm64's +-128 MiB
@@ -85,6 +86,8 @@ func inPool(b []byte) bool {
 	if len(b) == 0 {
 		return false
 	}
-	p := uintptr(unsafe.Pointer(&b[0]))
-	return p >= pool.base && p < pool.end
+	return InPool(uintptr(unsafe.Pointer(&b[0])))
 }
+
+// InPool reports whether p is an address in the pool.
+func InPool(p uintptr) bool { return p >= pool.base && p < pool.end }

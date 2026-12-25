@@ -13,3 +13,5 @@ func allocFixed(addr, size uintptr, prot int) error { return errNoCgo }
 func makeExec(addr uintptr, size int) {}
 
 func replacePool(base, size uintptr) error { return errNoCgo }
+
+func Unprotect(addr, size uintptr) (restore func() error, err error) { return nil, errNoCgo }

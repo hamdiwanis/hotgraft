@@ -4,17 +4,21 @@
 package link
 
 import (
+	"slices"
+
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
 )
 
-// !IMPORTANT: only init firstmodule type, avoid load multiple objs but unload non-sequence errors
-func typelinksRegister(symPtr map[string]uintptr) {
-	md := firstmoduledata
+// eachTypelink calls f with the type descriptors that the runtime lists for
+// md (hotgraft: typelinksRegister upstream).
+func eachTypelink(md *moduledata, f func(*_type)) {
 	for _, tl := range md.typelinks {
-		t := (*_type)(adduintptr(md.types, int(tl)))
-		registerType(t, symPtr)
+		f((*_type)(adduintptr(md.types, int(tl))))
 	}
 }
+
+// typemapKey is what stands for the type at offset off of md in md.typemap.
+func typemapKey(md *moduledata, off typeOff) typeOff { return off }
 
 func (linker *Linker) AddTypeLink(codeModule *CodeModule) {
 	module := codeModule.module
@@ -24,6 +28,7 @@ func (linker *Linker) AddTypeLink(codeModule *CodeModule) {
 			module.typelinks = append(module.typelinks, typeOff)
 		}
 	}
+	slices.Sort(module.typelinks) // hotgraft: see sortTypes
 }
 
 func removeModuleToTypelinks(md *moduledata) {}

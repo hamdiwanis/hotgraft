@@ -46,6 +46,7 @@ type ObjSymbol struct {
 	Reloc []Reloc
 	Func  *FuncInfo // additional data for functions
 	ABI   uint
+	Weak  bool // only for lack of another definition (a hotgraft addition, see readobj.1.16.go)
 }
 
 type InlTreeNode struct {
@@ -69,6 +70,7 @@ type Sym struct {
 	Offset int
 	Func   *Func
 	Reloc  []Reloc
+	Weak   bool // see ObjSymbol
 }
 
 // copy from $GOROOT/src/cmd/internal/goobj/read.go type Reloc struct

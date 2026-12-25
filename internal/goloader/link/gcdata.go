@@ -19,8 +19,8 @@ func generateGcData(linker *Linker, codeModule *CodeModule, symbolMap map[string
 	objsym := linker.SymMap[sym.Name]
 	typeName := objsym.Type
 	if len(typeName) == 0 {
-		// This is likely a global var with no type information encoded, so can't be GC'd (ignore it)
-		return nil
+		// hotgraft: upstream takes it for one without pointers.
+		return fmt.Errorf("the type of %s is not known", sym.Name)
 	}
 	off := int64(symbolMap[sym.Name] - module.data)
 	if sym.Kind == symkind.SBSS {
@@ -36,19 +36,15 @@ func generateGcData(linker *Linker, codeModule *CodeModule, symbolMap map[string
 }
 
 func sortSym(symMap map[string]*obj.Sym, kindFunc func(k int) bool) []*obj.Sym {
-	symbolMaps := make(map[int]*obj.Sym)
-	keys := []int{}
+	symbols := make([]*obj.Sym, 0)
 	for _, sym := range symMap {
 		if kindFunc(sym.Kind) {
-			symbolMaps[sym.Offset] = sym
-			keys = append(keys, sym.Offset)
+			symbols = append(symbols, sym)
 		}
 	}
-	sort.Ints(keys)
-	symbols := make([]*obj.Sym, 0)
-	for _, key := range keys {
-		symbols = append(symbols, symbolMaps[key])
-	}
+	// hotgraft: upstream keeps one for each offset, so a variable of size zero
+	// can hide the one after it from the garbage collector.
+	sort.Slice(symbols, func(i, j int) bool { return symbols[i].Offset < symbols[j].Offset })
 	return symbols
 }
 

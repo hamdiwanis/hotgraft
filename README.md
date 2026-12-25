@@ -15,7 +15,7 @@
   <a href="https://github.com/hamdiwanis/hotgraft/actions/workflows/ci.yml"><img src="https://github.com/hamdiwanis/hotgraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/hamdiwanis/hotgraft/releases/latest"><img src="https://img.shields.io/github/v/release/hamdiwanis/hotgraft?color=ff7900" alt="Release"></a>
   <a href="https://pkg.go.dev/github.com/hamdiwanis/hotgraft"><img src="https://pkg.go.dev/badge/github.com/hamdiwanis/hotgraft.svg" alt="Go Reference"></a>
-  <img src="https://img.shields.io/badge/go-1.25%20%7C%201.26%20%7C%201.27-00ADD8" alt="Go 1.25, 1.26, 1.27">
+  <img src="https://img.shields.io/badge/go-1.25%20%7C%201.26%20%7C%201.27%20%7C%201.28rc-00ADD8" alt="Go 1.25, 1.26, 1.27 and the 1.28 release candidate">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
 
@@ -61,6 +61,8 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 - **Zero setup.** `hgo run` instead of `go run`. Your source files, `go.mod` and `go.work` are never modified.
 - **Real Go.** Methods, closures (even ones built at startup), generics, constants (their users in other packages are patched too), new functions, new imports, new globals, and code in any package of your module or workspace.
 - **Never worse than a restart.** When a change can't be patched, hgo says why and restarts the program for you.
+- **Tests on save.** [`hgo test`](https://hamdiwanis.github.io/hotgraft/guide/hgo-test) runs a package's tests again after each save, in a process that keeps what `TestMain` set up: a database container starts once, not with each run.
+- **Fits your tools.** Run a command after each save, rebuild what was made at startup with `reload.OnPatch`, or see what each save did in [VS Code](editors/vscode) or, from JSON events, in another editor.
 - **Runtime-aware.** Patched code is registered with the Go runtime: stack traces, `panic`/`recover`, profilers and the GC all work in it.
 - **Tested hard.** 20,000 live redirects under load, real open-source programs edited unmodified, and the unit and end-to-end tests on every supported platform and Go version in CI.
 
@@ -70,7 +72,9 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest
 ```
 
-Requires Go 1.25, 1.26 or 1.27. `hgo` builds without cgo; on macOS the programs it runs need a C compiler (the Xcode command line tools), because the agent uses cgo there.
+From v0.6.0 on, releases also have [binaries](https://hamdiwanis.github.io/hotgraft/getting-started#binaries) for every platform, with checksums and build provenance.
+
+Requires Go 1.25, 1.26 or 1.27. The Go 1.28 release candidate works too, but its support is not final. `hgo` builds without cgo; on macOS the programs it runs need a C compiler (the Xcode command line tools), because the agent uses cgo there.
 
 ## Quick start
 
@@ -86,16 +90,18 @@ git clone https://github.com/hamdiwanis/hotgraft && cd hotgraft
 hgo run ./examples/life
 ```
 
-`hgo run` takes a package directory or import path, accepts `-tags`, `-ldflags` and `-v`, and works inside `go.work` workspaces. It exits with your program's exit code. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
+`hgo run` takes a package directory or import path, accepts the flags of `go build` (or says why it refuses one, such as `-race`), and works inside `go.work` workspaces. It exits with your program's exit code; at a terminal, it stays after a crash and waits for the fix. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
 
 ## What patches live
 
 | Change | Result |
 |---|---|
 | Function and method bodies, closures, generics, constants (and their users in other packages) | ✅ live |
-| New functions, new imports (including packages with `init`), new globals with a constant value | ✅ live |
+| New functions, new imports (including packages with `init`), new globals, also with a computed value | ✅ live |
+| Function signatures, with all callers updated in the same save | ✅ live, unless something could still call the old one |
+| A global's initial value, such as a row in a table, if startup didn't use it and the program didn't change it | ✅ live |
 | Code in any package of your module or workspace | ✅ live |
-| New or changed struct fields, signature changes, globals' types and initial values, `init` code, assembly, cgo packages | 🔄 automatic restart |
+| New or changed struct fields, renumbered `iota` constants, globals' types, new values for globals that are computed, `init` code, embedded files, assembly, cgo packages | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).
@@ -127,23 +133,24 @@ Every supported combination runs the unit and end-to-end tests in CI with Go 1.2
 | | |
 |---|---|
 | [Getting started](https://hamdiwanis.github.io/hotgraft/getting-started) | Install, first patch, using it on your project |
-| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, vendoring, build tags, `-ldflags`, cgo, embedded files |
+| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, vendoring, build flags, cgo, embedded files |
+| [Debugging](https://hamdiwanis.github.io/hotgraft/guide/debugging) | Attaching a debugger, and saving files meanwhile |
+| [Editors](https://hamdiwanis.github.io/hotgraft/guide/editors) | An extension for VS Code, and hgo's events for other editors |
 | [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli) | Every flag, message and environment variable |
 | [Troubleshooting](https://hamdiwanis.github.io/hotgraft/guide/troubleshooting) | When an edit doesn't show up, or something restarts |
+| [Releases and support](https://hamdiwanis.github.io/hotgraft/project/releases) | Supported versions, what a version number means, checking a download |
 | [Internals](https://hamdiwanis.github.io/hotgraft/internals/how-it-works) | Loading, redirecting, the code pool, Go version support |
 
 ## Status
 
 hotgraft is **alpha** and meant for development only: dev builds run without inlining, and patched code is never freed (a process holds about 3,000 patches before hgo restarts it). Don't use it on production processes.
 
-On the roadmap: patching globals with computed initial values, and watching edits to embedded files.
-
 ## Contributing
 
 Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions](https://github.com/hamdiwanis/hotgraft/discussions). Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```sh
-go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e      # end to end: real programs, real edits
 ```

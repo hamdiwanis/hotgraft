@@ -1,5 +1,5 @@
-//go:build go1.16 && !go1.28
-// +build go1.16,!go1.28
+//go:build go1.16 && !go1.29
+// +build go1.16,!go1.29
 
 package obj
 
@@ -41,8 +41,7 @@ func resolveSymRefName(refname string, packages map[string]*Pkg, pkgPath string,
 		if ref.PkgIdx == goobj.PkgIdxInvalid && ref.SymIdx == 0 {
 			cache[refname] = constants.EmptyString
 		} else if ref.PkgIdx == goobj.PkgIdxBuiltin {
-			builtinName, _ := goobj.BuiltinName(int(ref.SymIdx))
-			cache[refname] = builtinName
+			cache[refname] = goArchive.entries[entryId].n.builtin(int(ref.SymIdx))
 		} else if name, ok := goArchive.refNames[ref]; ok {
 			cache[refname] = name
 		} else if ref.PkgIdx < goobj.PkgIdxSelf {
@@ -71,6 +70,7 @@ type symIndex struct {
 
 type entry struct {
 	r          *goobj.Reader
+	n          numbers
 	syms       []*ObjSymbol
 	startIndex int
 }
@@ -139,7 +139,8 @@ func (pkg *Pkg) Symbols() error {
 				return err
 			}
 			r := goobj.NewReaderFromBytes(b, false)
-			goArchive.entries = append(goArchive.entries, entry{r: r, syms: make([]*ObjSymbol, 0)})
+			n := numbersOf(e.Obj.TextHeader)
+			goArchive.entries = append(goArchive.entries, entry{r: r, n: n, syms: make([]*ObjSymbol, 0)})
 			// Name of referenced indexed symbols.
 			for i := 0; i < r.NRefName(); i++ {
 				rn := r.RefName(i)
@@ -149,7 +150,7 @@ func (pkg *Pkg) Symbols() error {
 				pkg.CUFiles = append(pkg.CUFiles, r.File(i))
 			}
 			for i := 0; i < r.NSym()+r.NHashed64def()+r.NHasheddef()+r.NNonpkgdef()+r.NNonpkgref(); i++ {
-				sym := pkg.addSym(r, uint32(i), &goArchive)
+				sym := pkg.addSym(r, n, uint32(i), &goArchive)
 				goArchive.entries[goArchive.entryId].syms = append(goArchive.entries[goArchive.entryId].syms, sym)
 			}
 			for _, importPkg := range r.Autolib() {
@@ -220,7 +221,11 @@ func (pkg *Pkg) ResolveSymbols(packages map[string]*Pkg, ObjSymbolMap map[string
 		// resolve symbol name
 		cache := make(map[string]string, 0)
 		for _, sym := range goArchive.entries[entryId].syms {
-			sym.Type = resolveSymRefName(sym.Type, packages, pkg.PkgPath, entryId, cache)
+			ref := sym.Type
+			sym.Type = resolveSymRefName(ref, packages, pkg.PkgPath, entryId, cache)
+			if sym.Type == constants.EmptyString && ref != constants.EmptyString {
+				sym.Type = unnamedType(ref, goArchive.entries[entryId].r)
+			}
 			if sym.Func != nil {
 				for index, data := range sym.Func.FuncData {
 					sym.Func.FuncData[index] = resolveSymRefName(data, packages, pkg.PkgPath, entryId, cache)
@@ -237,6 +242,12 @@ func (pkg *Pkg) ResolveSymbols(packages map[string]*Pkg, ObjSymbolMap map[string
 	}
 	for _, sym := range pkg.Syms {
 		replacePkgPath(sym, pkg.PkgPath)
+		// From Go 1.28 the descriptor of a type that a package only allocates
+		// is weak: it has no functions to compare and hash values. As in the
+		// linker, another package's, which has them, wins.
+		if have := ObjSymbolMap[sym.Name]; have != nil && sym.Weak && !have.Weak {
+			continue
+		}
 		ObjSymbolMap[sym.Name] = sym
 	}
 }
@@ -270,9 +281,9 @@ func symRef2Index(s goobj.SymRef, r *goobj.Reader) uint32 {
 	return index
 }
 
-func (pkg *Pkg) addSym(r *goobj.Reader, index uint32, goArchive *Archive) *ObjSymbol {
+func (pkg *Pkg) addSym(r *goobj.Reader, n numbers, index uint32, goArchive *Archive) *ObjSymbol {
 	s := r.Sym(index)
-	symbol := ObjSymbol{Name: s.Name(r), Kind: int(s.Type()), DupOK: s.Dupok(), Size: (int64)(s.Siz()), ABI: uint(s.ABI()), Func: nil}
+	symbol := ObjSymbol{Name: s.Name(r), Kind: int(s.Type()), DupOK: s.Dupok(), Weak: s.WeakDef(), Size: (int64)(s.Siz()), ABI: uint(s.ABI()), Func: nil}
 
 	if symbol.Kind == symkind.Sxxx || symbol.Name == constants.EmptyString {
 		return &symbol
@@ -346,7 +357,7 @@ func (pkg *Pkg) addSym(r *goobj.Reader, index uint32, goArchive *Archive) *ObjSy
 			Add:     int(relocs[k].Add()),
 			Offset:  int(relocs[k].Off()),
 			Size:    int(relocs[k].Siz()),
-			Type:    int(relocs[k].Type()),
+			Type:    n.reloc(int(relocs[k].Type())),
 			SymName: encodeSymRef(relocs[k].Sym()),
 		})
 	}

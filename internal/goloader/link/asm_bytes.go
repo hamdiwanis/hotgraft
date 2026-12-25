@@ -3,10 +3,10 @@ package link
 // arm/arm64
 var (
 	armReplaceCallCode = []byte{0x04, 0xF0, 0x1F, 0xE5} //LDR PC, [PC, #-4]
-	// register X27 reserved for liblink. see:^src/cmd/objfile/obj/arm64/a.out.go
+	// hotgraft: X16, which Go's linker uses for this as well; upstream had X27.
 	arm64ReplaceCALLCode = []byte{
-		0x5B, 0x00, 0x00, 0x58, // LDR X27 [PC+8] - read 64 bit address from PC+8 into X27
-		0x60, 0x03, 0x1F, 0xD6, // BR  X27 - jump to address in X27
+		0x50, 0x00, 0x00, 0x58, // LDR X16 [PC+8] - read 64 bit address from PC+8 into X16
+		0x00, 0x02, 0x1F, 0xD6, // BR  X16 - jump to address in X16
 	}
 	arm64BCode   = []byte{0x00, 0x00, 0x00, 0x14} // B [PC+0x0]
 	arm64LDRCode = []byte{0x00, 0x00, 0x40, 0xF9} // LDR XX [XX]

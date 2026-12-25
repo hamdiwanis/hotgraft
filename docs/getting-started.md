@@ -4,7 +4,7 @@
 
 | | Supported |
 |---|---|
-| Go | 1.25, 1.26, 1.27 |
+| Go | 1.25, 1.26, 1.27 (and the 1.28 release candidate) |
 | Linux | amd64 and arm64 |
 | macOS | Apple silicon (arm64) and Intel (amd64) |
 | Windows | 10 (1803) or newer, amd64 and arm64 |
@@ -21,6 +21,23 @@ hgo version
 ```
 
 `hgo` is a single binary. It carries the agent's source inside it, so there's nothing else to install or add to your project.
+
+### Binaries
+
+From v0.6.0 on, releases also have hgo ready to run, on the [releases page](https://github.com/hamdiwanis/hotgraft/releases). You need Go for these too, since hgo builds your program with it.
+
+The files are `hgo_linux_amd64.tar.gz`, `hgo_linux_arm64.tar.gz`, `hgo_darwin_amd64.tar.gz` (macOS on Intel), `hgo_darwin_arm64.tar.gz` (Apple silicon), `hgo_windows_amd64.zip` and `hgo_windows_arm64.zip`. On Linux and macOS, for example:
+
+```sh
+curl -fLO https://github.com/hamdiwanis/hotgraft/releases/latest/download/hgo_linux_amd64.tar.gz
+tar -xzf hgo_linux_amd64.tar.gz
+sudo install hgo_linux_amd64/hgo /usr/local/bin/
+hgo version
+```
+
+On Windows, unpack the file and put `hgo.exe` in a folder of your `PATH`.
+
+The binaries aren't signed with an Apple or Microsoft certificate, so the system may refuse to start one that a browser downloaded. [Check the download](project/releases.md#check-a-download) first; then `xattr -d com.apple.quarantine hgo` allows it on macOS, and `Unblock-File hgo.exe` on Windows.
 
 ## Your first hot patch
 
@@ -75,11 +92,11 @@ hgo › building ./cmd/server
 hgo ● watching ./cmd/server · 5 packages · pid 41388
 ```
 
-Compile errors are shown and the program keeps running the last good code. Add `-v` to see where the time goes. When you stop it, hgo exits with the program's exit code.
+Compile errors are shown and the program keeps running the last good code. If the program crashes, save the fix, and hgo starts it again. Add `-v` to see where the time goes. When you stop it, hgo exits with the program's exit code.
 
 ## Patch a program you started yourself
 
-`hgo run` is the usual way. If you need to start the program another way (a debugger, a container, a supervisor), import the agent and build with the dev flags:
+`hgo run` is the usual way. If you need to start the program another way (a container, a supervisor), import the agent and build with the dev flags:
 
 ```go
 import _ "github.com/hamdiwanis/hotgraft/agent"
@@ -93,8 +110,13 @@ hgo patch -pid $! -funcs main.handler ./cmd/app      # after an edit
 
 `hgo patch` compiles the package, patches the functions you name and exits. The first time, it can't work out what changed by itself, because it has no record of the code the program started with. It keeps the object of each patch, so later runs against the same process can leave out `-funcs`. `hgo run` keeps that record from the start, restarts when needed and handles several packages, which is why it is the usual way.
 
+`hgo patch` has to run where the program runs: the same machine, and for a program in a container, inside that container. For containers, `hgo run` inside is [simpler](guide/projects.md#containers).
+
+To use a debugger, start the program with `hgo run -debug` and [attach to it](guide/debugging.md).
+
 ## Next steps
 
 - [What patches live](guide/what-patches-live.md): which edits patch and which restart.
 - [Real projects](guide/projects.md): workspaces, build tags, `-ldflags`, cgo and embedded files.
+- [Debugging](guide/debugging.md): attaching Delve or an editor, and what it sees of patched code.
 - [Command reference](guide/cli.md): every flag and environment variable.

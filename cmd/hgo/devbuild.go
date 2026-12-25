@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,28 +37,65 @@ const hotgraftModule = "github.com/hamdiwanis/hotgraft"
 // must list whatever go.mod requires: the go command takes a workspace's
 // dependencies from the vendor folder next to its go.work, so the copy gets
 // one that leads to the program's.
+//
+// A program that imports hotgraft's package reload requires the module itself,
+// in whatever version. The local copy takes the place of that everywhere, a
+// replacement or a vendored copy included: the program and the agent must use
+// the same package, and it has to fit the hgo that runs.
 type devBuild struct {
 	Flags    []string // for go build and go list
 	Env      []string // for every go command (GOWORK)
 	modFiles []string // the program's files this was made from
 	modStamp string
+	overlay  devOverlay
+
+	overlayFile string            // for the go command: the user's overlay and hgo's part
+	replace     map[string]string // what is in it
+	complete    func(dir string)  // with -mod=mod: adds what the package in dir needs to go.mod
 }
 
 // changed reports whether the program's go.mod or go.work, or what belongs to
 // it, was edited since.
-func (b *devBuild) changed() bool { return build.Stamp(b.modFiles) != b.modStamp }
+func (b *devBuild) changed() bool {
+	return build.Stamp(b.modFiles) != b.modStamp || b.overlay.changed()
+}
+
+// completed reports whether go.mod changed because the package in dir needs
+// something that was missing there, which go build adds with -mod=mod.
+func (b *devBuild) completed(dir string) bool {
+	b.complete(dir)
+	return b.changed()
+}
 
 // devOptions are go build flags the user passed to hgo run.
 type devOptions struct {
-	Tags string // -tags
+	Flags   []string   // those that every go command for the program gets as they are
+	Mod     string     // -mod
+	ModFile string     // -modfile, an absolute path
+	Overlay devOverlay // -overlay, which must have been read for prepareDevBuild
+}
+
+// flags returns the user's flags for a go command that knows nothing of hgo's.
+func (o devOptions) flags() []string {
+	flags := slices.Clip(o.Flags)
+	for _, f := range [][2]string{{"mod", o.Mod}, {"modfile", o.ModFile}, {"overlay", o.Overlay.file}} {
+		if f[1] != "" {
+			flags = append(flags, "-"+f[0]+"="+f[1])
+		}
+	}
+	return flags
 }
 
 func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
-	var base []string
-	if opts.Tags != "" {
-		base = append(base, "-tags="+opts.Tags)
-	}
-	out, err := goOutput(goBin, dir, nil, append(append([]string{"list"}, base...), "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}\t{{.GoVersion}}{{end}}", ".")...)
+	// With a default.pgo in the main package, the go command compiles every
+	// package for that program anew. A package listed on its own would seem to
+	// have other dependencies than the program was linked from. Without
+	// inlining there is little to optimize anyway.
+	base := append([]string{"-pgo=off"}, opts.Flags...)
+	// With -mod=mod, this changes the program's go.mod if something is missing
+	// there, as go build would. All that follows works on copies.
+	dir, pkg := build.PlaceOf(dir)
+	out, err := goOutput(goBin, dir, nil, append(append([]string{"list"}, opts.flags()...), "-f", "{{.Name}}\t{{.Dir}}\t{{with .Module}}{{.Path}}\t{{.GoMod}}\t{{.GoVersion}}\t{{.Dir}}{{end}}", pkg)...)
 	if err != nil {
 		return nil, err
 	}
@@ -67,12 +104,9 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 		return nil, fmt.Errorf("%s is not a main package", dir)
 	}
 	pkgDir := f[1]
-	var modPath, goMod, goVersion string
-	if len(f) >= 4 {
-		modPath, goMod = f[2], f[3]
-	}
-	if len(f) >= 5 {
-		goVersion = f[4]
+	var modPath, goMod, goVersion, modDir string
+	if len(f) >= 6 {
+		modPath, goMod, goVersion, modDir = f[2], f[3], f[4], f[5]
 	}
 
 	// One work directory per program, so the paths (and the build caches keyed
@@ -81,7 +115,11 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := sha256.Sum256([]byte(pkgDir))
+	id := pkgDir
+	if opts.Mod+opts.ModFile+opts.Overlay.file != "" {
+		id = strings.Join([]string{pkgDir, opts.Mod, opts.ModFile, opts.Overlay.file}, "\x00")
+	}
+	h := sha256.Sum256([]byte(id))
 	work := filepath.Join(cache, "dev-"+hex.EncodeToString(h[:8]))
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return nil, err
@@ -90,20 +128,27 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	if err := os.WriteFile(agentFile, []byte("package main\n\nimport _ \""+agentPkg+"\"\n"), 0o600); err != nil {
 		return nil, err
 	}
-	overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{
-		filepath.Join(pkgDir, "zz_hgo_agent.go"): agentFile,
-	}})
-	if err != nil {
-		return nil, err
-	}
+	replace := opts.Overlay.files.Replace()
+	replace[filepath.Join(pkgDir, "zz_hgo_agent.go")] = agentFile
 	overlayFile := filepath.Join(work, "overlay.json")
-	if err := os.WriteFile(overlayFile, overlay, 0o600); err != nil {
+	if err := writeOverlay(overlayFile, replace); err != nil {
 		return nil, err
 	}
-	b := &devBuild{Flags: append(base, "-overlay="+overlayFile)}
+	b := &devBuild{Flags: append(base, "-overlay="+overlayFile), overlay: opts.Overlay, overlayFile: overlayFile, replace: replace, complete: func(string) {}}
+	if opts.Mod == "mod" {
+		b.complete = func(dir string) {
+			dir, pkg := build.PlaceOf(dir)
+			_, _ = goOutput(goBin, dir, nil, append(append([]string{"list"}, opts.flags()...), pkg)...)
+		}
+	}
 
-	if modPath == hotgraftModule {
-		return b, nil // hotgraft's own examples: the agent is in the module
+	if modPath == hotgraftModule { // hotgraft's own examples: the agent is in the module
+		for _, f := range [][2]string{{"mod", opts.Mod}, {"modfile", opts.ModFile}} {
+			if f[1] != "" {
+				b.Flags = append(b.Flags, "-"+f[0]+"="+f[1])
+			}
+		}
+		return b, nil
 	}
 	if goMod == "" {
 		return nil, fmt.Errorf("%s is not in a module (no go.mod)", dir)
@@ -124,19 +169,19 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 	if gowork != "" {
 		b.modFiles = append(b.modFiles, gowork, gowork+".sum")
 	}
+	for i, f := range b.modFiles {
+		b.modFiles[i] = build.FS.Actual(f)
+	}
 	b.modStamp = build.Stamp(b.modFiles)
 
-	vendor, err := vendorDir(goBin, dir, goMod, goVersion, gowork)
-	if err != nil {
-		return nil, err
-	}
-	if gowork != "" || vendor != "" || goVersion != "" && versionLess(goVersion, agentGoVersion) {
+	vendor := vendorDir(opts.Mod, modDir, goVersion, gowork)
+	if gowork != "" || vendor != "" || versionLess(goVersion, agentGoVersion) {
 		dst := filepath.Join(work, "go.work")
 		replaced := map[string]bool{}
 		if gowork != "" {
 			replaced, err = workspaceCopy(goBin, dir, gowork, src, dst)
 		} else {
-			err = moduleWorkspace(goBin, dir, filepath.Dir(goMod), goVersion, src, dst)
+			err = moduleWorkspace(goBin, dir, modDir, goVersion, src, dst, sum)
 		}
 		if err == nil {
 			err = vendorWorkspace(vendor, filepath.Join(work, "vendor"), replaced)
@@ -145,24 +190,40 @@ func prepareDevBuild(goBin, dir string, opts devOptions) (*devBuild, error) {
 			return nil, fmt.Errorf("workspace: %w", err)
 		}
 		b.Env = []string{"GOWORK=" + dst}
+		if opts.ModFile != "" {
+			// A workspace has no -modfile: put the file in the place of go.mod.
+			replace[filepath.Join(modDir, "go.mod")] = opts.ModFile
+			replace[filepath.Join(modDir, "go.sum")] = ""
+			if _, err := os.Stat(sum); err == nil {
+				replace[filepath.Join(modDir, "go.sum")] = sum
+			}
+			if err := writeOverlay(overlayFile, replace); err != nil {
+				return nil, err
+			}
+		}
+		if opts.Mod == "vendor" || opts.Mod == "readonly" {
+			b.Flags = append(b.Flags, "-mod="+opts.Mod)
+		}
 		return b, nil
 	}
 	mod := filepath.Join(work, "go.mod")
-	if err := copyFile(goMod, mod); err != nil {
+	if err := copyFile(build.FS.Actual(goMod), mod); err != nil {
 		return nil, err
 	}
-	if sum, err := os.ReadFile(sum); err == nil {
-		if err := os.WriteFile(filepath.Join(work, "go.sum"), sum, 0o644); err != nil {
+	if sum, err := build.FS.ReadFile(sum); err == nil {
+		err = os.WriteFile(filepath.Join(work, "go.sum"), sum, 0o644)
+		if err != nil {
 			return nil, err
 		}
+	} else if err := os.RemoveAll(filepath.Join(work, "go.sum")); err != nil {
+		return nil, err // of another -modfile
 	}
 	if _, err := goOutput(goBin, dir, nil, "mod", "edit", "-modfile="+mod,
 		"-require="+hotgraftModule+"@v0.0.0", "-replace="+hotgraftModule+"="+src); err != nil {
 		return nil, err
 	}
-	// -mod=mod lets the go command complete go.sum in the copy if hotgraft's
-	// own requirements are new to this module.
-	b.Flags = append(b.Flags, "-modfile="+mod, "-mod=mod")
+	// hotgraft requires no modules, so the copy is as complete as go.mod is.
+	b.Flags = append(b.Flags, "-modfile="+mod, "-mod=readonly")
 	return b, nil
 }
 
@@ -248,26 +309,16 @@ func holds(dir string, files map[string][]byte) bool {
 }
 
 // vendorDir returns the vendor folder that the go command takes the program's
-// dependencies from, or "" if it uses none. The rules are those of cmd/go for
-// a missing -mod flag. goVersion is go.mod's go line; gowork is the workspace
-// file, if any.
-func vendorDir(goBin, dir, goMod, goVersion, gowork string) (string, error) {
-	vendor := filepath.Join(filepath.Dir(goMod), "vendor")
+// dependencies from, or "" if it uses none. mode is the -mod flag; without one
+// the rules are those of cmd/go. modDir is the folder of the module and
+// goVersion its go line; gowork is the workspace file, if any.
+func vendorDir(mode, modDir, goVersion, gowork string) string {
+	vendor := filepath.Join(modDir, "vendor")
 	if gowork != "" {
 		vendor = filepath.Join(filepath.Dir(gowork), "vendor")
 	}
 	if fi, err := os.Stat(vendor); err != nil || !fi.IsDir() {
-		return "", nil
-	}
-	flags, err := goOutput(goBin, dir, nil, "env", "GOFLAGS")
-	if err != nil {
-		return "", err
-	}
-	mode := ""
-	for _, f := range strings.Fields(flags) {
-		if m, ok := strings.CutPrefix(strings.TrimLeft(f, "-"), "mod="); ok {
-			mode = m
-		}
+		return ""
 	}
 	if mode == "" {
 		// A vendor folder made for the other mode is not used.
@@ -277,9 +328,9 @@ func vendorDir(goBin, dir, goMod, goVersion, gowork string) (string, error) {
 		}
 	}
 	if mode == "vendor" {
-		return vendor, nil
+		return vendor
 	}
-	return "", nil
+	return ""
 }
 
 // forWorkspace reports whether modulesTxt, vendor/modules.txt, was made for a
@@ -294,7 +345,8 @@ func forWorkspace(modulesTxt []byte) bool {
 // it, lead to the packages in vendor; without a vendor folder it removes dst.
 // The go command compares modules.txt with the go.mod files, so in the copy
 // the folders of replaced modules are as it writes them for that workspace.
-// inWork are the modules the workspace file itself replaces.
+// inWork are the modules the workspace file itself replaces. hotgraft's own
+// module, if it is vendored, is left out: the workspace has it from elsewhere.
 func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 	if err := os.RemoveAll(dst); err != nil || vendor == "" {
 		return err
@@ -304,9 +356,14 @@ func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 		return err
 	}
 	lines := strings.Split(string(data), "\n")
+	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "# "+hotgraftModule+" => ") })
 	for i, l := range lines {
 		// # path [version] => ./folder
 		mod, to, ok := strings.Cut(l, " => ")
+		if ok && strings.HasPrefix(mod, "# "+hotgraftModule+" ") {
+			lines[i] = mod // a module of the workspace is not replaced
+			continue
+		}
 		if !ok || !strings.HasPrefix(mod, "# ") || strings.Contains(to, " ") || filepath.IsAbs(to) {
 			continue
 		}
@@ -317,7 +374,7 @@ func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 				to = rel
 			}
 		}
-		lines[i] = mod + " => " + filepath.ToSlash(to)
+		lines[i] = mod + " => " + to // on Windows with backslashes, as the go command has it
 	}
 	if !forWorkspace(data) {
 		lines = append([]string{"## workspace"}, lines...)
@@ -328,15 +385,33 @@ func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 	if err := os.WriteFile(filepath.Join(dst, "modules.txt"), []byte(strings.Join(lines, "\n")), 0o600); err != nil {
 		return err
 	}
-	ents, err := os.ReadDir(vendor)
+	return linkFolders(vendor, dst, hotgraftModule)
+}
+
+// linkFolders makes the folders in src appear in dst, except the one with the
+// slash-separated path except.
+func linkFolders(src, dst, except string) error {
+	ents, err := os.ReadDir(src)
 	if err != nil {
 		return err
 	}
+	first, rest, deeper := strings.Cut(except, "/")
 	for _, e := range ents {
 		if !e.IsDir() {
 			continue
 		}
-		from, to := filepath.Join(vendor, e.Name()), filepath.Join(dst, e.Name())
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if e.Name() == first {
+			if _, err := os.Stat(filepath.Join(from, filepath.FromSlash(rest))); err == nil {
+				if !deeper {
+					continue
+				}
+				if err := errors.Join(os.Mkdir(to, 0o700), linkFolders(from, to, rest)); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		if err := os.Symlink(from, to); err != nil {
 			// Windows allows links only in developer mode.
 			if err := os.CopyFS(to, os.DirFS(from)); err != nil {
@@ -349,28 +424,21 @@ func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 
 // goOutput runs the go command in dir and returns its standard output.
 func goOutput(goBin, dir string, env []string, args ...string) (string, error) {
-	c := exec.Command(goBin, args...)
-	c.Dir = dir
-	if env != nil {
-		c.Env = append(os.Environ(), env...)
+	out, err := build.Run(dir, env, goBin, args...)
+	if ce := (*build.CmdError)(nil); errors.As(err, &ce) {
+		ce.Cmd = "go " + args[0]
 	}
-	var stderr strings.Builder
-	c.Stderr = &stderr
-	out, err := c.Output()
-	if err != nil {
-		return "", fmt.Errorf("go %s: %v\n%s", args[0], err, strings.TrimSpace(stderr.String()))
-	}
-	return string(out), nil
+	return out, err
 }
 
 // workspaceCopy writes a copy of the workspace file work to dst with every
 // path made absolute and the agent's module (src) added, for GOWORK. It
 // returns the modules it replaces with folders ("path" or "path@version").
 func workspaceCopy(goBin, dir, work, src, dst string) (map[string]bool, error) {
-	if err := copyFile(work, dst); err != nil {
+	if err := copyFile(build.FS.Actual(work), dst); err != nil {
 		return nil, err
 	}
-	if sum, err := os.ReadFile(work + ".sum"); err == nil {
+	if sum, err := build.FS.ReadFile(work + ".sum"); err == nil {
 		if err := os.WriteFile(dst+".sum", sum, 0o644); err != nil {
 			return nil, err
 		}
@@ -399,17 +467,25 @@ func workspaceCopy(goBin, dir, work, src, dst string) (map[string]bool, error) {
 	}
 	args := []string{"work", "edit"}
 	for _, u := range w.Use {
+		if modulePath(filepath.Join(abs(u.DiskPath), "go.mod")) == hotgraftModule {
+			args = append(args, "-dropuse="+u.DiskPath) // src has its place
+			continue
+		}
 		if !filepath.IsAbs(u.DiskPath) {
 			args = append(args, "-dropuse="+u.DiskPath, "-use="+abs(u.DiskPath))
 		}
 	}
 	replaced := map[string]bool{}
 	for _, r := range w.Replace {
+		old := r.Old.Path
+		if r.Old.Version != "" {
+			old += "@" + r.Old.Version
+		}
+		if r.Old.Path == hotgraftModule {
+			args = append(args, "-dropreplace="+old) // src is not to be replaced
+			continue
+		}
 		if r.New.Version == "" && !filepath.IsAbs(r.New.Path) && (strings.HasPrefix(r.New.Path, ".") || strings.HasPrefix(r.New.Path, "/")) {
-			old := r.Old.Path
-			if r.Old.Version != "" {
-				old += "@" + r.Old.Version
-			}
 			replaced[old] = true
 			args = append(args, "-dropreplace="+old, "-replace="+old+"="+abs(r.New.Path))
 		}
@@ -425,13 +501,25 @@ func workspaceCopy(goBin, dir, work, src, dst string) (map[string]bool, error) {
 	return replaced, nil
 }
 
+// modulePath returns the path of the module with the file goMod, or "".
+func modulePath(goMod string) string {
+	data, _ := build.FS.ReadFile(goMod)
+	for l := range strings.Lines(string(data)) {
+		l, _, _ = strings.Cut(l, "//")
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "module" {
+			return strings.Trim(f[1], "\"`")
+		}
+	}
+	return ""
+}
+
 // agentGoVersion is the go line of hotgraft's go.mod.
 const agentGoVersion = "1.25"
 
 // moduleWorkspace writes a workspace file at dst that uses the program's
-// module (in modDir, with go line goVersion) and the agent's (src), for
-// GOWORK.
-func moduleWorkspace(goBin, dir, modDir, goVersion, src, dst string) error {
+// module (in modDir, with go line goVersion and the go.sum file goSum) and the
+// agent's (src), for GOWORK.
+func moduleWorkspace(goBin, dir, modDir, goVersion, src, dst, goSum string) error {
 	if goVersion == "" || versionLess(goVersion, agentGoVersion) {
 		goVersion = agentGoVersion
 	}
@@ -441,14 +529,15 @@ func moduleWorkspace(goBin, dir, modDir, goVersion, src, dst string) error {
 	if _, err := goOutput(goBin, dir, nil, "work", "edit", "-use="+modDir, "-use="+src, dst); err != nil {
 		return err
 	}
-	sum, err := os.ReadFile(filepath.Join(modDir, "go.sum"))
+	sum, err := build.FS.ReadFile(goSum)
 	if err != nil {
 		return os.RemoveAll(dst + ".sum")
 	}
 	return os.WriteFile(dst+".sum", sum, 0o600)
 }
 
-// versionLess compares two go versions of the form 1.N[.M].
+// versionLess compares two go versions of the form 1.N[.M]. A module without a
+// go line, "", is older than all.
 func versionLess(a, b string) bool {
 	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
 	for i := 0; i < len(pa) && i < len(pb); i++ {

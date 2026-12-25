@@ -29,16 +29,19 @@ func expandFunc(linker *Linker, objsym *obj.ObjSymbol, symbol *obj.Sym) {
 	// the PCData, PCLine, PCFile, PCSP etc.
 	for i, reloc := range objsym.Reloc {
 		// on linux/amd64, mmap force return < 32bit address,
-		// doesn't need to add extra instructions except relocate symbol is a string.
-		// because string is dynamic allocate in a far address
-		if !isMmapInLowAddress(linker.Arch.Name) || isStringTypeName(reloc.SymName) {
+		// doesn't need to add extra instructions.
+		if !isMmapInLowAddress(linker.Arch.Name) {
 			epilogue := &(objsym.Reloc[i].Epilogue)
 			epilogue.Offset = len(linker.Code) - symbol.Offset
 			switch reloc.Type {
 			case reloctype.R_ADDRARM64:
 				epilogue.Size = maxExtraCodeSize_ADDRARM64
 			case reloctype.R_CALLARM64:
-				epilogue.Size = maxExtraCodeSize_CALLARM64
+				// hotgraft: in assembly only, see relocateCALLARM.
+				const asm = 1 << 2 // internal/abi.FuncFlagAsm
+				if objsym.Func != nil && objsym.Func.FuncFlag&asm != 0 {
+					epilogue.Size = maxExtraCodeSize_CALLARM64
+				}
 			case reloctype.R_ARM64_PCREL_LDST8, reloctype.R_ARM64_PCREL_LDST16, reloctype.R_ARM64_PCREL_LDST32, reloctype.R_ARM64_PCREL_LDST64:
 				epilogue.Size = maxExtraCodeSize_ARM64_PCREL_LDST
 			case reloctype.R_CALL:
@@ -260,6 +263,15 @@ func (linker *Linker) relocatePCREL(symAddr uintptr, loc obj.Reloc, segment *seg
 	return nil
 }
 
+// TooFar is why there is no patch if arm64's branches do not reach between new
+// code and the function name, distance bytes away (a hotgraft addition).
+func TooFar(name string, distance int) *RestartError {
+	if distance < 0 {
+		distance = -distance
+	}
+	return &RestartError{fmt.Sprintf("the program is too large to patch on arm64: %s is %d MiB away from the new code, and a branch reaches 128 MiB", name, distance>>20)}
+}
+
 func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segment) error {
 	byteOrder := linker.Arch.ByteOrder
 	add := loc.Add
@@ -268,12 +280,21 @@ func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segm
 	}
 	offset := (int(addr) + add - (segment.codeBase + loc.Offset)) / 4
 	// hotgraft: BL reaches +-128 MiB (a 26-bit word offset); upstream switched
-	// to the LDR X27/BR X27 stub past 32 MiB. That stub is not safe: a
-	// goroutine async-preempted on the BR resumes with X27 clobbered by
-	// asyncPreempt and branches to itself forever. Fail the load instead.
+	// to a stub past 32 MiB, which loads the address into a register and jumps
+	// there. That is not safe in Go code: a goroutine that is preempted between
+	// the two resumes with something else in the register. The program has to
+	// restart instead. Assembly is never preempted, and needs the stub: on
+	// macOS all calls of libc are in assembly, and that is 2 GiB away.
 	if loc.Type != reloctype.R_CALLARM {
 		if offset > 0x1FFFFFF || offset < -0x2000000 {
-			return fmt.Errorf("call to %s is out of branch range (%d MiB away); restart to continue patching", loc.SymName, offset*4>>20)
+			if loc.Epilogue.Size == 0 {
+				return TooFar(loc.SymName, offset*4)
+			}
+			stub := loc.Epilogue.Offset
+			offset = (stub - loc.Offset) / 4
+			copy(segment.codeByte[stub:], arm64ReplaceCALLCode)
+			stub += len(arm64ReplaceCALLCode)
+			putAddressAddOffset(byteOrder, segment.codeByte, &stub, uint64(int(addr)+add))
 		}
 		val := byteOrder.Uint32(segment.codeByte[loc.Offset:])
 		val |= uint32(offset) & 0x03FFFFFF
@@ -282,27 +303,15 @@ func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segm
 	}
 	if isOverflowInt24(offset) {
 		epilogueOffset := loc.Epilogue.Offset
-		off := uint32(epilogueOffset-loc.Offset) / 4
-		if loc.Type == reloctype.R_CALLARM {
-			add = int(signext24(int64(loc.Add&0xFFFFFF)+2) * 4)
-			off = uint32(epilogueOffset-loc.Offset-8) / 4
-		}
+		add = int(signext24(int64(loc.Add&0xFFFFFF)+2) * 4)
+		off := uint32(epilogueOffset-loc.Offset-8) / 4
 		putUint24(segment.codeByte[loc.Offset:], off)
-		if loc.Type == reloctype.R_CALLARM64 {
-			copy(segment.codeByte[epilogueOffset:], arm64ReplaceCALLCode)
-			epilogueOffset += len(arm64ReplaceCALLCode)
-		} else {
-			copy(segment.codeByte[epilogueOffset:], armReplaceCallCode)
-			epilogueOffset += len(armReplaceCallCode)
-		}
+		copy(segment.codeByte[epilogueOffset:], armReplaceCallCode)
+		epilogueOffset += len(armReplaceCallCode)
 		putAddressAddOffset(byteOrder, segment.codeByte, &epilogueOffset, uint64(int(addr)+add))
 	} else {
 		val := byteOrder.Uint32(segment.codeByte[loc.Offset:])
-		if loc.Type == reloctype.R_CALLARM {
-			val |= uint32(offset) & 0x00FFFFFF
-		} else {
-			val |= uint32(offset) & 0x03FFFFFF
-		}
+		val |= uint32(offset) & 0x00FFFFFF
 		byteOrder.PutUint32(segment.codeByte[loc.Offset:], val)
 	}
 	return nil
@@ -313,14 +322,8 @@ func (linker *Linker) relocate(codeModule *CodeModule, symbolMap, symPtr map[str
 	byteOrder := linker.Arch.ByteOrder
 	tlsOffset := uint32(tls.GetTLSOffset(linker.Arch, linker.Arch.PtrSize))
 	for _, symbol := range linker.SymMap {
-		interfaceTypeMap := getUseInterfaceTypeMap(symbol)
 		for _, loc := range symbol.Reloc {
 			symAddr := symbolMap[loc.SymName]
-			if isItabName(loc.SymName) && isUseInterfaceMethod(interfaceTypeMap, &loc) {
-				if sym, ok := linker.SymMap[loc.SymName]; ok {
-					symAddr = uintptr(sym.Offset + segment.dataBase)
-				}
-			}
 			relocByte := segment.dataByte
 			addrBase := segment.dataBase
 			if symkind.IsText(symbol.Kind) {
@@ -359,6 +362,8 @@ func (linker *Linker) relocate(codeModule *CodeModule, symbolMap, symPtr map[str
 							offset -= codeModule.dataLen
 						}
 						byteOrder.PutUint32(relocByte[loc.Offset:], uint32(offset))
+					} else if ok && isTypeName(loc.SymName) {
+						byteOrder.PutUint32(relocByte[loc.Offset:], uint32(codeModule.offsetOf(symAddr)))
 					} else if strings.HasSuffix(symbol.Name, ".wrapinfo") {
 						// hotgraft: F.wrapinfo holds the function F a wrapper
 						// calls (defer x.M() wraps x.M) as an offset into this
@@ -393,21 +398,4 @@ func (linker *Linker) relocate(codeModule *CodeModule, symbolMap, symPtr map[str
 		}
 	}
 	return err
-}
-
-func getUseInterfaceTypeMap(symbol *obj.Sym) map[string]int {
-	typMap := make(map[string]int)
-	for _, l := range symbol.Reloc {
-		if l.Type == reloctype.R_USEIFACE || l.Type == reloctype.R_USEIFACEMETHOD {
-			typMap[l.SymName] = 0x1
-		}
-	}
-	return typMap
-}
-
-func isUseInterfaceMethod(typMap map[string]int, reloc *obj.Reloc) bool {
-	interTypeName, typeName := getTypeNameByItab(reloc.SymName)
-	_, interExist := typMap[interTypeName]
-	_, typExist := typMap[typeName]
-	return interExist && typExist
 }

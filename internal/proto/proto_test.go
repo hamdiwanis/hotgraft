@@ -3,12 +3,10 @@
 package proto
 
 import (
-	"net"
 	"os"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"testing"
-	"time"
 )
 
 func TestSocketDir(t *testing.T) {
@@ -80,59 +78,18 @@ func TestPrivateDir(t *testing.T) {
 	}
 }
 
-func TestSweep(t *testing.T) {
-	// Socket paths have to be short, shorter than t.TempDir's on macOS.
-	base, err := os.MkdirTemp("/tmp", "hg-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(base)
-	t.Setenv("XDG_RUNTIME_DIR", base)
-	dir, err := SocketDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hourAgo := time.Now().Add(-time.Hour)
-	put := func(name string, socket, listens, old bool) {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		if socket {
-			ln, err := net.Listen("unix", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if listens {
-				t.Cleanup(func() { ln.Close() })
-			} else {
-				ln.(*net.UnixListener).SetUnlinkOnClose(false)
-				ln.Close()
-			}
-		} else if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatal(err)
+// A request for one package has it in the fields that older agents know.
+func TestRequestAll(t *testing.T) {
+	a, b := Package{Object: "a.o", PkgPath: "a", Funcs: []string{"a.F"}, Closures: map[string]string{"a.F.func1": "a.F.func2"}, Init: []string{"x"}}, Package{Object: "b.o", PkgPath: "b"}
+	flat := Request{Object: a.Object, PkgPath: a.PkgPath, Funcs: a.Funcs, Closures: a.Closures, Init: a.Init}
+	both := flat
+	both.Packages = []Package{b}
+	for _, tc := range []struct {
+		req  Request
+		want []Package
+	}{{Request{}, nil}, {flat, []Package{a}}, {Request{Packages: []Package{a, b}}, []Package{a, b}}, {both, []Package{a, b}}} {
+		if got := tc.req.All(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("got %+v, want %+v", got, tc.want)
 		}
-		if old {
-			if err := os.Chtimes(path, hourAgo, hourAgo); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	put("1.sock", true, false, true)  // left by a killed program
-	put("2.sock", true, false, false) // may be about to listen
-	put("3.sock", true, true, true)   // in use
-	put("4.failed", false, false, true)
-	put("5.failed", false, false, false)
-	put("notes.txt", false, false, true) // not ours
-	put("x.sock", true, false, true)
-	Sweep()
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var left []string
-	for _, e := range ents {
-		left = append(left, e.Name())
-	}
-	if want := []string{"2.sock", "3.sock", "5.failed", "notes.txt", "x.sock"}; !slices.Equal(left, want) {
-		t.Errorf("left %v, want %v", left, want)
 	}
 }

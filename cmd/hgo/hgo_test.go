@@ -2,11 +2,16 @@ package main
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/hamdiwanis/hotgraft/internal/diff"
 )
 
 func TestVersionLess(t *testing.T) {
@@ -53,9 +58,26 @@ func TestOrder(t *testing.T) {
 }
 
 func TestPackageDirRejectsFiles(t *testing.T) {
-	_, err := packageDir("go", "main.go", "")
+	_, err := packageDir("go", "main.go", nil)
 	if err == nil || !strings.Contains(err.Error(), "not files") {
 		t.Errorf("packageDir(main.go) = %v, want an error about files", err)
+	}
+}
+
+// A pattern is not a folder, although Windows says that ./... is one.
+func TestPackageDirPattern(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n", "a.go": "package app\n", "b/b.go": "package b\n"} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700), os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	if got, err := packageDir("go", "./...", nil); err == nil || !strings.Contains(err.Error(), "more than one package") {
+		t.Errorf("packageDir(./...) = %q, %v, want an error about several packages", got, err)
+	}
+	if got, err := packageDir("go", "./b/...", nil); err != nil || filepath.Base(got) != "b" {
+		t.Errorf("packageDir(./b/...) = %q, %v, want the folder b", got, err)
 	}
 }
 
@@ -63,7 +85,7 @@ func TestExitError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses sh")
 	}
-	p, err := startProcess("sh", []string{"-c", "exit 3"})
+	p, err := startProcess("sh", []string{"-c", "exit 3"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +94,7 @@ func TestExitError(t *testing.T) {
 	if err := p.exitError(); !errors.As(err, &code) || code != 3 {
 		t.Errorf("exitError = %v, want exit code 3", err)
 	}
-	p, err = startProcess("sh", []string{"-c", "kill -INT $$"})
+	p, err = startProcess("sh", []string{"-c", "kill -INT $$"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +103,7 @@ func TestExitError(t *testing.T) {
 		t.Errorf("exitError after SIGINT = %v, want exit code 130", err)
 	}
 	if _, err := exec.LookPath("true"); err == nil {
-		p, _ = startProcess("true", nil)
+		p, _ = startProcess("true", nil, false)
 		<-p.done
 		if err := p.exitError(); err != nil {
 			t.Errorf("exitError of a clean exit = %v, want nil", err)
@@ -112,4 +134,33 @@ func TestMessages(t *testing.T) {
 	if got := names([]string{"a.A", "a.B", "a.C", "a.D", "a.E", "a.F"}); got != "a.A, a.B, a.C, a.D, +2 more" {
 		t.Errorf("names = %q", got)
 	}
+	wrappers := &diff.Result{Wrappers: []string{"go:struct { main.S }.F", "main.(*S).F"}}
+	if got := new(compiled).names(wrappers); !slices.Equal(got, []string{"main.(*S).F"}) {
+		t.Errorf("names of a patch of wrappers = %q", got)
+	}
+}
+
+func short(t *testing.T, d *time.Duration, to time.Duration) {
+	old := *d
+	*d = to
+	t.Cleanup(func() { *d = old })
+}
+
+// stderr returns what f prints there.
+func stderr(t *testing.T, f func()) string {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	old := os.Stderr
+	os.Stderr = file
+	defer func() { os.Stderr = old }()
+	f()
+	out, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

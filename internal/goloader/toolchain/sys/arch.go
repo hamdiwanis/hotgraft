@@ -158,6 +158,7 @@ var ArchMIPS = &Arch{
 	MinLC:          4,
 	Alignment:      4,
 	CanMergeLoads:  false,
+	CanJumpTable:   true,
 	HasLR:          true,
 	FixedFrameSize: 4, // LR
 }
@@ -171,6 +172,7 @@ var ArchMIPSLE = &Arch{
 	MinLC:          4,
 	Alignment:      4,
 	CanMergeLoads:  false,
+	CanJumpTable:   true,
 	HasLR:          true,
 	FixedFrameSize: 4, // LR
 }
@@ -184,6 +186,7 @@ var ArchMIPS64 = &Arch{
 	MinLC:          4,
 	Alignment:      8,
 	CanMergeLoads:  false,
+	CanJumpTable:   true,
 	HasLR:          true,
 	FixedFrameSize: 8, // LR
 }
@@ -197,6 +200,7 @@ var ArchMIPS64LE = &Arch{
 	MinLC:          4,
 	Alignment:      8,
 	CanMergeLoads:  false,
+	CanJumpTable:   true,
 	HasLR:          true,
 	FixedFrameSize: 8, // LR
 }
@@ -238,6 +242,7 @@ var ArchRISCV64 = &Arch{
 	MinLC:          2,
 	Alignment:      8, // riscv unaligned loads work, but are really slow (trap + simulated by OS)
 	CanMergeLoads:  false,
+	CanJumpTable:   true,
 	HasLR:          true,
 	FixedFrameSize: 8, // LR
 }
@@ -263,7 +268,20 @@ var ArchWasm = &Arch{
 	RegSize:        8,
 	MinLC:          1,
 	Alignment:      1,
-	CanMergeLoads:  false,
+	CanMergeLoads:  true,
+	HasLR:          false,
+	FixedFrameSize: 0,
+}
+
+var ArchWasm32 = &Arch{
+	Name:           "wasm32",
+	Family:         Wasm,
+	ByteOrder:      binary.LittleEndian,
+	PtrSize:        4,
+	RegSize:        8,
+	MinLC:          1,
+	Alignment:      1,
+	CanMergeLoads:  true,
 	HasLR:          false,
 	FixedFrameSize: 0,
 }
@@ -283,4 +301,5 @@ var Archs = [...]*Arch{
 	ArchRISCV64,
 	ArchS390X,
 	ArchWasm,
+	ArchWasm32,
 }

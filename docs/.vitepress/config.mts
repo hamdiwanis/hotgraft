@@ -34,7 +34,7 @@ export default defineConfig({
         { text: 'Internals', link: '/internals/how-it-works', activeMatch: '^/internals/' },
         { text: 'Project', link: '/project/contributing', activeMatch: '^/project/' },
         {
-          text: 'v0.3.1',
+          text: 'v0.6.0',
           items: [
             { text: 'Changelog', link: '/project/changelog' },
             { text: 'Releases', link: `${repo}/releases` },
@@ -53,6 +53,9 @@ export default defineConfig({
           items: [
             { text: 'What patches live', link: '/guide/what-patches-live' },
             { text: 'Real projects', link: '/guide/projects' },
+            { text: 'Tests on save', link: '/guide/hgo-test' },
+            { text: 'Debugging', link: '/guide/debugging' },
+            { text: 'Editors', link: '/guide/editors' },
             { text: 'Command reference', link: '/guide/cli' },
             { text: 'Troubleshooting', link: '/guide/troubleshooting' },
           ],
@@ -61,6 +64,7 @@ export default defineConfig({
           text: 'Internals',
           items: [
             { text: 'How it works', link: '/internals/how-it-works' },
+            { text: 'Changed signatures', link: '/internals/signatures' },
             { text: 'Memory and safety', link: '/internals/memory-and-safety' },
             { text: 'Platforms', link: '/internals/platforms' },
             { text: 'Go versions', link: '/internals/go-versions' },
@@ -69,6 +73,7 @@ export default defineConfig({
         {
           text: 'Project',
           items: [
+            { text: 'Releases and support', link: '/project/releases' },
             { text: 'Testing', link: '/project/testing' },
             { text: 'Contributing', link: '/project/contributing' },
             { text: 'Security', link: '/project/security' },

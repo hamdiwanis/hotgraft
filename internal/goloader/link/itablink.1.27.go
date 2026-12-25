@@ -1,5 +1,5 @@
-//go:build go1.27 && !go1.28
-// +build go1.27,!go1.28
+//go:build go1.27 && !go1.29
+// +build go1.27,!go1.29
 
 package link
 
@@ -28,19 +28,6 @@ func additabs(module *moduledata) {
 		p += uintptr(it.Size())
 	}
 	unlock(itabLock)
-}
-
-func regsiterItablinks(symPtr map[string]uintptr) {
-	module := firstmoduledata
-	p := module.types + module.itaboffset
-	end := p + module.itabsize
-	for p < end {
-		it := (*itab)(unsafe.Pointer(p))
-		if name := getItabName(it); symPtr[name] == 0 {
-			symPtr[name] = p
-		}
-		p += uintptr(it.Size())
-	}
 }
 
 func (linker *Linker) AddItabLink(codeModule *CodeModule, symbolMap map[string]uintptr) {

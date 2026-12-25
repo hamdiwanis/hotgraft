@@ -1,17 +1,21 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,10 +29,20 @@ func patchCmd(args []string) error {
 	pid := fs.Int("pid", 0, "process id of the running program")
 	funcs := fs.String("funcs", "", "comma-separated functions to patch (default: detect changes)")
 	goBin := fs.String("go", "go", "go command; must be the toolchain the program was built with")
+	flags := &buildFlags{} // of GOFLAGS
+	fs.BoolVar(&flags.debug, "debug", false, "the program was built with -gcflags='all=-N -l': compile the patch like that")
 	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use")
 	_ = fs.Parse(args)
 	if *pid == 0 || fs.NArg() != 1 {
 		usage()
+	}
+	flags.debugGiven = given(fs, "debug")
+	if err := flags.read(*goBin); err != nil {
+		return err
+	}
+	opts := flags.devOptions()
+	if err := opts.Overlay.read(); err != nil {
+		return err
 	}
 	dir, err := filepath.Abs(fs.Arg(0))
 	if err != nil {
@@ -39,38 +53,80 @@ func patchCmd(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	s := &session{pid: *pid, builder: &build.Builder{Go: *goBin}, dir: dir}
+	s := &session{pid: *pid, instance: new(string), builder: &build.Builder{Go: *goBin, GCFlags: "-l", ListFlags: opts.flags(), Flags: flags.forPatches()}, dir: dir}
+	if flags.debug {
+		s.builder.GCFlags = "-N -l"
+	}
 	if s.base, err = s.cachedBasePath(); err != nil {
 		return err
 	}
+	s.load()
 	if *funcs == "" {
 		if _, err := os.Stat(s.base); err != nil {
 			return errors.New("no baseline for this process (an earlier hgo patch of it records one): pass -funcs")
 		}
 	}
-	s.load()
-	c, err := s.compile(tmp, nil, true)
+	c, err := s.compile(context.Background(), tmp, nil, min(flags.forPatches().Jobs(), runtime.GOMAXPROCS(0)))
 	if err != nil {
 		return err
 	}
 	defer c.res.Captures() // uses tmp until it is done
 	d := &diff.Result{Changed: strings.Split(*funcs, ",")}
+	types := c.genericTypes()
 	if *funcs == "" {
+		if why := s.types.changed(types, func(string) string { return c.res.PkgPath }); len(why) > 0 {
+			return needsRestart(why...)
+		}
 		if d, err = s.check(c); err != nil {
 			return err
 		}
-		if len(d.Changed) == 0 {
+		left, why := escapes([]edit{{c, d}}, []diff.Remains{s.remains})
+		for _, f := range slices.Sorted(maps.Keys(left)) {
+			// The program's agent may be older, and not look.
+			why = append(why, strings.Replace(left[f], stillThere, ", which may be running", 1))
+		}
+		if c.res.PkgPath != "main" && weaker(s.base, c.res.Object) {
+			why = append(why, "functions of "+shortName(c.res.PkgPath)+" now keep what callers in other packages, compiled before, may have on their stacks")
+		}
+		if len(why) > 0 {
+			return needsRestart(why...)
+		}
+		s.methods.add(d.Methods)
+		k := known{pid: s.pid, instance: *s.instance, archives: s.builder.Archives(), own: map[string]string{c.res.ImportPath: c.res.Object}}
+		k.linked = func(pkg string) bool { return !slices.Contains(c.init, pkg) } // those may be new
+		k.all = c.res.PkgPath == "main"                                           // nothing imports that
+		if err := s.methods.check(k); err != nil {
+			return err
+		}
+		if (edit{c, d}).quiet() {
 			return errors.New("no function bodies changed")
+		}
+		if c.res.PkgPath == "main" {
+			err = checkValues(edit{c, d}, []edit{{c, d}}, []*session{s}, nil)
+		} else if len(d.Values) > 0 {
+			// Those that import the package are not known here.
+			err = needsRestart("initial value changed, and other packages may have used the old one at startup: " + names(varsOf(d)))
+		}
+		if err != nil {
+			return err
 		}
 	}
 	t0 := time.Now()
-	if err := s.apply(c, d); err != nil {
+	patched, vars, _, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil)
+	if err != nil {
+		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
+			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
+		}
 		return err
 	}
+	s.types.add(types)
 	if err := s.save(); err != nil {
 		return err
 	}
-	done("patched %s · %s", names(d.Changed), ms(time.Since(t0)+c.res.Compile))
+	if len(patched)+len(vars) == 0 {
+		return errors.New("no function bodies changed")
+	}
+	done("patched %s · %s", names(slices.Concat(patched, vars)), ms(time.Since(t0)+c.res.Compile))
 	kept(d.Kept)
 	return nil
 }
@@ -79,18 +135,36 @@ func patchCmd(args []string) error {
 // object it patched (or the baseline) to find changed functions.
 type session struct {
 	pid        int
+	instance   *string // proto.Response.Instance of the program, once it has a patch; shared by its sessions
 	dir        string
 	builder    *build.Builder
-	base       string // object matching the code now running; "" if unknown
-	cgo        bool   // the package uses cgo: changes restart instead of patching
+	base       string            // object matching the code now running; "" if unknown
+	sources    map[string][]byte // of the running code (build.Result.Sources); nil if unknown
+	archives   map[string]string // build.Result.Archives of the running code
+	cgo        bool              // the package uses cgo: changes restart instead of patching
 	importPath string
-	imports    []string             // import paths, from the last compilation
-	sigs       map[string]string    // signatures of the functions the process has
-	gone       diff.Gone            // what else it has that the running code no longer declares
-	api        string               // diff.API of the running code
-	captures   func() diff.Captures // what the closures of the running code capture; nil if unknown
-	asm        string               // build.Result.Asm of the running code
-	added      bool                 // new to the program: there is no running code yet
+	pkgPath    string                    // as in build.Result: main for the main package
+	imports    []string                  // import paths, from the last compilation
+	sigs       map[string]string         // signatures of the functions the process has
+	locals     map[string]diff.LocalType // and of its types declared inside functions, the numbers
+	consts     diff.Constants            // of the running code, and what they were earlier in the process
+	gone       diff.Gone                 // what else it has that the running code no longer declares
+	api        string                    // diff.API of the running code
+	captures   func() diff.Captures      // what the closures of the running code capture; nil if unknown
+	leaks      func() diff.Leaks         // where the parameters of its functions go; nil if unknown
+	remains    diff.Remains              // what code older than the running code calls
+	asm        string                    // build.Result.Asm of the running code
+	added      bool                      // new to the program: there is no running code yet
+	blank      []string                  // packages the running code imports as _ for what their init does
+	methods    methodSets                // for hgo patch; hgo run has one for all packages
+	interrupts <-chan os.Signal          // signals for hgo run: they end a wait for the agent
+	debugInfo  *debugInfo                // nil without hgo run -debug; shared by its sessions
+	imported   map[string]bool           // the import paths of everything it imports, or did earlier in the process
+	pointers   diff.Pointers             // in its code, or in what was its code earlier in the process
+	links      *diff.Links               // of base, for startupOnly; nil until it needs them
+	behind     map[string]bool           // the variables that earlier code uses which can still run (diff.Result.Behind)
+	generics   *diff.Generics            // the generic types of the running code
+	types      genericTypes              // for hgo patch; hgo run has one for all packages
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -107,9 +181,19 @@ func (s *session) cachedBasePath() (string, error) {
 // saved is what hgo patch keeps next to that object.
 type saved struct {
 	Sigs     map[string]string
+	Locals   map[string]diff.LocalType
 	Captures diff.Captures
 	Gone     diff.Gone
 	Asm      string
+	Instance string
+	Blank    []string
+	Methods  map[string]methodSet
+	Leaks    diff.Leaks
+	Remains  diff.Remains
+	Pointers diff.Pointers
+	Behind   map[string]bool
+	Consts   diff.Constants
+	Types    genericTypes
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -118,42 +202,99 @@ func (s *session) save() error {
 	if s.captures != nil {
 		caps = s.captures()
 	}
-	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm})
+	var leaks diff.Leaks
+	if s.leaks != nil {
+		leaks = s.leaks()
+	}
+	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind, s.consts, s.types})
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(s.base+".json", data, 0o600)
 }
 
-// load reads what save recorded, if anything.
+// load reads what save recorded, if anything. If it was for another program,
+// which had the same process id, it is removed.
 func (s *session) load() {
 	var v saved
 	if data, err := os.ReadFile(s.base + ".json"); err == nil && json.Unmarshal(data, &v) == nil {
-		s.sigs, s.gone, s.asm = v.Sigs, v.Gone, v.Asm
+		if v.Instance != "" {
+			if now, err := instanceOf(s.pid, waitForDebugger); err == nil && now != v.Instance {
+				_ = os.Remove(s.base)
+				_ = os.Remove(s.base + ".json")
+				return
+			}
+		}
+		*s.instance = v.Instance
+		s.sigs, s.locals, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Locals, v.Gone, v.Asm, v.Blank, v.Methods
+		s.pointers, s.behind, s.consts, s.types = v.Pointers, v.Behind, v.Consts, v.Types
 		s.captures = func() diff.Captures { return v.Captures }
+		s.leaks, s.remains = func() diff.Leaks { return v.Leaks }, v.Remains
 	}
 }
 
 // compiled is a package compiled from the files now on disk, not yet
 // patched in.
 type compiled struct {
-	s    *session
-	res  *build.Result
-	sigs map[string]string
-	api  string
+	s      *session
+	res    *build.Result
+	sigs   map[string]string
+	locals map[string]diff.LocalType
+	api    string
+	// init lists the imports with something to do at startup that the program
+	// was not linked with, or may not have been (see build.Builder.Linked).
+	init []string
+	// blank are the imports as _ with something to do at startup.
+	blank []string
+	// replaced is what the save replaces, over all packages; nil for hgo patch.
+	replaced *diff.Replaced
+	// same means that the source is as it was. It was compiled for what the
+	// functions it calls now do with what it passes them.
+	same bool
+	// weaker is whether its importers have to be compiled for that (weaker).
+	weaker   bool
+	pointers diff.Pointers
+	consts   diff.Constants
+	generics *diff.Generics
+	began    time.Time
+	// against and deps are what it was compiled against: runner.against, and
+	// the objects of the program's own packages it imports, by import path.
+	against string
+	deps    map[string]string
+	cancel  func() // ends the compiler's report, if that is not needed
+	// inits set new variables, in initObject: the same code as in res.Object,
+	// and the functions for that.
+	inits      []proto.Init
+	initObject string
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
-// against instead of the archives go list reports, by import path. quick is as
-// in build.Builder.Compile.
-func (s *session) compile(outDir string, overrides map[string]string, quick bool) (*compiled, error) {
-	res, err := s.builder.Compile(s.dir, outDir, overrides, quick)
+// against instead of the archives go list reports, by import path. ctx and
+// cores are as in build.Builder.Compile.
+func (s *session) compile(ctx context.Context, outDir string, overrides map[string]string, cores int) (*compiled, error) {
+	t0 := time.Now()
+	res, err := s.builder.Compile(ctx, s.dir, outDir, overrides, cores)
 	if err != nil {
 		return nil, err
 	}
-	c := &compiled{s: s, res: res}
+	c := &compiled{s: s, res: res, began: t0}
 	if c.sigs, err = diff.Signatures(res.Files); err == nil {
 		c.api, err = diff.API(res.Files)
+	}
+	if err == nil {
+		c.locals, err = diff.LocalTypes(res.Files)
+	}
+	if err == nil {
+		c.pointers, err = diff.PointersIn(res.Files)
+	}
+	if err == nil {
+		c.consts, err = constantsIn(res)
+	}
+	if err == nil {
+		c.generics, err = diff.ReadGenerics(res.Files)
+	}
+	if err == nil {
+		err = c.findInit()
 	}
 	if err != nil {
 		res.Captures() // uses outDir until it is done, and the caller removes that
@@ -162,9 +303,48 @@ func (s *session) compile(outDir string, overrides map[string]string, quick bool
 	return c, nil
 }
 
+// constantsIn returns the constants of a package that was compiled.
+func constantsIn(res *build.Result) (diff.Constants, error) {
+	archives, err := build.PackageFiles(res.ImportCfg)
+	if err != nil {
+		return nil, err
+	}
+	return diff.ConstantsIn(res.Files, archives)
+}
+
+// findInit sets c.init and c.blank.
+func (c *compiled) findInit() error {
+	new := slices.DeleteFunc(slices.Clone(c.res.Imports), c.s.builder.Linked)
+	if len(new) == 0 && len(c.res.Blank) == 0 {
+		return nil
+	}
+	files, err := build.PackageFiles(c.res.ImportCfg)
+	if err != nil {
+		return err
+	}
+	for _, pkg := range slices.Compact(slices.Sorted(slices.Values(append(new, c.res.Blank...)))) {
+		file, ok := files[pkg]
+		if !ok {
+			continue // unsafe
+		}
+		if has, err := build.HasInit(file, pkg); err != nil {
+			return err
+		} else if !has {
+			continue
+		}
+		if !c.s.builder.Linked(pkg) {
+			c.init = append(c.init, pkg)
+		}
+		if slices.Contains(c.res.Blank, pkg) {
+			c.blank = append(c.blank, pkg)
+		}
+	}
+	return nil
+}
+
 // baseline compiles the package as it is now and records it as running code.
-func (s *session) baseline(outDir string, overrides map[string]string) error {
-	c, err := s.compile(outDir, overrides, false)
+func (s *session) baseline(ctx context.Context, outDir string, overrides map[string]string) error {
+	c, err := s.compile(ctx, outDir, overrides, 1)
 	if errors.Is(err, build.ErrCgo) {
 		s.cgo = true // every change to it restarts the program
 		return nil
@@ -181,14 +361,39 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	if err := copyFile(c.res.Object, s.base); err != nil {
 		return err
 	}
-	s.importPath, s.imports, s.api, s.captures = c.res.ImportPath, c.res.Imports, c.api, c.res.Captures
-	s.asm, s.added = c.res.Asm, false
+	s.links = nil
+	s.importPath, s.pkgPath, s.imports, s.api = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api
+	s.captures, s.leaks = c.res.Captures, c.res.Leaks
+	s.asm, s.added, s.blank, s.generics = c.res.Asm, false, c.blank, c.generics
+	s.debugInfo.changed(s.pkgPath, s.base)
+	s.sources, s.archives = c.res.Sources, c.res.Archives
 	if s.sigs == nil {
 		s.sigs = map[string]string{}
 	}
 	maps.Copy(s.sigs, c.sigs) // the process keeps functions that are gone
+	if s.locals == nil {
+		s.locals = map[string]diff.LocalType{}
+	}
+	maps.Copy(s.locals, c.locals) // and types
+	s.consts = s.consts.With(c.consts)
+	if s.pointers == nil {
+		s.pointers = diff.Pointers{}
+	}
+	s.pointers.Merge(c.pointers)
+	if s.behind == nil {
+		s.behind = map[string]bool{}
+	}
+	for _, v := range d.Behind {
+		s.behind[v] = true
+	}
+	if s.imported == nil {
+		s.imported = map[string]bool{}
+	}
+	for _, imp := range s.imports {
+		s.imported[imp] = true
+	}
 	if d.Gone != nil {
-		s.gone = d.Gone
+		s.gone, s.remains = d.Gone, d.Remains
 	}
 	return nil
 }
@@ -234,9 +439,25 @@ func reason(w string) string {
 	return what + ": " + shortName(sym)
 }
 
+// warnings returns d.Warnings as reasons for a restart.
+func warnings(d *diff.Result) []string {
+	var why []string
+	for _, w := range d.Warnings {
+		if strings.HasPrefix(w, "initialization changed") {
+			// That is what computes the values.
+			for _, v := range d.InInit {
+				why = append(why, "initial value changed: "+shortName(v))
+			}
+		}
+		why = append(why, reason(w))
+	}
+	return sortedOnce(why)
+}
+
 // check compares c with the running code and returns what to patch.
 func (s *session) check(c *compiled) (*diff.Result, error) {
 	if s.added {
+		c.init = nil // comes with the package itself, when that is loaded
 		return &diff.Result{}, nil
 	}
 	var why []string
@@ -244,20 +465,63 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		why = append(why, "assembly changed: "+shortName(c.res.PkgPath))
 	}
 	for _, f := range diff.SignatureChanges(s.sigs, c.sigs) {
-		why = append(why, "signature changed: "+shortName(c.res.PkgPath+"."+f))
+		if alias, ok := strings.CutPrefix(f, "type "); ok {
+			why = append(why, "type changed: "+shortName(c.res.PkgPath+"."+alias))
+		} else if c.replaced == nil {
+			why = append(why, "signature changed: "+shortName(c.res.PkgPath+"."+f))
+		}
 	}
-	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Gone: s.gone}, diff.Object{File: c.res.Object, Captures: c.res.Captures}, c.res.PkgPath)
+	for _, pkg := range s.blank {
+		// What its init did (register a driver, ...) can't be undone.
+		if !slices.Contains(c.res.Imports, pkg) && !s.builder.Imported(pkg) {
+			why = append(why, "import removed: "+pkg)
+		}
+	}
+	if types := diff.Renumbered(s.locals, c.locals); len(types) > 0 {
+		for i, t := range types {
+			types[i] = c.res.PkgPath + "." + t
+		}
+		why = append(why, "types declared inside functions got other numbers: "+names(types))
+	}
+	if name, value, owner := s.consts.Renumbered(c.consts); name != "" {
+		in := c.res.PkgPath + "."
+		why = append(why, fmt.Sprintf("constants renumbered: %s was %s, which is %s now", shortName(in+name), value, shortName(in+owner)))
+	}
+	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Leaks: s.leaks, Gone: s.gone, Remains: s.remains},
+		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Replaced: c.replaced}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
-	for _, w := range d.Warnings {
-		why = append(why, reason(w))
+	// What -ldflags -X gives a variable takes the place of its initial value.
+	d.Values = slices.DeleteFunc(d.Values, func(v diff.Value) bool { return slices.Contains(s.builder.Flags.LinkVars, v.Name) })
+	if c.same {
+		d.Values = nil // the program has those of this source
+	}
+	refused := d.Refused
+	if c.replaced != nil {
+		for _, r := range c.replaced.Refused {
+			if c.declares(r.Func) {
+				refused = append(refused, r)
+			}
+		}
+	}
+	why = append(why, refusals(refused)...)
+	if c.same {
+		// It did the same at startup: only a variable is elsewhere.
+		d.Warnings = slices.DeleteFunc(d.Warnings, func(w string) bool {
+			return strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")
+		})
+	}
+	if !d.OnlyInit || s.sources == nil || len(why) > 0 { // initsOf looks at the others
+		for _, w := range warnings(d) {
+			// The refusal says more.
+			if !slices.ContainsFunc(why, func(s string) bool { return strings.HasPrefix(s, w+", ") }) {
+				why = append(why, w)
+			}
+		}
 	}
 	if len(why) > 0 {
 		return nil, needsRestart(why...)
-	}
-	if len(d.Added) > 0 {
-		details("new: %s", names(d.Added))
 	}
 	return d, nil
 }
@@ -269,35 +533,123 @@ func kept(funcs []string) {
 	}
 }
 
-// apply patches what d lists from c into the process and records c as
-// running.
-func (s *session) apply(c *compiled, d *diff.Result) error {
+// edit is what a save changes in a package: its new code, compared in d with
+// the running code.
+type edit struct {
+	c *compiled
+	d *diff.Result
+}
+
+// quiet reports whether the program does not need to know: nothing it runs
+// changes.
+func (e edit) quiet() bool {
+	return e.d.Nothing() && len(e.c.init)+len(e.c.inits) == 0
+}
+
+// apply patches the edits into the process, all at once or, if it returns an
+// error, not at all. Then it records them as running. affected and left are as
+// in proto.Request. It returns the functions patched, and for a package without
+// any, the packages whose init ran, as names does; the variables set; and where
+// main was (proto.Response.Main).
+func apply(edits []edit, affected []string, left map[string]string) (patched, vars []string, at []proto.Frame, err error) {
 	t0 := time.Now()
-	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures}, c.res.ImportCfg)
-	if err != nil {
-		return err
+	resp := &proto.Response{}
+	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
+	if !quiet {
+		req := proto.Request{Affected: affected, Left: left, Main: true}
+		for _, e := range edits {
+			if len(e.d.Added) > 0 {
+				details("new: %s", names(e.d.Added))
+			}
+			res := e.c.res
+			switch {
+			case e.c.s.added:
+				// The others may use its code, which is all new.
+				req.Archives = append(req.Archives, proto.Archive{Path: res.Object, PkgPath: res.PkgPath})
+			case !e.quiet() || len(e.d.Added) > 0:
+				object := res.Object
+				if len(e.c.inits) > 0 {
+					object = e.c.initObject
+				}
+				req.Packages = append(req.Packages, proto.Package{Object: object, PkgPath: res.PkgPath, Funcs: slices.Concat(e.d.Changed, e.d.Wrappers), Closures: e.d.Closures, Values: valuesOf(e.d), Inits: e.c.inits, Init: e.c.init})
+				req.Patched = append(req.Patched, e.c.names(e.d)...)
+				req.PatchedVars = append(req.PatchedVars, e.vars()...)
+			}
+		}
+		replace(edits, &req)
+		leave(&req, edits[0].c.replaced)
+		req.Patched, req.PatchedVars = fullNames(sortedOnce(req.Patched)), fullNames(sortedOnce(req.PatchedVars))
+		// The agent looks for them in all of the packages.
+		req.Linked = edits[0].c.s.builder.Flags.LinkVars
+		if len(req.Packages) == 1 { // the form that older agents know (hgo patch)
+			p := req.Packages[0]
+			req.Object, req.PkgPath, req.Funcs, req.Closures, req.Values, req.Inits, req.Init = p.Object, p.PkgPath, p.Funcs, p.Closures, p.Values, p.Inits, p.Init
+			req.Packages = nil
+		}
+		if resp, err = edits[0].c.s.send(req, edits); err != nil {
+			return nil, nil, nil, err
+		}
 	}
-	if err := s.accept(c, d); err != nil {
-		return err
+	for _, e := range edits {
+		if err := e.c.s.accept(e.c, e.d); err != nil {
+			return nil, nil, nil, err
+		}
+		// Another patch may have initialized some of them before.
+		e.c.init = slices.DeleteFunc(e.c.init, func(pkg string) bool { return !slices.Contains(resp.Inited, pkg) })
+		patched, vars = append(patched, e.c.names(e.d)...), append(vars, e.vars()...)
 	}
-	listed := ""
-	if c.res.Listed > 0 {
-		listed = " (after go list " + ms(c.res.Listed) + ")"
+	if quiet {
+		return nil, nil, nil, nil
 	}
-	details("%s: compile %s%s, apply %s, total %s, code pool %d KiB", path.Base(c.res.PkgPath), ms(c.res.Compile), listed,
-		ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
-	return nil
+	took := fmt.Sprintf("apply %s, total %s, code pool %d KiB", ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
+	for _, e := range edits {
+		line := path.Base(e.c.res.PkgPath) + ": compile " + ms(e.c.res.Compile)
+		if e.c.res.Listed > 0 {
+			line += " (after go list " + ms(e.c.res.Listed) + ")"
+		}
+		if len(edits) == 1 {
+			line += ", " + took
+		}
+		details("%s", line)
+	}
+	if len(edits) > 1 {
+		details("%d packages: %s", len(edits), took)
+	}
+	return sortedOnce(patched), sortedOnce(vars), resp.Main, nil
+}
+
+// names returns the functions that d patches. If there are none, and no
+// variables, but the new code imports packages for their init, that is what
+// counts.
+func (c *compiled) names(d *diff.Result) []string {
+	if len(d.Changed) > 0 || len(d.Values) > 0 || len(c.inits) > 0 {
+		return d.Changed
+	}
+	if len(d.Wrappers) > 0 {
+		// Those of unnamed types ("go:struct { main.S }.F") say little.
+		named := slices.DeleteFunc(slices.Clone(d.Wrappers), func(name string) bool { return strings.HasPrefix(name, "go:") })
+		if len(named) > 0 {
+			return named
+		}
+		return d.Wrappers
+	}
+	var names []string
+	for _, pkg := range c.init {
+		names = append(names, pkg+".init")
+	}
+	return names
 }
 
 // send sends req to the agent. When the patch uses code the program never
 // linked, the agent names the missing symbols; send then adds the archives
-// of their packages (from the build's importcfg) and tries again, since those
-// packages can need more packages in turn.
-func (s *session) send(req proto.Request, importcfg string) (*proto.Response, error) {
+// of their packages (from the importcfg files of the patched packages) and
+// tries again, since those packages can need more packages in turn.
+func (s *session) send(req proto.Request, edits []edit) (*proto.Response, error) {
 	var files map[string]string
 	added := map[string]bool{}
+	req.Instance, req.Debug = *s.instance, s.debugInfo.works()
 	for round := 0; ; round++ {
-		resp, err := send(s.pid, req)
+		resp, err := send(s.pid, req, s.interrupts)
 		if err != nil {
 			return nil, err
 		}
@@ -306,8 +658,18 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 				detail("agent " + st)
 			}
 		}
+		s.debugInfo.patched(req, resp)
 		switch {
+		case len(resp.Breakpoints) > 0:
+			return nil, &breakpointError{resp.Breakpoints}
 		case resp.OK:
+			for _, p := range req.All() {
+				resp.Values -= len(p.Values)
+			}
+			if resp.Values < 0 {
+				return nil, needsRestart("the program was built with an older version of hotgraft, which can't set variables")
+			}
+			*s.instance = resp.Instance
 			if len(req.Archives) > 0 {
 				var pkgs []string
 				for _, a := range req.Archives {
@@ -316,23 +678,42 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 				details("loaded code from %s", strings.Join(pkgs, ", "))
 			}
 			return resp, nil
+		case resp.Running != "":
+			return nil, needsRestart(stillRunning(req, resp))
 		case resp.NeedsRestart:
 			return nil, needsRestart(resp.Error)
 		case len(resp.Unresolved) == 0 || round == 10:
 			return nil, &agentError{resp.Error}
 		}
 		if files == nil {
-			if files, err = build.PackageFiles(importcfg); err != nil {
-				return nil, err
+			files = map[string]string{}
+			for _, e := range edits {
+				of, err := build.PackageFiles(e.c.res.ImportCfg)
+				if err != nil {
+					return nil, err
+				}
+				maps.Copy(files, of)
+			}
+			// They may have been compiled again after an importer, if that
+			// makes no difference to it.
+			for _, e := range edits {
+				files[e.c.res.ImportPath] = e.c.res.Object
 			}
 		}
 		more := 0
-		for _, sym := range resp.Unresolved {
-			pkg := build.SymbolPackage(sym)
+		add := func(pkg string) {
 			if file, ok := files[pkg]; ok && !added[pkg] {
 				added[pkg] = true
 				req.Archives = append(req.Archives, proto.Archive{Path: file, PkgPath: pkg})
 				more++
+			}
+		}
+		for _, sym := range resp.Unresolved {
+			add(build.SymbolPackage(sym))
+		}
+		if more == 0 {
+			for _, pkg := range build.LinknamePackages(files, resp.Unresolved) {
+				add(pkg)
 			}
 		}
 		if more == 0 {
@@ -346,35 +727,133 @@ type agentError struct{ msg string }
 
 func (e *agentError) Error() string { return "agent: " + e.msg }
 
-func send(pid int, req proto.Request) (*proto.Response, error) {
+// breakpointError is a patch that was refused because a debugger has
+// breakpoints in these functions where the jump goes. Clearing one later would
+// put the old code back into the middle of the jump.
+type breakpointError struct{ funcs []string }
+
+func (e *breakpointError) Error() string {
+	return "not patched: a debugger has a breakpoint at the start of " + names(e.funcs)
+}
+
+// A patch takes milliseconds; a stuck program should not hang hgo. One that a
+// debugger holds is not stuck: it may stand at a breakpoint for as long as
+// someone looks at it.
+var (
+	agentTimeout = time.Minute
+	agentCheck   = time.Second // how often to look for a debugger meanwhile
+	agentRetry   = 100 * time.Millisecond
+)
+
+// send sends req to the agent of process pid and waits for its answer. A
+// signal in interrupts ends the wait.
+func send(pid int, req proto.Request, interrupts <-chan os.Signal) (*proto.Response, error) {
+	return ask(pid, req, agentTimeout, interrupts, waitForDebugger)
+}
+
+// waitForDebugger says that hgo goes on when the program does.
+func waitForDebugger() {
+	step("waiting for the debugger to continue the program")
+	emit("waiting_for_debugger", noDetails{})
+}
+
+// ask is send with a limit for the time without a debugger. held, unless it is
+// nil, is called once if a debugger holds the program. Without a limit (0) it
+// waits for as long as the program runs.
+func ask(pid int, req proto.Request, limit time.Duration, interrupts <-chan os.Signal, held func()) (*proto.Response, error) {
 	// Only talk to an agent in a folder no one else can write to.
 	if _, err := proto.SocketDir(); err != nil {
 		return nil, err
 	}
-	c, err := net.DialTimeout("unix", proto.SocketPath(pid), 5*time.Second)
+	c, answer, err := request(pid, req)
 	if err != nil {
-		return nil, fmt.Errorf("connect to agent: %w", err)
-	}
-	defer c.Close()
-	// A patch takes milliseconds; a stuck program should not hang hgo.
-	_ = c.SetDeadline(time.Now().Add(time.Minute))
-	if err := json.NewEncoder(c).Encode(req); err != nil {
 		return nil, err
 	}
-	var resp proto.Response
-	if err := json.NewDecoder(c).Decode(&resp); err != nil {
-		return nil, fmt.Errorf("read agent response: %w", err)
+	defer func() { c.Close() }()
+	begin := time.Now()
+	deadline := begin.Add(limit)
+	var dropped error          // why the last connection ended without an answer
+	var again <-chan time.Time // when to ask once more
+	for {
+		select {
+		case a := <-answer:
+			if !a.dropped || time.Since(begin) > agentTimeout {
+				return a.resp, a.err
+			}
+			dropped, again = a.err, time.After(agentRetry)
+		case <-again:
+			again = nil
+			next, ch, err := request(pid, req)
+			if err != nil { // the program ended
+				return nil, dropped
+			}
+			c.Close()
+			c, answer = next, ch
+		case sig := <-interrupts:
+			return nil, interrupted{sig}
+		case <-time.After(agentCheck):
+		}
+		switch {
+		case debugged(pid):
+			deadline = time.Now().Add(limit)
+			if held != nil {
+				held()
+				held = nil
+			}
+		case limit > 0 && time.Now().After(deadline):
+			return nil, fmt.Errorf("the program's agent did not answer for %s", limit)
+		}
 	}
-	return &resp, nil
+}
+
+// A reply is what came back over one connection to an agent.
+type reply struct {
+	resp *proto.Response
+	err  error
+	// The connection was closed instead of an answer. The agent never does that
+	// with a request that it has read. But macOS drops a connection that a
+	// program without free file descriptors can't accept, where others leave it
+	// in the queue.
+	dropped bool
+}
+
+// request sends req to the agent of process pid. The answer comes later.
+func request(pid int, req proto.Request) (net.Conn, <-chan reply, error) {
+	c, err := net.DialTimeout("unix", proto.SocketPath(pid), 5*time.Second)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to agent: %w", err)
+	}
+	ch := make(chan reply, 1)
+	go func() {
+		if err := json.NewEncoder(c).Encode(req); err != nil {
+			var lost *net.OpError
+			ch <- reply{err: err, dropped: errors.As(err, &lost)}
+			return
+		}
+		var resp proto.Response
+		if err := json.NewDecoder(c).Decode(&resp); err != nil {
+			var lost *net.OpError
+			ch <- reply{err: fmt.Errorf("read agent response: %w", err), dropped: err == io.EOF || errors.As(err, &lost)}
+			return
+		}
+		ch <- reply{resp: &resp}
+	}()
+	return c, ch, nil
 }
 
 func copyFile(src, dst string) error {
-	data, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
+	defer in.Close()
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0o600)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close())
 }

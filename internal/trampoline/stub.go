@@ -30,10 +30,11 @@ type stub struct {
 }
 
 // needsMore reports whether the function at to needs registers at entry that
-// the stub old does not reload.
+// the stub old does not reload. Without a stub of its own that is not known,
+// and all may be needed.
 func needsMore(old stub, to uintptr) bool {
-	cur, ok := findStub(to)
-	return !ok || !subset(cur.reloads, old.reloads)
+	o := originalOf(to)
+	return !o.hasStub || !subset(o.stub.reloads, old.reloads)
 }
 
 func subset(a, b []string) bool {
@@ -53,4 +54,16 @@ func subset(a, b []string) bool {
 func inFunc(entry, pc uintptr) bool {
 	f := runtime.FuncForPC(pc)
 	return f != nil && f.Entry() == entry
+}
+
+// funcEnd returns the end of the function that starts at entry, with the
+// padding behind it.
+func funcEnd(entry uintptr) uintptr {
+	end := entry
+	for step := uintptr(1) << 20; step > 0; step /= 2 {
+		for inFunc(entry, end+step) {
+			end += step
+		}
+	}
+	return end + 1
 }

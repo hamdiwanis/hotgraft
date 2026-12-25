@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"testing"
 )
 
 const exe = ".exe"
@@ -29,3 +30,6 @@ func interrupt(p *os.Process) error {
 }
 
 func dumpGoroutines(p *os.Process) { _ = p.Kill() }
+
+// pause does nothing: Windows has no signal for that.
+func pause(*testing.T, *os.Process) (resume func()) { return func() {} }

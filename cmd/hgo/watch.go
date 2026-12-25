@@ -17,6 +17,7 @@ import (
 // it lists one only when the folder itself changed.
 type watcher struct {
 	dirs map[string]*watchedDir
+	file string        // the user's -overlay file, if there is one: watched too
 	cost time.Duration // how long the last look at everything took
 }
 
@@ -45,6 +46,9 @@ func (w *watcher) snapshot(dirs []string) map[string]string {
 		d.look(dir)
 		out[dir] = d.state
 	}
+	if w.file != "" {
+		out[w.file] = build.Stamp([]string{w.file})
+	}
 	w.cost = time.Since(t0)
 	return out
 }
@@ -53,17 +57,22 @@ func (w *watcher) snapshot(dirs []string) map[string]string {
 // change to be sure to alter it: some file systems count in seconds.
 const settled = 2 * time.Second
 
+// upToDate reports whether a folder, of which fi was just read, still has the
+// files it had when it was listed, with the modification time mtime.
+func upToDate(fi os.FileInfo, mtime, listed time.Time) bool {
+	// On Windows a folder's time can lag behind.
+	return runtime.GOOS != "windows" && fi.ModTime().Equal(mtime) && listed.Sub(mtime) > settled
+}
+
 func (d *watchedDir) look(dir string) {
-	fi, err := os.Stat(dir)
+	fi, err := build.FS.Stat(dir)
 	if err != nil {
 		*d = watchedDir{} // deleted, or being replaced
 		return
 	}
-	// On Windows a folder's time can lag behind.
-	fresh := runtime.GOOS != "windows" && fi.ModTime().Equal(d.mtime) && d.listed.Sub(d.mtime) > settled
-	if !fresh {
+	if !upToDate(fi, d.mtime, d.listed) {
 		now := time.Now()
-		ents, err := os.ReadDir(dir)
+		ents, err := build.FS.ReadDir(dir)
 		if err != nil {
 			*d = watchedDir{}
 			return
@@ -81,7 +90,7 @@ func (d *watchedDir) look(dir string) {
 	stats := make([]os.FileInfo, len(d.names))
 	for i, n := range d.names {
 		// nil for a file that is gone, or a link to nowhere.
-		stats[i], _ = os.Stat(dir + string(filepath.Separator) + n)
+		stats[i], _ = build.FS.Stat(dir + string(filepath.Separator) + n)
 		same = same && sameFile(stats[i], d.stats[i])
 	}
 	if same {
@@ -110,19 +119,28 @@ func watched(name string) bool {
 }
 
 // interval returns how long to wait before looking again: poll, or longer in
-// a program so large that looking would keep a core more than 5% busy.
+// a program so large that looking would keep a core more than 5% busy. A look
+// also takes long if the computer stops during it, to suspend for example: that
+// is no reason to miss saves for minutes.
 func (w *watcher) interval(poll time.Duration) time.Duration {
-	return max(poll, 20*w.cost)
+	return max(poll, min(20*w.cost, 2*time.Second))
+}
+
+// spare returns how much longer a look may take: until it would make the
+// interval longer (a little less, since waking up costs time too), or in a
+// program where it does already, a fraction more.
+func (w *watcher) spare(poll time.Duration) time.Duration {
+	return max(poll/25-w.cost, w.cost/4)
 }
 
 // savedSince reports whether a source file in dir was saved at t or later.
 func savedSince(dir string, t time.Time) bool {
-	ents, _ := os.ReadDir(dir)
+	ents, _ := build.FS.ReadDir(dir)
 	for _, e := range ents {
 		if e.IsDir() || !watched(e.Name()) {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && !fi.ModTime().Before(t) {
+		if fi, err := build.FS.Stat(filepath.Join(dir, e.Name())); err == nil && !fi.ModTime().Before(t) {
 			return true
 		}
 	}

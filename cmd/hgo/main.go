@@ -1,19 +1,29 @@
 // Command hgo (hotgraft) patches function bodies into a running Go program.
 //
-//	hgo run [-go GO] [-tags T] [-ldflags F] [-poll D] [-v] PKG [ARGS...]
+//	hgo run [-go GO] [-debug] [-poll D] [-on-patch CMD] [-json] [-v] [build flags] PKG [ARGS...]
 //	    Build the main package PKG (a directory or import path) in dev mode,
 //	    run it with ARGS, and patch changed functions into it whenever a .go
 //	    file of one of its module's packages is saved. Changes that cannot be
-//	    patched restart it. hgo exits with the program's exit code.
+//	    patched restart it. hgo exits with the program's exit code. The build
+//	    flags are those of go build; what hgo cannot do, it refuses.
 //
-//	hgo patch -pid PID [-funcs pkg.F,...] [-go GO] [-v] DIR
+//	hgo test [flags] [PKG] [flags] [-args ARGS...]
+//	    Run the tests of the package PKG as go test does, and again after each
+//	    save that changes what they run. The test process stays: it is patched
+//	    between the runs, and what TestMain made is still there.
+//
+//	hgo patch -pid PID [-funcs pkg.F,...] [-go GO] [-debug] [-v] DIR
 //	    Compile the package in DIR once and patch it into process PID. Without
 //	    -funcs, changed functions are found by comparing with the last object
 //	    patched into that process.
 //
+//	hgo restart [DIR|PID]
+//	    Make an hgo run build its program and start it again.
+//
 // hgo run adds the agent to the program's dev build itself. For hgo patch,
 // the program must import github.com/hamdiwanis/hotgraft/agent and be built
-// with -gcflags=all=-l -ldflags=-checklinkname=0.
+// with -gcflags=all=-l -ldflags=-checklinkname=0. With -debug the program and
+// the patches are built without optimizations (-gcflags='all=-N -l').
 package main
 
 import (
@@ -31,8 +41,12 @@ func main() {
 	switch os.Args[1] {
 	case "run":
 		err = runCmd(os.Args[2:])
+	case "test":
+		err = testCmd(os.Args[2:])
 	case "patch":
 		err = patchCmd(os.Args[2:])
+	case "restart":
+		err = restartCmd(os.Args[2:])
 	case "version", "-version", "--version":
 		fmt.Println("hgo", version())
 		return
@@ -61,17 +75,21 @@ func usage() {
 
 %s
   hgo run [flags] PKG [ARGS...]     build and run PKG, patching it on every save
+  hgo test [flags] [PKG]            run the tests of PKG, again on every save
   hgo patch -pid PID [flags] PKG    patch a running program once
+  hgo restart [DIR|PID]             build and start the program of an hgo run again
   hgo version                       print the version
 
 %s
   -go GO          go command used to build and patch (default "go")
-  -tags T         build tags, as for go build
-  -ldflags F      linker flags, as for go build (e.g. -X main.version=dev)
+  -debug          turn off optimizations, for use with a debugger
   -poll D         how often to check files for changes (default 20ms)
+  -on-patch CMD   shell command to run after each save that is live
+  -json           write events to standard output, one JSON object per line
   -v              print timings, loaded packages and code pool use
+  -tags, -ldflags, -mod, -trimpath, -C and others, as for go build
 
-Run "hgo run -h" or "hgo patch -h" for every flag.
+Run "hgo run -h", "hgo test -h" or "hgo patch -h" for every flag.
 Docs: https://github.com/hamdiwanis/hotgraft
 `, b("hgo"), b("Usage:"), b("Flags for run:"))
 	os.Exit(2)

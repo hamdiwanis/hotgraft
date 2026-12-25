@@ -6,7 +6,7 @@
 
 hgo watches every package of your module that the program imports, not just `main`. Each saved package is compiled on its own and patched under its import path, against the code the program is running now for its other packages.
 
-A save that touches several packages is applied all together or not at all: each changed package is compiled first, dependencies before the packages that import them, and nothing is patched unless all of them compile. When a package's API changes (a constant, a type, a signature, a generic function), the packages that import it are recompiled and patched too, so changing an exported constant updates every user of it.
+A save that touches several packages is applied all together or not at all: each changed package is compiled first, dependencies before the packages that import them, and nothing is patched unless all of them compile. Then all of them switch to the new code [in one moment](what-patches-live.md#several-packages). When a package's API changes (a constant, a type, a signature, a generic function), the packages that import it are recompiled and patched too, so changing an exported constant updates every user of it.
 
 A package that a patch imports for the first time is watched from then on, like the ones the program started with.
 
@@ -27,15 +27,20 @@ A program with a `vendor` folder is built from it, as `go build` would. `vendor/
 
 A module whose `go.mod` says `go 1.21` keeps Go 1.21's language rules, such as one loop variable per loop instead of one per iteration (Go 1.22). Adding the agent's module (which needs Go 1.25) to such a module would raise its go line and change those rules, so hgo instead writes a `go.work` that uses both modules and points `GOWORK` at it. Your `go.mod` stays as it is, and patches are compiled with the module's own language version.
 
-## Build tags and linker flags
+## Build flags
 
 ```sh
 hgo run -tags dev,sqlite -ldflags "-X main.version=dev" ./cmd/server
 ```
 
-- `-tags` is passed to the build and to every `go list`, so patches are compiled from the same files.
-- `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable. `-s` is overridden with `-s=false`, with a warning: patching needs the symbol table.
-- `-race` is refused: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports.
+hgo takes the flags of `go build`, on its command line and in `GOFLAGS`. Each has its usual effect in the first build and in every patch, or is refused with the reason. The [table](cli.md#build-flags) has them all. What to know about the common ones:
+
+- `-tags` selects the same files for the build and for patches.
+- `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable. A variable that no code used before isn't in the program, so the first patch that uses it restarts. `-s` is overridden with `-s=false`, with a warning: patching needs the symbol table.
+- `-trimpath` shortens the paths in stack traces of patched functions as well. Compile errors keep the paths on disk.
+- `-mod` works as with `go build`: without it, or with `-mod=readonly`, a save that imports a module `go.mod` doesn't require is a compile error, and the program keeps running. With `-mod=mod`, hgo has the go command add it to your `go.mod`, and restarts.
+- `-modfile` and `-overlay` are followed too. hgo watches the files that an overlay puts in place.
+- `-race` is refused: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports. `-msan`, `-asan` and `-cover` are refused for the same reason, and `-gcflags`, since hgo needs its own; only `-N -l`, for a debugger, turns on [`-debug`](debugging.md#debug). To run without a flag that is in your `GOFLAGS`, override it: `hgo run -race=false .`, or `GOFLAGS= hgo run .`.
 
 ## Assembly
 
@@ -43,7 +48,25 @@ A change in a `.s` file restarts the program. Go functions that call assembly ar
 
 ## Embedded files
 
-Packages with `//go:embed` patch normally. hgo gives the compiler the same embed configuration `go build` does. Changing an embedded file itself isn't detected. The next save of Go code in that package finds that the variable's contents changed, and restarts.
+Packages with `//go:embed` patch normally: hgo gives the compiler the same embed configuration `go build` does.
+
+Saving an embedded file restarts the program right away, and hgo names the file:
+
+```console
+hgo ↻ restarting (state is lost)
+      embedded file changed: web/index.html
+```
+
+It could change the variable in the running program instead, but most programs parse their templates or read their configuration once, when they start. The new contents would be there, and nothing would show them.
+
+- hgo watches the embedded files of every package it watches, in subfolders too. A file that is added to an embedded folder, or matches a pattern such as `templates/*.html`, or is removed, counts as well. The go command decides which files are embedded: without `all:`, names in an embedded folder that begin with `.` or `_` are not.
+- A file saved with the same contents changes nothing.
+- What changes between the start of the program and the `watching` line is not taken for a save. It is most likely the program that writes there, and it would do so after each restart. If the contents are others now, hgo says `changed while the program started, which does not count as a save`; if it was you, save the file again.
+- As long as the code on disk doesn't build, hgo shows the error and the program keeps running. That includes a pattern that no file matches any more.
+- Backup, swap and lock files of editors (`index.html~`, `.index.html.swp`, `#index.html#`) and `.DS_Store` never count, also where `go build` would embed them.
+- With thousands of embedded files, hgo checks a part of them at each look, so that patches don't wait for them. It can take a second or two to notice a save among 10,000 files.
+
+To see edits of templates without a restart, read them from disk during development, for example with `os.DirFS("web")` in place of the `embed.FS`, and parse them on each request.
 
 ## cgo
 
@@ -53,7 +76,20 @@ On macOS the agent itself uses cgo, so the program needs a C compiler (the Xcode
 
 ## Environment
 
-hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on, and closing the terminal (`SIGHUP`) ends the program and hgo. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code.
+hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on, and closing the terminal (`SIGHUP`) ends the program and hgo. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code, except that at a terminal it [stays after a crash](cli.md#stopping-and-exit-codes) and waits for the fix.
+
+## Containers
+
+Run hgo inside the container, next to the program, with the source mounted from your machine:
+
+```sh
+docker run --rm -it -v "$PWD":/src -w /src -p 8080:8080 -e GOFLAGS=-buildvcs=false golang:1.27 \
+  sh -c 'go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest && hgo run ./cmd/server'
+```
+
+`-buildvcs=false` is for a module in a git repository: git refuses to read one that belongs to another user, as yours does to the container's root on Linux, and the go command then fails with `error obtaining VCS status`. The program has to listen on all addresses (`:8080`), since `127.0.0.1` in a container can't be reached from outside.
+
+hgo and the program talk over a Unix socket and exchange file names, so they have to share a file system and process ids. hgo can't patch a program in a container from outside it, or one on another machine.
 
 ## Larger packages
 
@@ -67,4 +103,4 @@ A patch recompiles the whole changed package, so its time grows with the package
 
 The compile is most of it. Splitting a very large package is the main lever.
 
-hgo notices saves by looking at the files' sizes and times, which works the same on every system, in containers and on network drives. In a large program a look takes longer, so hgo looks less often, to stay below 5% of one core: with 3,000 source files in 300 packages, about eight times a second.
+hgo notices saves by looking at the files' sizes and times, which needs no support from the file system, so edits made outside a container are seen through a bind mount too. In a large program a look takes longer, so hgo looks less often, to stay below 5% of one core: with 3,000 source files in 300 packages, about eight times a second.

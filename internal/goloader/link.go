@@ -26,6 +26,10 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	return (*CodeModule)(module), err
 }
 
+func (codeModule *CodeModule) Bases() (text, types uintptr) {
+	return (*link.CodeModule)(codeModule).Bases()
+}
+
 func (codeModule *CodeModule) Unload() {
 	(*link.CodeModule)(codeModule).Unload()
 }
@@ -60,6 +64,9 @@ func RegSymbol(symPtr map[string]uintptr) error {
 	return link.RegSymbol(symPtr)
 }
 
+// HostCode is a hotgraft addition; see link.HostCode.
+func HostCode(addr uintptr, n int) []byte { return link.HostCode(addr, n) }
+
 func RegSymbolWithPath(symPtr map[string]uintptr, path string) error {
 	return link.RegSymbolWithPath(symPtr, path)
 }
@@ -78,12 +85,49 @@ func UnSerialize(reader io.Reader) (*Linker, error) {
 }
 
 // ReadObjFuncs is a hotgraft addition; see link.ReadObjFuncs.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, runInit bool) (*Linker, []string, error) {
-	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, runInit)
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool, made ...string) (*Linker, []string, error) {
+	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, imports, runInit, made...)
 	return (*Linker)(linker), needInit, err
 }
+
+// MethodNames is a hotgraft addition; see link.MethodNames.
+func MethodNames(typ uintptr) []string { return link.MethodNames(typ) }
+
+// HostUses is a hotgraft addition; see link.Linker.HostUses.
+func HostUses(linker *Linker, pkgs, made []string) []string {
+	return (*link.Linker)(linker).HostUses(pkgs, made)
+}
+
+// LeftOutMaps is a hotgraft addition; see link.LeftOutMaps.
+type LeftOutMaps = link.LeftOutMaps
+
+// RestartError is a hotgraft addition; see link.RestartError.
+type RestartError = link.RestartError
+
+// Defines is a hotgraft addition; see obj.Defines.
+func Defines(file string, names map[string]bool) ([]string, error) { return obj.Defines(file, names) }
+
+// TooFar is a hotgraft addition; see link.TooFar.
+func TooFar(name string, distance int) *RestartError { return link.TooFar(name, distance) }
+
+// HostType is a hotgraft addition; see link.HostType.
+func HostType(name string) uintptr { return link.HostType(name) }
 
 // PathToPrefix is the symbol-name prefix of a package path: the compiler
 // escapes some characters, such as a dot in the last element ("yaml%2ev3").
 // A hotgraft addition.
 func PathToPrefix(pkgPath string) string { return obj.PathToPrefix(pkgPath) }
+
+// ValueOf is a hotgraft addition; see link.ValueOf.
+func ValueOf(name string) string { return link.ValueOf(name) }
+
+// HostTypes is a hotgraft addition; see link.HostTypes.
+func HostTypes(symPtr map[string]uintptr) func(name string) uintptr { return link.HostTypes(symPtr) }
+
+// HostData is a hotgraft addition; see link.HostData.
+func HostData(symPtr map[string]uintptr) ([][2]uintptr, error) { return link.HostData(symPtr) }
+
+// Data is a hotgraft addition; see link.CodeModule.Data.
+func (codeModule *CodeModule) Data() (start, end uintptr) {
+	return (*link.CodeModule)(codeModule).Data()
+}

@@ -40,6 +40,10 @@ func main() { fmt.Println(len(hs), T{}, each) }
 			`func F(a, b string) { hs = append(hs, func() string { return a + b }) }`,
 			`func F(a, b string) { hs = append(hs, func() string { return a + "-" + b }) }`,
 			[]string{"main.F", "main.F.func1"}, nil, false},
+		{"only what it defers",
+			`func F(p, q func(string)) { hs = append(hs, func() string { defer println("a", len(hs)); return "" }) }`,
+			`func F(p, q func(string)) { hs = append(hs, func() string { defer println("b", len(hs)); return "" }) }`,
+			[]string{"main.F", "main.F.func1"}, nil, false},
 		{"captures swapped, same types",
 			`func F(a, b string) { hs = append(hs, func() string { return "a" + a + "b" + b }) }`,
 			`func F(a, b string) { hs = append(hs, func() string { return "b" + b + "a" + a }) }`,
@@ -98,7 +102,7 @@ func main() { fmt.Println(len(hs), T{}, each) }
 		{"nested",
 			`func F(a string) { hs = append(hs, func() string { g := func() string { return a }; hs = append(hs, g); return g() }) }`,
 			`func F(a string) { hs = append(hs, func() string { g := func() string { return a + "!" }; hs = append(hs, g); return g() }) }`,
-			[]string{"main.F", "main.F.func1.1"}, nil, false},
+			[]string{"main.F", "main.F.func1", "main.F.func1.1"}, nil, false},
 		{"called on the spot, same captures",
 			`func F(a string) { for { func() { println(a) }() } }`,
 			`func F(a string) { for { func() { println(a, 1) }() } }`,
@@ -150,6 +154,48 @@ func main() { fmt.Println(len(hs), T{}, each) }
 	}
 }
 
+// A function that makes a closure counts as changed if only the closure did.
+func TestInside(t *testing.T) {
+	const f, f1, f11, f2 = "main.F", "main.F.func1", "main.F.func1.1", "main.F.func2"
+	const two = "func F() { hs = append(hs, func() { println(%s) }, func() { println(%s) }) }"
+	const nested = "func F(a string) { println(%q); hs = append(hs, func() { println(%q); hs = append(hs, func() { println(a, %q) }) }) }"
+	const deferred = "func F() { hs = append(hs, func() { defer println(%s, len(hs)) }) }"
+	for _, tc := range []struct {
+		name, before, after string
+		want                map[string][]string
+	}{
+		{"one of two", fmt.Sprintf(two, "1", "2"), fmt.Sprintf(two, "1", "3"), map[string][]string{f: {f2}}},
+		{"both", fmt.Sprintf(two, "1", "2"), fmt.Sprintf(two, "3", "4"), map[string][]string{f: {f1, f2}}},
+		{"swapped", fmt.Sprintf(two, "1", "2"), fmt.Sprintf(two, "2", "1"), nil},
+		{"the innermost", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "a", "b", "d"), map[string][]string{f: {f1, f11}, f1: {f11}}},
+		{"the outer one", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "a", "d", "c"), map[string][]string{f: {f1}}},
+		{"both of them", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "a", "d", "d"), map[string][]string{f: {f1, f11}}},
+		{"the function too", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "d", "b", "d"), map[string][]string{f1: {f11}}},
+		{"what it defers", fmt.Sprintf(deferred, "1"), fmt.Sprintf(deferred, "2"), map[string][]string{f: {f1}}},
+		{"no closure", "func F() { println(1) }", "func F() { println(2) }", nil},
+		{"another capture", "func F(a, b int) { hs = append(hs, func() { println(a) }) }", "func F(a, b int) { hs = append(hs, func() { println(b) }) }", nil},
+	} {
+		const decls = "package main\n\nvar hs []func()\n\nfunc main() {}\n\n"
+		r := objects(t, "main", decls+tc.before+"\n", decls+tc.after+"\n")
+		for _, in := range r.Inside {
+			slices.Sort(in)
+		}
+		if !maps.EqualFunc(r.Inside, tc.want, slices.Equal) || !slices.Contains(r.Changed, f) {
+			t.Errorf("%s: %v, want %v; changed: %q, closures: %v", tc.name, r.Inside, tc.want, r.Changed, r.Closures)
+		}
+	}
+}
+
+// A captured variable can get another type although its declaration reads the
+// same. The type of what the closure's function allocates for it shows that.
+func TestClosureCaptureType(t *testing.T) {
+	src := "package main\n\nconst K = %s\n\nvar h func()\n\nfunc pick[T any](v T) T { return v }\n\nfunc F() { v := pick(K); h = func() { println(v) } }\n\nfunc main() { F(); h() }\n"
+	r := objects(t, "main", strings.Replace(src, "%s", "1", 1), strings.Replace(src, "%s", `"abc"`, 1))
+	if want := map[string]string{"main.F.func1": ""}; !maps.Equal(r.Closures, want) || !slices.Equal(r.Kept, []string{"main.F"}) {
+		t.Errorf("closures = %v, kept = %v: a closure that has an int must not run code for a string", r.Closures, r.Kept)
+	}
+}
+
 // Without knowing what the old closures capture, none is taken for the same.
 func TestClosuresUnknown(t *testing.T) {
 	src := "package main\n\nvar h func() string\n\nfunc F(a string) { h = func() string { return a + %q } }\n\nfunc main() { F(\"\") }\n"
@@ -172,13 +218,6 @@ func TestClosuresLineDirective(t *testing.T) {
 	r := objects(t, "main", strings.Replace(src, "%s", `"a" + a + b`, 1), strings.Replace(src, "%s", `"b" + b + a`, 1))
 	if want := map[string]string{"main.F.func1": ""}; !maps.Equal(r.Closures, want) || !slices.Equal(r.Changed, []string{"main.F"}) {
 		t.Errorf("changed = %v, closures = %v", r.Changed, r.Closures)
-	}
-}
-
-func TestParseCaptures(t *testing.T) {
-	caps, rest := ParseCaptures("x.go:1:2: undefined: y\nnowhere.go:3:4: heap closure, captured vars = [a b]\nnowhere.go:9: closure converted to global\n", nil)
-	if len(caps) != 0 || rest != "x.go:1:2: undefined: y\n" {
-		t.Errorf("captures = %v, rest = %q", caps, rest)
 	}
 }
 

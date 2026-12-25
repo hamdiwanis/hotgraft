@@ -1,5 +1,5 @@
-//go:build go1.27 && !go1.28
-// +build go1.27,!go1.28
+//go:build go1.27 && !go1.29
+// +build go1.27,!go1.29
 
 package link
 
@@ -11,19 +11,20 @@ import (
 
 func (t *_type) DescriptorSize() int { return _DescriptorSize(t) }
 
-// !IMPORTANT: only init firstmodule type, avoid load multiple objs but unload non-sequence errors
-func typelinksRegister(symPtr map[string]uintptr) {
-	md := firstmoduledata
-	p := md.types
-	p += constants.PtrSize
-
+// eachTypelink calls f with the type descriptors that the runtime lists for
+// md (hotgraft: typelinksRegister upstream).
+func eachTypelink(md *moduledata, f func(*_type)) {
+	p := md.types + constants.PtrSize
 	for p < md.types+md.typedesclen {
 		p = alignUp(p, constants.PtrSize)
 		typ := (*_type)(unsafe.Pointer(p))
-		registerType(typ, symPtr)
-		p = p + uintptr(typ.DescriptorSize())
+		f(typ)
+		p += uintptr(typ.DescriptorSize())
 	}
 }
+
+// typemapKey is what stands for the type at offset off of md in md.typemap.
+func typemapKey(md *moduledata, off typeOff) *_type { return (*_type)(adduintptr(md.types, int(off))) }
 
 func (linker *Linker) AddTypeLink(codeModule *CodeModule) {
 	codeModule.module.typedesclen = uintptr(len(linker.NoPtrTypeData))

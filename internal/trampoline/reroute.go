@@ -1,6 +1,7 @@
 package trampoline
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/mmap"
@@ -20,52 +21,18 @@ import (
 // stopped in the thunk, which the runtime knows nothing about: the runtime
 // stops one asynchronously only in functions it knows.
 
-// original is what RedirectAddr keeps of a function it redirects.
-type original struct {
-	prologue []byte // the start of the function before any redirect
-	stub     stub
-	hasStub  bool
-	moved    int // the stub ends in a thunk with this many bytes of the prologue
-}
-
 var (
-	mu        sync.Mutex // held while redirecting
-	originals = map[uintptr]*original{}
-	thunks    []byte // what is left of the current page of thunks
+	mu     sync.Mutex // held while redirecting
+	thunks []byte     // what is left of the current page of thunks
 )
 
-// maxPrologue is enough for the instructions a jump at the entry can cover.
-const maxPrologue = 32
-
-// originalOf returns what the function at entry was before any redirect.
-func originalOf(entry uintptr) *original {
-	o := originals[entry]
-	if o == nil {
-		n := maxPrologue
-		for !inFunc(entry, entry+uintptr(n)-1) {
-			n--
-		}
-		o = &original{prologue: append([]byte(nil), code(entry, n)...)}
-		o.stub, o.hasStub = findStub(entry)
-		originals[entry] = o
-	}
-	return o
-}
-
-// reroute makes the stub of the function at entry end in a thunk, so that n
-// bytes at the entry can be replaced. It returns false, and leaves the
-// function as it is, if that can't be done.
-func reroute(entry uintptr, o *original, n int) bool {
-	if len(o.stub.reloads) > 0 {
-		// The compilers so far reload all argument registers or none, so
-		// a stub with reloads never lacks one.
-		return false
-	}
-	const page, align = 16 << 10, 16
-	if len(thunks) < 512 {
+// thunkSpace returns where the next thunk goes. There is enough space for any.
+func thunkSpace() (uintptr, error) {
+	const page, most = 16 << 10, 512
+	if len(thunks) < most {
 		p, err := mmap.Mmap(page)
 		if err != nil {
-			return false
+			return 0, err
 		}
 		for i := range p {
 			p[i] = 0xCC
@@ -73,22 +40,66 @@ func reroute(entry uintptr, o *original, n int) bool {
 		mmap.MakeThreadJITCodeExecutable(addrOf(p), len(p))
 		thunks = p
 	}
-	at := addrOf(thunks)
-	thunk, from, jump, moved := makeThunk(entry, o, n, at)
-	if moved == 0 || len(thunk) > len(thunks) {
-		return false
-	}
-	if _, err := writeCode(at, thunk, guard{}); err != nil {
-		return false
-	}
+	return addrOf(thunks), nil
+}
+
+// useThunk takes the space for thunk, and returns the write that puts it there.
+// No goroutine is ever in the way of one, and nothing leads to it before the
+// writes after it are made.
+func useThunk(thunk []byte) *write {
+	const align = 16
+	w := &write{addr: addrOf(thunks), b: thunk}
 	thunks = thunks[(len(thunk)+align-1)&^(align-1):]
-	var g guard
-	if covers(from, len(jump)) {
-		g.lo, g.hi = from, from+uintptr(len(jump))
+	return w
+}
+
+// stubWrite is a change to an old function's stub that writeStubs is to make.
+type stubWrite struct {
+	o           *original
+	moved       int
+	thunk, jump *write
+}
+
+// reroute returns the change that makes the stub of the function at entry end
+// in a thunk, so that n bytes at the entry can be replaced, or nil if that
+// can't be done.
+func reroute(entry uintptr, o *original, n int) *stubWrite {
+	if len(o.stub.reloads) > 0 {
+		// The compilers so far reload all argument registers or none, so
+		// a stub with reloads never lacks one.
+		return nil
 	}
-	if _, err := writeCode(from, jump, g); err != nil {
-		return false
+	at, err := thunkSpace()
+	if err != nil {
+		return nil
 	}
-	o.moved = moved
-	return true
+	thunk, from, jump, moved := makeThunk(entry, o, n, at)
+	if moved == 0 {
+		return nil
+	}
+	old := o.code[from-entry:]
+	r := &stubWrite{o: o, moved: moved, thunk: useThunk(thunk), jump: &write{addr: from, b: jump, want: old[:len(jump)]}}
+	if covers(old, len(jump)) {
+		r.jump.g.lo, r.jump.g.hi = from, from+uintptr(len(jump))
+	}
+	return r
+}
+
+// writeStubs makes the changes. A stub that can't be changed stays as it is.
+func writeStubs(rs []*stubWrite) {
+	rs = slices.DeleteFunc(rs, func(r *stubWrite) bool { return look(r.jump.addr, r.jump.want) != fine })
+	if len(rs) == 0 {
+		return
+	}
+	// All thunks are written before the first jump to one is.
+	var ts, js []*write
+	for _, r := range rs {
+		ts, js = append(ts, r.thunk), append(js, r.jump)
+	}
+	_, _ = writeCode(append(ts, js...))
+	for _, r := range rs {
+		if r.jump.done {
+			r.o.moved = r.moved
+		}
+	}
 }

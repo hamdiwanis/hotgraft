@@ -29,17 +29,26 @@ jobs:
         go: ["1.25.x", "1.26.x", "1.27.x"]
     runs-on: ${{ matrix.os }}
     # More than the go test timeouts below, which say what hung.
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go }}
           cache: false
-      - run: go version && go env GOOS GOARCH
-      - run: go test -count=1 ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
-      - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
-      - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
+      # On Windows also the processor: on one with AMX (Intel family 6, model 143
+      # or 207) Go's own handling of a nil dereference can fail, go.dev/issue/81238.
+      - run: go version && go env GOOS GOARCH && echo "$PROCESSOR_IDENTIFIER"
+      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
+      - run: go test -count=1 -timeout 10m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
+      # Some of the TestDebug... need Delve, and the right to attach to a
+      # program that is not its child.
+      - if: matrix.os == 'ubuntu-latest' && matrix.go == '1.27.x'
+        run: |
+          go install github.com/go-delve/delve/cmd/dlv@v1.28.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          sudo sysctl kernel.yama.ptrace_scope=0
+      - run: go test -count=1 -timeout 60m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
 
@@ -54,7 +63,7 @@ jobs:
           cache: false
       - name: gofmt (hotgraft's own code)
         run: |
-          out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/testprog internal/trampoline source.go)
+          out=$(gofmt -l agent cmd e2e examples internal/archives internal/build internal/debuginfo internal/diff internal/onpatch internal/proto internal/release internal/testprog internal/trampoline reload source.go)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       # unsafeptr is off: the loader and trampoline turn addresses into
       # pointers on purpose.
@@ -65,7 +74,139 @@ jobs:
       - name: examples build in dev mode
         run: go build -gcflags=all=-l -ldflags=-checklinkname=0 -o /dev/null ./examples/...
 
-  # Does the newest Go release still match the shared object-format files?
+  # The VS Code extension, with a stand-in for VS Code and a real hgo.
+  vscode:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test --test-concurrency=1
+        working-directory: editors/vscode
+
+  # The newest release candidate of a Go version that is not out yet, if any.
+  find-rc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.find.outputs.go }}
+    steps:
+      - id: find
+        run: |
+          curl -fsS --retry 5 --retry-all-errors -o dl.json 'https://go.dev/dl/?mode=json&include=all'
+          rc=$(jq -r '
+            def minor: capture("^go1\\.(?<n>[0-9]+)").n | tonumber;
+            (map(select(.stable).version | minor) | max) as $stable
+            | [.[].version | select(test("^go1\\.[0-9]+rc[0-9]+$") and minor > $stable)]
+            | max_by([minor, (capture("rc(?<n>[0-9]+)$").n | tonumber)]) // ""' dl.json)
+          echo "release candidate: ${rc:-none}"
+          echo "go=$rc" >> "$GITHUB_OUTPUT"
+
+  # Skipped when there is none. A candidate can have bugs of its own, so on a
+  # push or pull request a failure is shown without failing the workflow; the
+  # weekly run does fail.
+  release-candidate:
+    needs: find-rc
+    if: needs.find-rc.outputs.go != ''
+    continue-on-error: ${{ github.event_name != 'schedule' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      GOTOOLCHAIN: ${{ needs.find-rc.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: go version && go env GOOS GOARCH && echo "$PROCESSOR_IDENTIFIER"
+      - name: tables match the candidate
+        run: go run ./internal/goloader/toolchain/gen -check -goroot "$(go env GOROOT)"
+      - if: ${{ !cancelled() }}
+        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
+      - if: ${{ !cancelled() }}
+        run: go test -count=1 -timeout 10m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
+      - if: ${{ !cancelled() }}
+        run: go test -count=1 -timeout 60m -tags e2e -v ./e2e
+
+  # The files release.yml would publish: the same ones each time, and one hgo,
+  # built with the newest Go, that also works with the older ones. The other
+  # jobs build hgo with the version of Go they test.
+  release-files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - run: go run ./internal/release
+      - name: the same files from another folder and an empty cache
+        run: |
+          git clone -q . "$RUNNER_TEMP/again"
+          cd "$RUNNER_TEMP/again"
+          GOCACHE="$RUNNER_TEMP/cache" go run ./internal/release
+          diff dist/SHA256SUMS "$GITHUB_WORKSPACE/dist/SHA256SUMS"
+      - run: |
+          tar -xzf dist/hgo_linux_amd64.tar.gz -C "$RUNNER_TEMP"
+          echo "HOTGRAFT_E2E_HGO=$RUNNER_TEMP/hgo_linux_amd64/hgo" >> "$GITHUB_ENV"
+      # As in the job test. Here hgo reads the debug information of another Go.
+      - run: |
+          go install github.com/go-delve/delve/cmd/dlv@v1.28.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          sudo sysctl kernel.yama.ptrace_scope=0
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.25.x"
+          cache: false
+      - run: go version && go test -count=1 -timeout 60m -tags e2e -v ./e2e
+        env:
+          GOTOOLCHAIN: local
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+          cache: false
+      - run: go version && go test -count=1 -timeout 60m -tags e2e -v ./e2e
+        env:
+          GOTOOLCHAIN: local
+
+      - name: an hgo built with an older Go than the program's
+        run: |
+          go build -o "$RUNNER_TEMP/older/hgo" ./cmd/hgo
+          export HOTGRAFT_E2E_HGO=$RUNNER_TEMP/older/hgo
+          GOTOOLCHAIN=go1.27.5 go test -count=1 -tags e2e -run 'TestServer|TestPackages|TestRecover|TestLeftOutMap' -v ./e2e
+
+  # The command the docs give for containers, with hgo from this checkout.
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - run: go test -count=1 -tags e2e -run TestContainer -v ./e2e
+        env:
+          HOTGRAFT_E2E_DOCKER: docker
+
+  # Does the newest Go release still match its tables and the shared
+  # object-format files?
   # When a new minor release ships, the build stops with
   # "undefined: hotgraft_supports_go1_X_to_go1_Y_only" until its tables are
   # generated; this job shows whether the shared files need a look too.

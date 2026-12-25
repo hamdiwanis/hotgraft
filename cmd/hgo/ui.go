@@ -3,12 +3,13 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
 
 // hgo's messages go to standard error, so the program's standard output
-// stays its own. Each is one line, "hgo <mark> <text>", with details
+// stays its own. (With -json there are events as well: see events.go.) Each is one line, "hgo <mark> <text>", with details
 // indented under it:
 //
 //	hgo › building ./cmd/server
@@ -83,7 +84,11 @@ func idle(format string, args ...any) { line("·", cDim, paint(cDim, fmt.Sprintf
 func restarting(format string, args ...any) { line("↻", cYellow, fmt.Sprintf(format, args...)) }
 
 // warn is something the user should know that does not stop hgo.
-func warn(format string, args ...any) { line("!", cYellow, fmt.Sprintf(format, args...)) }
+func warn(format string, args ...any) {
+	text := fmt.Sprintf(format, args...)
+	line("!", cYellow, text)
+	emit("warning", messageEvent{text})
+}
 
 // fail is an error.
 func fail(format string, args ...any) { line("✗", cRed+";"+cBold, fmt.Sprintf(format, args...)) }
@@ -120,14 +125,18 @@ func shortName(sym string) string {
 // names lists symbols short, at most four.
 func names(syms []string) string {
 	var out []string
-	for i, s := range syms {
-		if i == 4 {
-			out = append(out, fmt.Sprintf("+%d more", len(syms)-4))
-			break
-		}
+	for _, s := range syms {
 		out = append(out, shortName(s))
 	}
-	return strings.Join(out, ", ")
+	return few(out)
+}
+
+// few lists at most four items.
+func few(items []string) string {
+	if n := len(items); n > 4 {
+		items = append(slices.Clone(items[:4]), fmt.Sprintf("+%d more", n-4))
+	}
+	return strings.Join(items, ", ")
 }
 
 // ms rounds a duration for messages.

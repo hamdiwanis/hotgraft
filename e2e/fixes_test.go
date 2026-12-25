@@ -83,9 +83,14 @@ func TestPackages(t *testing.T) {
 				r("store/store.go", "func MakePair", "func Extra() string { return \"+x1\" }\n\nfunc MakePair"),
 				r("main.go", `store.Name()+" "`, `store.Name()+store.Extra()+" "`)},
 			Want: Patched, Check: func() bool { return s.Body("/a") == "store-v1+x1 lib-v1" }},
-		{Name: "new method with a value receiver (changes the type's method set)",
+		{Name: "new method with a value receiver, not called yet",
 			Saves: []Replace{r("store/store.go", "func MakePair", "func (p Pair) Sum() int { return p.A + p.B }\n\nfunc MakePair")},
-			Want:  Restart, Check: func() bool { return s.Body("/p") == "A=1 B=2" }},
+			Want:  NoChange},
+		{Name: "the same, called from another package",
+			Saves: []Replace{
+				r("store/store.go", "func MakePair", "func (p Pair) Sum() int { return p.A + p.B }\n\nfunc MakePair"),
+				r("main.go", "p.A, p.B)", "p.Sum(), p.B)")},
+			Want: Patched, Check: func() bool { return s.Body("/p") == "A=3 B=2" }},
 		{Name: "new method with a pointer receiver, not called yet",
 			Saves: []Replace{r("store/store.go", "func MakePair", "func (p *Pair) Swap() { p.A, p.B = p.B, p.A }\n\nfunc MakePair")},
 			Want:  NoChange},
@@ -99,7 +104,7 @@ func TestPackages(t *testing.T) {
 			Saves: []Replace{
 				r("store/store.go", "func Name() string", "func Name(n int) string"),
 				r("main.go", "store.Name()", "store.Name(1)")},
-			Want: Restart, Check: func() bool { return s.Body("/a") == "store-v1 lib-v1" }},
+			Want: Patched, Check: func() bool { return s.Body("/a") == "store-v1 lib-v1" }},
 	})
 
 	// A function added by a patch can be patched again.
@@ -120,8 +125,7 @@ func TestPackages(t *testing.T) {
 	// One save breaks store and edits main: nothing is applied. Fixing store
 	// applies both.
 	broken := []Replace{r("store/store.go", `return "+x2"`, `return x2`)}
-	s.Save(broken, false)
-	s.Save([]Replace{r("main.go", `"A=%d B=%d"`, `"a=%d b=%d"`)}, false)
+	s.Save(append([]Replace{r("main.go", `"A=%d B=%d"`, `"a=%d b=%d"`)}, broken...), false)
 	if v, d := s.Verdict(); v != Refused {
 		t.Fatalf("broken save: %s %s", v, d)
 	}
@@ -200,7 +204,7 @@ func TestRecover(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"go.mod": "module example.com/recover\n\ngo 1.25\n",
-		"main.go": strings.Replace(strings.Replace(serverMain, "%s)", ")", 1), "%s", "safe()", 1) + `
+		"main.go": strings.Replace(strings.Replace(serverMain, "%s)", ")", 1), "%s", "safe(), loop(), returns()", 1) + `
 func risky(n int) int {
 	if n > 0 {
 		panic(fmt.Sprintf("v1 %d", n))
@@ -217,17 +221,38 @@ func safe() (s string) {
 	risky(1)
 	return "no panic"
 }
+
+// These two don't take the compiler's short way for defers.
+func loop() (s string) {
+	for range 1 {
+		defer func() { s = fmt.Sprint("l1 ", recover()) }()
+	}
+	panic(1)
+}
+
+func returns() (s string) {
+	defer func() { s = fmt.Sprint("r1 ", recover()) }()
+	defer risky(0)
+	defer risky(0)
+` + strings.Repeat("\tif risky(0) > 0 {\n\t\treturn fmt.Sprint(1)\n\t}\n", 8) + `	panic(2)
+}
 `,
 	})
 	addr := freeAddr(t)
 	s := Start(t, dir, ".", addr, addr)
-	if got := s.Body("/"); got != "recovered v1 1\n" {
-		t.Fatalf("before any patch: %q, want \"recovered v1 1\\n\"", got)
+	if got := s.Body("/"); got != "recovered v1 1 l1 1 r1 2\n" {
+		t.Fatalf("before any patch: %q, want \"recovered v1 1 l1 1 r1 2\\n\"", got)
 	}
 	RunEdits(t, s, []Edit{
 		{Name: "panic in a patched function",
 			Saves: []Replace{{"main.go", `"v1 %d"`, `"v2 %d"`}},
-			Want:  Patched, Check: func() bool { return s.Body("/") == "recovered v2 1\n" }},
+			Want:  Patched, Check: func() bool { return s.Body("/") == "recovered v2 1 l1 1 r1 2\n" }},
+		{Name: "defer in a loop",
+			Saves: []Replace{{"main.go", `"l1 "`, `"l2 "`}, {"main.go", "panic(1)", "panic(3)"}},
+			Want:  Patched, Check: func() bool { return s.Body("/") == "recovered v1 1 l2 3 r1 2\n" }},
+		{Name: "many returns",
+			Saves: []Replace{{"main.go", `"r1 "`, `"r2 "`}, {"main.go", "panic(2)", "panic(4)"}},
+			Want:  Patched, Check: func() bool { return s.Body("/") == "recovered v1 1 l1 1 r2 4\n" }},
 	})
 }
 

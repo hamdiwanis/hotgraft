@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -36,13 +37,13 @@ import (
 // A closure that is not in it is unknown, and never taken for another one.
 type Captures map[string]string
 
-// ClosureFlag makes the compiler report the variables closures capture, in
-// the order of the closure object's fields. It does not change the object, but
-// the compiler then generates code on one core only.
-const ClosureFlag = "-d=closure=1"
+// ReportFlags make the compiler report the variables closures capture, in the
+// order of the closure object's fields, and where parameters go. They do not
+// change the object, but the compiler then generates code on one core only.
+var ReportFlags = []string{"-m=2", "-d=closure=1,escapemutationscalls=1"}
 
 var (
-	closureReport = regexp.MustCompile(`^(.+?:\d+(?::\d+)?): (?:(heap|stack) closure, captured vars = \[(.*)\]|closure converted to global)$`)
+	closureReport = regexp.MustCompile(`^(.+?:\d+(?::\d+)?): (heap|stack) closure, captured vars = \[(.*)\]$`)
 	autotmp       = regexp.MustCompile(`\.autotmp_\d+`)
 )
 
@@ -52,50 +53,81 @@ type report struct {
 	vars []string
 }
 
-// ParseCaptures takes the compiler's closure reports out of its output and
-// returns them with the remaining output. The reports name the variables;
-// files, the sources by path as passed to the compiler, tell which variable
-// each name is.
-func ParseCaptures(output string, files map[string][]byte) (Captures, string) {
-	reports := map[string]report{}
-	var rest []string
-	for _, l := range strings.Split(output, "\n") {
-		l = strings.TrimSuffix(l, "\r")
-		m := closureReport.FindStringSubmatch(l)
-		switch {
-		case m == nil:
-			rest = append(rest, l)
-		case m[2] != "":
-			// On Windows too the compiler prints paths with slashes.
-			reports[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
+// Report reads what the compiler prints with ReportFlags. That can be hundreds
+// of bytes for each line of the source, so it keeps only what counts.
+type Report struct {
+	line     []byte // the start of one that is not complete yet
+	closures map[string]report
+	params   leakReports
+}
+
+func (r *Report) Write(p []byte) (int, error) {
+	n := len(p)
+	for {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			r.line = append(r.line, p...)
+			return n, nil
 		}
+		if len(r.line) > 0 {
+			r.line = append(r.line, p[:i]...)
+			r.add(r.line)
+			r.line = r.line[:0]
+		} else {
+			r.add(p[:i])
+		}
+		p = p[i+1:]
 	}
-	caps := Captures{}
-	for f, src := range files {
-		caps.add(f, src, reports)
+}
+
+func (r *Report) add(line []byte) {
+	line = bytes.TrimRight(line, "\r")
+	switch {
+	case bytes.Contains(line, []byte(" closure, captured vars = ")):
+		if m := closureReport.FindStringSubmatch(string(line)); m != nil {
+			if r.closures == nil {
+				r.closures = map[string]report{}
+			}
+			// On Windows too the compiler prints paths with slashes.
+			r.closures[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
+		}
+	case bytes.Contains(line, []byte(" leaks to ")), bytes.Contains(line, []byte("moved to heap: ")), bytes.Contains(line, []byte("calls param: ")):
+		r.params.add(string(line))
 	}
-	return caps, strings.Join(rest, "\n")
+}
+
+// Parse returns what the report says, once the compiler is done. It names the
+// variables; files, the sources by path as passed to the compiler, tell which
+// variable each name is.
+func (r *Report) Parse(files map[string][]byte) (Captures, Leaks) {
+	caps, leaks := Captures{}, Leaks{}
+	for path, src := range files {
+		fset := token.NewFileSet()
+		// The parser's own identifier resolution is enough for local variables,
+		// and works without the types of the packages the file imports.
+		f, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			continue
+		}
+		qualify(f)
+		s := &sourceFile{fset, f}
+		caps.add(path, s, r.closures)
+		leaks.add(s, r.params)
+	}
+	return caps, leaks
 }
 
 // add describes the closures in a source file. Literals that start on the
 // same line share an entry: if one of them changes, none of them is taken for
 // the same.
-func (c Captures) add(path string, src []byte, reports map[string]report) {
-	fset := token.NewFileSet()
-	// The parser's own identifier resolution is enough for local variables,
-	// and works without the types of the packages the file imports.
-	f, err := parser.ParseFile(fset, path, src, 0)
-	if err != nil {
-		return
-	}
-	s := &sourceFile{fset, f}
+func (c Captures) add(path string, s *sourceFile, reports map[string]report) {
 	var fn ast.Node // the enclosing function declaration, if any
-	ast.Inspect(f, func(n ast.Node) bool {
+	ast.Inspect(s.file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncDecl:
 			fn = n
 		case *ast.FuncLit, *ast.RangeStmt:
-			p := fset.Position(n.Pos())
+			p := s.fset.Position(n.Pos())
 			if p.Filename != path {
 				return true // a //line directive: the position names another file
 			}
@@ -115,12 +147,16 @@ func (c Captures) add(path string, src []byte, reports map[string]report) {
 
 // of returns the description of the closure s; ok is false if it is unknown.
 func (c Captures) of(s *obj.ObjSymbol) (desc string, ok bool) {
-	if s == nil || s.Func == nil || len(s.Func.File) == 0 {
-		return "", false
-	}
-	file := filepath.ToSlash(strings.TrimPrefix(s.Func.File[0], constants.FileSymPrefix))
-	desc, ok = c[file+":"+strconv.Itoa(int(s.Func.StartLine))]
+	desc, ok = c[position(s)]
 	return desc, ok
+}
+
+// position returns where the function s starts, "" if that is unknown.
+func position(s *obj.ObjSymbol) string {
+	if s == nil || s.Func == nil || len(s.Func.File) == 0 {
+		return ""
+	}
+	return filepath.ToSlash(strings.TrimPrefix(s.Func.File[0], constants.FileSymPrefix)) + ":" + strconv.Itoa(int(s.Func.StartLine))
 }
 
 // lasting reports whether the closure s can outlive the call that made it:
@@ -412,18 +448,58 @@ func (s *side) captures() Captures {
 	return s.caps()
 }
 
-// same reports whether nothing about root and its closures differs between
-// the two, so that there is no need to know what they capture.
-func same(o, n *side, root string) bool {
-	if o.fp[root] != n.fp[root] || len(o.tree.children[root]) != len(n.tree.children[root]) {
+// args describes where the function name takes its arguments and leaves its
+// results, as far as their number and sizes tell; "" if it does not exist.
+func (s *side) args(name string) string {
+	f := s.syms[name]
+	if f == nil || f.Func == nil {
+		return ""
+	}
+	info := ""
+	if d := s.syms[name+".arginfo1"]; d != nil { // what tracebacks print them by
+		info = string(d.Data)
+	}
+	return fmt.Sprintf("%d %x", f.Func.Args, info)
+}
+
+// same reports whether nothing about the old function a and its closures
+// differs from the new function b and its closures, so that there is no need to
+// know what they capture.
+func same(o, n *side, a, b string) bool {
+	as, bs := o.tree.children[a], n.tree.children[b]
+	if o.fp[a] != n.fp[b] || len(as) != len(bs) {
 		return false
 	}
-	for _, c := range o.tree.children[root] {
-		if _, ok := n.fp[c]; !ok || !same(o, n, c) {
+	for i := range as {
+		if as[i][len(a):] != bs[i][len(b):] || !same(o, n, as[i], bs[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+// inside returns Result.Inside. moved is Result.Closures: what is around one
+// that did not keep its name makes other closures from now on, even if the
+// names in its code are the same.
+func inside(o, n *side, moved map[string]string, changed map[string]bool) map[string][]string {
+	around := func(t closureTree, name string, f func(outer string)) {
+		for p, ok := t.parent[name]; ok; p, ok = t.parent[p] {
+			f(p)
+		}
+	}
+	other := map[string]bool{}
+	for name := range moved {
+		around(o.tree, name, func(outer string) { other[outer] = true })
+	}
+	out := map[string][]string{}
+	for name := range changed {
+		around(n.tree, name, func(outer string) {
+			if fp, ok := o.fp[outer]; ok && fp == n.fp[outer] && changed[outer] && !other[outer] {
+				out[outer] = append(out[outer], name)
+			}
+		})
+	}
+	return out
 }
 
 // code identifies the code of a function without closures; it is "" for one
@@ -530,9 +606,9 @@ func unchanged(o, n *side, as, bs []string) [][2]int {
 	return out
 }
 
-// closureCtx prefixes the type of a closure's context (its captured
-// variables), which the enclosing function allocates.
-const closureCtx = "type:noalg.struct { F uintptr"
+// closureCtx begins the type of a closure's context (its captured variables),
+// which the enclosing function allocates: until Go 1.27, and from Go 1.28.
+var closureCtx = [2]string{"type:noalg.struct { F uintptr", "type:struct { F uintptr"}
 
 // ctxTypes lists the closure contexts s allocates on the heap, in order.
 func ctxTypes(s *obj.ObjSymbol) []string {
@@ -541,7 +617,7 @@ func ctxTypes(s *obj.ObjSymbol) []string {
 	}
 	var out []string
 	for _, r := range s.Reloc {
-		if strings.HasPrefix(r.SymName, closureCtx) {
+		if strings.HasPrefix(r.SymName, closureCtx[0]) || strings.HasPrefix(r.SymName, closureCtx[1]) {
 			out = append(out, r.SymName)
 		}
 	}

@@ -14,25 +14,23 @@ import (
 // The stub's own jump is often the 2-byte form, too short to reach the thunk.
 // The new one then also takes the padding after the function, if there is
 // enough: functions start at multiples of 32, so there is nine times in ten.
+// The loader leaves enough after all functions of a patch.
 func makeThunk(entry uintptr, o *original, n int, at uintptr) (thunk []byte, from uintptr, jump []byte, moved int) {
 	const size = 5 // JMP rel32
 	none := func() ([]byte, uintptr, []byte, int) { return nil, 0, nil, 0 }
 	from = o.stub.lo
-	for pc := o.stub.hi; pc < from+size; pc++ {
-		if !inFunc(entry, pc) || code(pc, 1)[0] != 0xCC {
+	for at := o.stub.hi - entry; at < from+size-entry; at++ {
+		if at >= uintptr(len(o.code)) || o.code[at] != 0xCC {
 			return none()
 		}
 	}
 	// The first instructions, as many as the redirect touches.
 	for moved < n {
-		if moved >= len(o.prologue) {
-			return none()
-		}
-		inst, err := x86asm.Decode(o.prologue[moved:], 64)
+		inst, err := x86asm.Decode(o.code[moved:], 64)
 		if err != nil {
 			return none()
 		}
-		b := o.prologue[moved : moved+inst.Len]
+		b := o.code[moved : moved+inst.Len]
 		moved += inst.Len
 		if rel, isRel := inst.Args[0].(x86asm.Rel); isRel {
 			// The branch to the stub: JLS or JCS, in the long form.

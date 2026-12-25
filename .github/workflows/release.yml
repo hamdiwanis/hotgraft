@@ -1,0 +1,81 @@
+name: release
+
+# Builds hgo for every platform (internal/release). For a pushed tag it leaves
+# the files in a draft release, which a person checks and publishes. Started by
+# hand it is a trial: the files are only kept with the run.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {} # each job names what it needs
+
+concurrency:
+  group: release-${{ github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Runs the code of the tag, so it can only read.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          # It works with programs of every version that hotgraft supports.
+          go-version: "1.27.x"
+          check-latest: true
+          cache: false
+      - name: build
+        run: go run ./internal/release -version "$VERSION" -notes notes.md -o dist
+        env:
+          VERSION: ${{ github.event_name == 'push' && github.ref_name || '' }}
+      - run: cat dist/SHA256SUMS notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            dist
+            notes.md
+          if-no-files-found: error
+
+  # Runs none of the repository's code.
+  draft:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the draft release
+      id-token: write # the identity that signs the attestations
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - run: sha256sum --check --strict SHA256SUMS
+        working-directory: dist
+      - uses: actions/attest@v4 # without a predicate: build provenance
+        with:
+          subject-path: dist/*
+      - name: draft release
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "::error::There is a release for $VERSION already. Delete it if it is an old draft, and run this job again."
+            exit 1
+          fi
+          flags=(--draft --verify-tag --title "$VERSION" --notes-file notes.md)
+          if [[ $VERSION == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" dist/* "${flags[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}

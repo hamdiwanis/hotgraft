@@ -5,17 +5,21 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ## Running the tests
 
 ```sh
-go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto    # unit tests
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest    # unit tests
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
-go test -timeout 30m -tags e2e -v ./e2e                                # end to end
-GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with another toolchain
+go test -timeout 60m -tags e2e -v ./e2e                                # end to end
+GO=go1.26.12 go test -timeout 60m -tags e2e -v ./e2e                   # with another toolchain
 ```
 
 The end-to-end suite builds `hgo`, starts each program under it, applies edits to the source, waits for hgo's verdict, checks the result over HTTP or the program's output, and reverts.
 
-The unit tests cover the diff's rules (restart warnings, matching closures, generic instances and their dictionaries, declarations that are deleted and come back, dotted package paths, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, importcfg overrides, when to ask `go list` again), the socket folder, and `hgo`'s own parts (the watcher, vendor folders, the unpacked agent source, stopping programs, messages).
+The unit tests cover the diff's rules (restart warnings, initial values, what startup may use, new variables whose value is computed and what that may use, matching closures, generic instances and their dictionaries, declarations that are deleted and come back, dotted package paths, signatures, what can still call a function whose signature changed, what only startup calls, renumbered constants, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, importcfg overrides, when to ask `go list` again, where compile errors are), the list of compiled packages (compared with what a real link reads), the socket folder, that package `reload` brings nothing of the agent into a program, and `hgo`'s own parts (the watcher, which packages compile at the same time and what a save meanwhile stops, embedded files, vendor folders and workspaces, the unpacked agent source, stopping programs, messages, the events of `-json`, and the command of `-on-patch`: runs that would overlap, and that nothing of it is left running), which program `hgo restart` means, the flags of `go build` (that each one the go command knows works or is refused, from the command line and from `GOFLAGS`, and what an overlay changes), and what makes the files of a release (archives, checksums, release notes, and that the SBOM and the archives have the licence of everything copied into the repository).
 
-Two packages patch the test binary itself. `agent` compiles edited copies of `internal/testprog` and loads them: type switches, jump tables, generics, `defer` and `recover`, stack growth, closures that exist already, packages the binary never had, and requests that fail. In `internal/trampoline`, `TestRedirectLeafUnderLoad` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop, and `TestRedirectBusy` does so with functions that use different arguments.
+Two packages patch the test binary itself. `agent` compiles edited copies of `internal/testprog` and loads them: type switches, jump tables, generics, `defer` and `recover`, a nil dereference, stack growth, closures that exist already, packages the binary never had, patches of several packages that use what is new in each other, or of which only the last one fails, requests that fail, new initial values for variables of all kinds (`TestValuesTorn` sets a string and a slice hundreds of times while goroutines read them and the GC runs, `TestValuesAtOnce` checks that they change in one moment with the code, `TestValuesReplaced` that no call of a function whose signature changed sees them), variables that the program changed, new ones with computed values, also if that fails, the functions registered with `reload.OnPatch`, also ones that panic, functions that get another signature while they are called, a function that is called without a pause and patched again and again (`TestApplyBusy`), and that a patch stops the program once however many came before it. In `internal/trampoline`, `TestRedirectLeafUnderLoad` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop, `TestRedirectBusy` does so with functions that use different arguments, `TestRedirectLoopAtStart` redirects one while a goroutine is in its loop, `TestRedirectAll` checks that a set of redirects is made whole or not at all, and in one stop, `TestValues` where a goroutine may stop while a variable is written, `TestWaitLeft` that a goroutine is found wherever it is in a function, also before it has run, `TestIn` the same for several functions in one look, `TestRedirectAllLeft` that no goroutine in one of the given functions sees a redirect, and `TestValuesLeft` that none sees a new value. `TestRedirectBreakpoint`, `TestRedirectAllBreakpoint` and `TestRedirectBehindFrame` write breakpoints the way a debugger does, before, during and after a redirect.
+
+`internal/debuginfo` (tested on Linux only) makes debug information for a small program with the packages at the addresses the linker gave them, and compares it with the linker's: every line, variable, location, type and frame, for DWARF 5 and 4, with and without optimizations, and for arm64. Then it follows edits: what a debugger finds at each function, going by all files it has read, has to be what a fresh build of the same source says. `TestMoved` does 40 saves with a debugger attached, and `TestDamaged` reads hundreds of damaged objects. `GO=/path/to/go` picks the release that builds the program, which can be another one than that of the test, as with hgo.
+
+The VS Code extension has tests of its own in `editors/vscode/tests` (`node --test`). A small module stands in for VS Code. They cut the events at every byte, send events and versions that the extension doesn't know, and start, patch, break, restart and stop a program with a real `hgo`, also with an editor that is killed. No process may be left.
 
 ## The suite
 
@@ -25,30 +29,110 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestGraft` | 40 consecutive patches of a hot function under the same load. Every variant must print correct values. |
 | `TestServer` | 24 typical edits to `examples/server`: handlers, closures, generics, subpackages, new imports, new globals, type changes, compile errors. After each one a visit counter must have kept its value. |
 | `TestNewGlobal` | A global added by a patch keeps its value through later patches. |
+| `TestValues`, `TestValuesPackages` | New initial values: numbers, strings, tables of structs with functions, pointers and interfaces, longer and shorter, together with functions, and in a package that others use. |
+| `TestValuesPointer` | An object that a variable points to changes for code that copied the pointer, too. |
+| `TestValuesRestart` | Initial values that can't be set, with the reason: changed by the program, used at startup (directly, through a function value or a method), partly computed, with a pointer to an element of a slice, or shorter while in use or with a pointer to the variable. |
+| `TestValuesOldCode`, `TestValuesLinked`, `TestValuesDebug` | An initial value changes together with a signature, with a function that begins to keep a pointer, or with the removal of code that used it. One that `-ldflags -X` sets stays. With `-debug`, patches that have data only work too. |
+| `TestInits`, `TestInitsPackages`, `TestInitsFiles` | New globals whose value is computed: library calls, own functions, several that use each other, `var a, b = f()`, small and large maps, closures that later saves change, in several packages, and next to embedded files, build tags and assembly. |
+| `TestInitsCaller` | The names of the source files in what such a patch loads are those of a normal build. |
+| `TestInitsFlags`, `TestInitsSignatures`, `TestInitsTests` | The same with `-trimpath`, `-overlay`, `-ldflags -X` and `-debug`, together with a changed signature, and under `hgo test`. |
+| `TestInitsRestart`, `TestInitsFail` | New globals that restart, with the reason: they use what the program changes or what the save changes, define a flag, come with other changes to initialization, panic or block. |
 | `TestWorkspace` | A `go.work` workspace of two modules: edits in both patch, and neither `go.work` nor `go.mod` changes. |
 | `TestBuildFlags` | `-tags` selects the right files and an `-ldflags -X` value survives patches. |
+| `TestGoflags` | The same for `-tags` in `GOFLAGS`, next to `-trimpath`, `-mod` and `-buildvcs`. |
+| `TestFlagTrimpath`, `TestFlagLdflags`, `TestFlagMod`, `TestFlagModfile`, `TestFlagOverlay`, `TestFlagA` | One flag of `go build` each, on the command line and in `GOFLAGS`: its effect in the first build, after a patch, and after a restart it asks for. `-mod`, `-modfile` and `-overlay` also with a `go 1.21` module, which hgo builds in another way. |
+| `TestFlagDebug` | `-debug`, and `-gcflags='-N -l'` on the command line and in `GOFLAGS`: the program and its patches are compiled without optimizations. |
+| `TestFlagsOfOutput` | `-C`, `-o`, `-work`, `-x`, `-p`, `-buildvcs`, `-installsuffix` and `-pkgdir`, and that the program sees the user's `GOFLAGS`. |
+| `TestGoSettings` | `GOEXPERIMENT`, `GOAMD64` or `GOARM64` and `GOFLAGS`, set with `go env -w`, hold for patches, in Go code and in assembly. |
+| `TestFlagsRefused` | Every flag that hgo refuses, on the command line and in `GOFLAGS`, with its message. |
+| `TestContainer` | The command the docs give for [containers](../guide/projects.md#containers), in Docker: the source is edited outside, and patched inside. It needs `HOTGRAFT_E2E_DOCKER`. |
 | `TestCgo` | A cgo package restarts and runs the new code. |
-| `TestRace` | `-race` is refused with an explanation. |
-| `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), and restarts for a field swap, an `init` change and a signature change. |
+| `TestRace` | `-race` is refused with an explanation, also in `GOFLAGS`. |
+| `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), a function whose signature changes with its caller in another package, and restarts for a field swap and an `init` change. |
+| `TestSignatures` | Functions and methods get other parameters and results, are changed back, removed and put back, with all callers updated: each save patches live. |
+| `TestSignatureRestarts` | Each way in which something could still call the old version restarts and says so: a running loop, function values, handlers, interfaces, templates, startup code, generics. |
+| `TestSignatureBusy` | A signature that changes back and forth under load: no answer is missing or mixes two versions. |
+| `TestSignaturePackages` | Two signatures change in one save, with callers in other packages, under load. So does that of a method that a type of another package has by embedding. A loop in another package restarts. |
+| `TestManyPackages` | A constant that 20 packages use changes five times, while clients send requests and goroutines call all 20 in a loop: none gets old code after new. |
+| `TestOneOfTwo` | Saves of three packages of which one doesn't compile change nothing until it does. |
+| `TestSaveWhileCompiling` | Two packages are saved while an older version of one compiles: the program gets both or none, and hgo reports no mistake that was put right meanwhile. A version that is only there while the compiler runs never gets into the program. A program that writes source files all the time doesn't keep others from being patched. |
 | `TestOldGoLine` | A `go 1.21` module keeps one loop variable per loop, before and after a patch. |
 | `TestClosures` | Closures made at startup run their new code, also after others were put before them or removed, or keep the old if they capture other variables. |
+| `TestRenumberedConstants` | A new name in the middle of an `iota` block restarts, and so does removing one there or putting one back with another number. What the program stores keeps its name. One at the end patches live. |
 | `TestGenerics` | A generic function used by another package patches there; one that needs to know more about its type parameters restarts. |
+| `TestGenericTypes` | Generic types whose layout changes while other packages have values of them, directly, in other generic types, or from before the type was deleted and put back: each restarts. One that nothing uses can change. |
 | `TestLargeMap` | A change in a large map literal restarts. |
+| `TestLeftOutVar` | The first use of a variable that the linker left out patches, and restarts if startup code computes a part of what it points to. |
+| `TestMemProfile` | The first use of the memory profile, which the linker turns off in a program without one. |
+| `TestLinkname`, `TestLinknameInit` | The first use of functions that the runtime has under the name of another package, such as `signal.Notify`, and that the `init` of such a package runs. |
 | `TestComeBack` | Functions, variables and types that are deleted by one save and come back changed with a later one. |
+| `TestEscape`, `TestEscapePackages` | A function that begins to keep a pointer restarts if a loop that runs its old code, of the last version or an earlier one, would go on passing it a variable on its stack. It patches live if the callers return, also those in another package and one that is running most of the time, and so does keeping a copy. What was kept is checked after each step. |
+| `TestStringBytes` | A function that begins to write to a `[]byte` made of a constant string patches live, and the string stays as it was. |
 | `TestNewPackage` | A package first imported by a patch is watched, also if it did not compile at first. |
 | `TestSlowStart` | A program that takes 7 seconds to initialize is waited for, and a save meanwhile isn't lost. |
+| `TestRestartBuild` | The old program answers, from its own file, while the next one is built, and goes on if that fails, without getting patches. What was saved since is all in the next one. If it exits by itself meanwhile, hgo does too. Also with `-o`. |
+| `TestRestartSaving` | A program that keeps writing to a folder it embeds doesn't keep hgo building for good. |
+| `TestRestartCommand`, `TestRestartUnseen` | `hgo restart` from the program's folder and by process id, after a crash and after a build that failed. One build is enough if it is asked for during one, or right after a save. |
+| `TestStillRunning` | A loop whose own code changed is named once, 2 seconds after the patch, and so is `main`. What the loop calls, a handler that is called without a pause, a function that somebody called again, and a patch with another save after it are not. |
+| `TestStartupOnly` | A function that only `main` or an initial value called is named with the patch, and so is one that `main` is in; `still_running` doesn't repeat it. Handlers, also one that is a closure in such a function, what a function registered with `reload.OnPatch` calls, and what a loop or a goroutine calls are not. |
+| `TestCrash`, `TestCrashWriting`, `TestCrashUnknown` | After a panic or a nil dereference hgo waits, and the next save starts the program, also after an `exec`. What the program wrote to a file it embeds before it crashed starts nothing, however soon it crashes; Go code saved just before does. A crash during the build for a restart doesn't stop that. `os.Exit(2)`, a crash output of the program's own, and a crash without `-json` and a terminal end hgo. |
+| `TestLinkedFolder` | A program in a folder known by a symbolic link. |
 | `TestVendor` | A program with a `vendor` folder, whose dependency exists nowhere else. |
 | `TestDependency` | A dependency edited in place is never mixed into a patch. |
+| `TestEmbed` | Embedded files of two packages, among 3,000 others: changed, added and removed files restart with the file's name, also when Go code is saved with them; the same contents, files that aren't embedded and temporary files don't; a restart that would not build doesn't happen. |
+| `TestEmbedDuringBuild` | Embedded files saved while the program is built, or missing for a build. |
+| `TestEmbedOwn` | A program that writes to a file it embeds while it starts is built once for each save, also if it exits before its agent starts. |
+| `TestEmbedNewPackage` | Files embedded by a package that a patch brings in, also one written after the code. |
 | `TestEditorFiles` | Lock files and drafts next to the source change nothing. |
 | `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
+| `TestRecover` | Panics recovered in patched functions, with each kind of `defer`. |
+| `TestNoFiles` | A save while the program is out of file descriptors patches once it has some again. |
+| `TestExec` | A program that replaces itself with `exec` after a patch is restarted with the code on disk; before the first patch it carries on. |
+| `TestDebugger` | Saves, breakpoints and detaching with Delve attached, with the events of `-json`, and that the `-on-patch` command runs only for what is live. Needs `dlv` in the `PATH`, and is skipped without it. CI has it, and the next two, on Linux amd64 with Go 1.27. |
+| `TestDebugPatched` | Delve in patched functions of a static and a dynamically linked program: breakpoints, `step`, `next`, `stepOut`, parameters, locals of a new type and stacks, patched before it attaches, while it is attached, twice, and after it detached. Needs `dlv` too. |
+| `TestDebugRestart` | With `-debug`, the build for a restart fails. Delve still finds the patched code of the program that goes on, and then that of the next one. Needs `dlv` too. |
+| `TestDebugAgain` | With `-debug` on Linux, a program that starts again from the same source as before still has debug information for its patches. |
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
+| `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
+| `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |
+| `TestJSON`, `TestJSONEmbed` | The events of `-json`, while the program prints lines like them, and for embedded files. hgo stops as soon as nobody reads them. |
+| `TestHgoTest` | `hgo test`: an edited function, edited, new and removed tests, a failure that is fixed, compile errors, a panic, and restarts, with what `TestMain` set up kept or made anew. |
+| `TestHgoTestOutput`, `TestHgoTestExit` | The output is that of `go test` but for the times, with `-v`, `-json` and others, and so are the exit codes, also after Ctrl-C during and between runs. |
+| `TestHgoTestOnce` | A change in something that ran before the tests restarts, whatever called it: `TestMain`, `init`, `sync.Once`, a variable's value. |
+| `TestHgoTestState` | Variables that the tests changed, and functions that the setup may have called, are named; with `-fresh` each run has a new process. |
+| `TestHgoTestValues` | A new initial value of a variable, also of a table of test cases, is there for the next run. It restarts if `TestMain` used the old one or a test changed the variable. |
+| `TestHgoTestFresh` | `-fresh` with several packages, `-cover`, an embedded file, a compile error, a test that hangs, and a wrong flag. |
+| `TestHgoTestStuck` | A save ends a run that would not end by itself, and `hgo restart` starts the tests again. |
+| `TestHgoTestOnPatch` | The tests wait for the functions registered with `reload.OnPatch`. |
+| `TestHgoTestProcess` | What a test can see of its process is as under `go test`: folder, environment, arguments, goroutines, stacks. |
+| `TestHgoTestMainPackage`, `TestHgoTestModules`, `TestHgoTestEmbed` | Tests of a main package, with build flags in a module with an old go line and in a workspace, and with embedded files. |
+| `TestHgoTestRefused` | Flags of `go test` and packages that `hgo test` refuses, with the messages. |
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
 | `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |
+| `TestFarPool` | A program with 160 MiB of variables between its code and the code pool: it patches on amd64, and restarts with the reason on arm64, whose branches reach 128 MiB. |
 | `TestPoolFull` | A full code pool restarts the program, and patching continues. |
 | `TestGoHTTPBin`, `TestGlance` | Edits to two open-source programs, cloned unmodified at pinned commits. |
 
-Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`, `HOTGRAFT_WORKERS` and `HOTGRAFT_GC=0` (graft test), `HOTGRAFT_E2E_REPORT` (write a Markdown table of results), `HOTGRAFT_E2E_TIMES` (log per-patch timings).
+Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`, `HOTGRAFT_WORKERS` and `HOTGRAFT_GC=0` (graft test), `HOTGRAFT_E2E_FLAGS` (more flags for `hgo run`, e.g. `-debug`), `HOTGRAFT_E2E_REPORT` (write a Markdown table of results), `HOTGRAFT_E2E_TIMES` (log per-patch timings), `HOTGRAFT_E2E_HGO` (absolute path of an hgo to test, instead of building one), `HOTGRAFT_E2E_DOCKER` (the docker command, usually `docker`; without Docker, as root on Linux, the path of `e2e/testdata/docker.sh`, which takes its place).
+
+## The test suite of Go
+
+Go comes with about a thousand small programs that test the language, the compiler and the runtime, in `$GOROOT/test`. `e2e/gotest` runs them under `hgo run`, saves each while it runs, and compares what it does then with a fresh start: the output, tracebacks included, and the exit code.
+
+```sh
+go run ./e2e/gotest -run '^chan/'       # the programs whose name matches
+go run ./e2e/gotest -shard 1/4          # the first of four parts of all of them
+go run ./e2e/gotest -go go1.26.12 -v    # with another toolchain, listing every program
+```
+
+Each program is saved in two ways. With `new`, it does nothing before, and the save brings the whole program: this tests what a patch loads. With `all`, the program is there already, and the save changes each of its functions except `init`: this tests what a patch finds in the program, and no function may run in its old version afterwards. What was in `main` runs after the save, with the garbage collector all the time.
+
+For a program that does something else than a fresh start, `gotest` prints what both did, the source before and after the save, and the command that repeats it. With `-dir DIR` its files stay in that folder. The exit code is 1.
+
+A restart is right for some programs, and hgo refuses the flags that others need. They are in `e2e/gotest/expected.txt`, by the reason hgo gives. A program that restarts and isn't in the list is a failure: either something that used to patch no longer does, or the list needs it. One that is in the list and patches is only mentioned, so a change that makes more programs patch doesn't have to touch the list at once. Two programs under `skipped` aren't run in one of the two ways, because they depend on the addresses of variables.
+
+The programs aren't in every Go toolchain. The archives of [go.dev/dl](https://go.dev/dl) have them. The toolchains that the go command downloads by itself, for `GOTOOLCHAIN` or a `toolchain` line in `go.mod`, come without them. To test with one of those, give the folder from an archive of the same version: `-tests go1.28rc1/go/test`.
 
 ## Continuous integration
 
@@ -63,7 +147,28 @@ Every push and pull request, and a weekly run, runs the unit and end-to-end test
 | Windows amd64 | ✅ | ✅ | ✅ |
 | Windows arm64 | ✅ | ✅ | ✅ |
 
-plus `gofmt`, `go vet` on the whole module, a build of `hgo` without cgo, a dev-mode build of the examples, and a check that the newest Go release still matches the shared object-format files.
+plus `gofmt`, `go vet` on the whole module, a build of `hgo` without cgo, a dev-mode build of the examples, a check that the newest Go release still matches its tables and the shared object-format files, and on Linux amd64:
+
+- the [files of a release](releases.md), built twice to see that they come out the same, and the end-to-end tests with the hgo from them, built with Go 1.27, on Go 1.25 and 1.26;
+- `TestContainer`.
+
+[The programs of Go's test suite](#the-test-suite-of-go) run once a week, and by hand, on Linux amd64 with each of these Go versions and a release candidate, if there is one: the workflow [gotest](https://github.com/hamdiwanis/hotgraft/actions/workflows/gotest.yml). They don't run for pull requests. What `actions/setup-go` installs has the programs, for a release candidate too.
+
+The tests of the VS Code extension run on Linux, macOS and Windows with one Go version.
+
+When there is a release candidate of the next Go version, a separate job runs the same tests with it on Linux (amd64 and arm64), macOS arm64 and Windows amd64. A failure there does not fail a pull request, since the candidate may be at fault, but it does fail the weekly run.
+
+## In an emulator
+
+Without the hardware, Wine runs the Windows tests on Linux, and qemu's user mode the arm64 ones, with `binfmt_misc` to start the programs that `hgo` builds. That finds most mistakes before a push. It does not replace CI on real machines:
+
+- Neither shows a missing flush of the instruction cache, or what a core sees of another one's writes without it. `TestFlushThunksFirst` checks the order of the steps instead.
+- qemu's user mode has no `ptrace`, so nothing with a debugger runs there. Version 8.2 can hang when a program starts another one; 11.0 did not.
+- A program starts slowly in qemu. `TestCrash` and `TestEmbedOwn` fail there if it writes to its file only after `hgo` looked, and `TestLinkname`, which starts 40 processes, on a busy machine if that takes more than the 5 seconds a request may take.
+- Wine (9.0 and 12.0-rc3) has no Unix-domain sockets, which `hgo` needs to talk to the agent. It takes a copy of Go whose `net` package sends them over TCP. Wine 9.0 also reports symbolic links as made that are not there, which fails `TestVendorWorkspace` and `TestVendorWorkspaceReload`, and doesn't tell Go 1.28 what it asks before it preempts a goroutine: a program with a goroutine in a tight loop hangs there. Wine 12 does.
+- `hgo test` with a downloaded toolchain needs a link to a folder. Wine 9.0 makes neither symbolic links nor junctions, so `TestOverlayGo` fails there. Wine 12 makes both, also to another drive and with spaces in the path. But where Windows removes only a junction, Go's `os.RemoveAll` empties the folder it leads to in Wine: don't point one at files you need.
+- Neither version of Wine passes Ctrl-C on to `hgo`: without a console it can't be sent, and in one it doesn't arrive. `TestRestartCommand`, `TestHgoTest` and `TestInitsTests` fail at their ends for that, and `TestHgoTestExit/interrupted` passes without checking anything.
+- There is no such thing for macOS. `go vet` with `GOOS=darwin` checks the types, and needs a C compiler for macOS with cgo on.
 
 ## Third-party programs
 

@@ -4,6 +4,8 @@ package build
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -24,10 +26,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
+	"github.com/hamdiwanis/hotgraft/internal/archives"
 	"github.com/hamdiwanis/hotgraft/internal/diff"
+	"github.com/hamdiwanis/hotgraft/internal/goloader"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
@@ -39,12 +44,24 @@ type Result struct {
 	Listed     time.Duration // time spent in go list (0 if what it said last still holds)
 	Compile    time.Duration // time spent in go tool compile
 	ImportCfg  string        // importcfg: the archive of every dependency
-	Files      []string      // the Go files compiled (absolute paths)
+	Files      []string      // copies of the Go files, which it was compiled from
 	Imports    []string      // import paths of the package's imports, sorted
+	Blank      []string      // those only imported as _
 	// Captures returns what the package's closures capture. It may have to
 	// wait for the compiler, which uses files in outDir until then.
 	Captures func() diff.Captures
-	Asm      string // a hash of the package's assembly files; "" without any
+	Leaks    func() diff.Leaks // the same for where the parameters go
+	Asm      string            // a hash of the package's assembly files; "" without any
+	Sources  map[string][]byte // the contents of Files, by the names that the object has for them
+	Archives map[string]string // those that go list reported, by import path
+	// Variant compiles other sources of the package, with archives in place of
+	// Archives, and ctx, overrides and cores as in Builder.Compile, and returns
+	// the object. It works in outDir too. sources returns them, by name, for the
+	// folder that they are put in.
+	Variant func(ctx context.Context, sources func(dir string) (map[string][]byte, error), archives, overrides map[string]string, cores int) (string, error)
+
+	info    *pkgInfo
+	sources map[string][]byte // the contents of the package's Go files, by path
 }
 
 // pkgInfo is what go list tells us about a package. It stays valid while
@@ -55,7 +72,8 @@ type pkgInfo struct {
 	dir        string
 	goFiles    []string
 	imports    []string
-	archives   map[string]string // the compiled packages it is built with, by import path
+	blank      []string          // the imports that are only there as _
+	archives   *archiveSet       // the compiled packages it is built with
 	own        map[string]string // those of the program's own module, and itself: directory -> import path
 	embedCfg   []byte            // for //go:embed, as go build writes it
 	lang       string            // the module's language version (-lang), as go build passes it
@@ -64,6 +82,20 @@ type pkgInfo struct {
 	modFiles   []string          // go.mod, go.sum, go.work: a change means new dependencies
 	modStamp   string            // a hash of their contents
 	stamp      string            // sourceStamp
+}
+
+// archiveSet is the compiled packages, by import path, in an answer of go list.
+type archiveSet struct{ files map[string]string }
+
+// exist reports whether all archives are still there: go clean -cache removes
+// them.
+func (a *archiveSet) exist() bool {
+	for _, f := range a.files {
+		if _, err := os.Stat(f); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // ErrCgo is returned for packages with cgo files: their Go code is
@@ -79,11 +111,32 @@ func (e *DepsChanged) Error() string {
 	return "dependencies changed: " + strings.Join(e.Packages, ", ")
 }
 
+// DevGCFlags are the compiler flags hgo run builds a program with, for all
+// packages. wrapglobalmapctl keeps the initial values of large maps in the
+// package's init function. The compiler gives each a function of its own
+// otherwise, which the linker drops if nothing uses the map: a patch that is
+// the first to use it would find it empty. zerocopy=0 makes []byte(s) a copy
+// even where nothing writes to it: a patch may make a function write to what it
+// gets, while its callers still pass the string itself.
+//
+// Patches are compiled without wrapglobalmapctl. They take the map from the
+// program, so it makes no difference to them, and before Go 1.27 the compiler
+// uses one core only with it.
+const DevGCFlags = "-l " + noZeroCopy + " " + keepMaps
+
+const (
+	noZeroCopy = "-d=zerocopy=0"
+	keepMaps   = "-d=wrapglobalmapctl=1"
+)
+
 // Builder compiles packages with one toolchain, for one running program. What
 // go list reports is kept in memory only: from one run to the next the Go
 // version or a dependency may have changed without a trace in the package.
 type Builder struct {
 	Go string // go command; must be the toolchain the program was built with
+	// GCFlags are the compiler flags the whole program was built with ("-l"
+	// if empty): go list then reports the very archives it was linked from.
+	GCFlags string
 	// ListFlags are the build flags the program was built with besides the
 	// compiler's (-overlay, -modfile, ...): go list needs them to report the
 	// same packages and archives.
@@ -91,13 +144,74 @@ type Builder struct {
 	// Env is added to the environment of every go command (GOWORK for a
 	// workspace).
 	Env    []string
+	Flags  Flags
 	mu     sync.Mutex
 	cache  map[string]*pkgInfo
 	linked map[string]string // the archives the program was linked from (Load)
 	// imports are the imports of the program's own packages, by import path,
 	// as last listed. Unlike cache it has all of them.
 	imports map[string][]string
-	asmD    []string // -D flags for the assembler, from go env
+	embeds  map[string]Embeds // the same for what they embed, by directory
+	// archives are all that go list has reported, by import path.
+	archives map[string]string
+	asmD     []string // -D flags for the assembler, from go env
+	// goVersion is what go env GOVERSION says.
+	goVersion string
+	root      string     // the folder of the program's main package (Load)
+	listing   sync.Mutex // held while go list runs
+	seen      *seen      // since the last Refresh; nil without one
+}
+
+// seen is what a Builder found out about things that all packages share. There
+// can be a thousand archives, and as many packages of the program.
+type seen struct {
+	sync.Mutex
+	exist map[*archiveSet]bool
+	mod   map[string]string // stamps of go.mod and so on, by the files' names
+}
+
+// Refresh is for a caller that asks about many packages at once, as they are
+// now: whether the archives still exist and go.mod changed is looked up only
+// once until the next Refresh.
+func (b *Builder) Refresh() {
+	b.mu.Lock()
+	b.seen = &seen{exist: map[*archiveSet]bool{}, mod: map[string]string{}}
+	b.mu.Unlock()
+}
+
+// shared reports whether info still holds as far as that is the same for all
+// packages.
+func (b *Builder) shared(info *pkgInfo) bool {
+	b.mu.Lock()
+	s := b.seen
+	b.mu.Unlock()
+	if s == nil {
+		return info.archives.exist() && Stamp(info.modFiles) == info.modStamp
+	}
+	s.Lock()
+	defer s.Unlock()
+	there, ok := s.exist[info.archives]
+	if !ok {
+		there = info.archives.exist()
+		s.exist[info.archives] = there
+	}
+	files := strings.Join(info.modFiles, "\x00")
+	stamp, ok := s.mod[files]
+	if !ok {
+		stamp = Stamp(info.modFiles)
+		s.mod[files] = stamp
+	}
+	return there && stamp == info.modStamp
+}
+
+// patchFlags are the compiler flags for a patch: those of the program's dev
+// build but for wrapglobalmapctl. -l: with inlining on, a changed function
+// would be copied into its callers and they would look changed too. -N, if a
+// debugger is to find the variables: functions compiled with and without it can
+// call each other, but each would look changed.
+func (b *Builder) patchFlags() []string {
+	flags := slices.DeleteFunc(strings.Fields(cmp.Or(b.GCFlags, "-l")), func(f string) bool { return f == noZeroCopy || f == keepMaps })
+	return append(flags, noZeroCopy)
 }
 
 // Load asks the go command about the program in dir, which was just built,
@@ -109,7 +223,7 @@ func (b *Builder) Load(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	b.mu.Lock()
-	b.linked = info.archives
+	b.linked, b.root = info.archives.files, info.dir
 	b.mu.Unlock()
 	return info.own, nil
 }
@@ -133,6 +247,20 @@ func (b *Builder) Imports(dir string) ([]string, error) {
 	return info.imports, nil
 }
 
+// Embeds is what a package embeds with //go:embed.
+type Embeds struct {
+	Patterns []string // as go list reports them, sorted
+	Files    []string // the files they match: paths with slashes, relative to the package's directory
+}
+
+// Embeds returns what the package in dir embeds, as go list said last: ask
+// something else about the package first to know what it embeds now.
+func (b *Builder) Embeds(dir string) Embeds {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.embeds[dir]
+}
+
 // Deps returns the import paths of pkg, one of the packages found by Load,
 // and of those of the program's own packages it imports, directly or not.
 func (b *Builder) Deps(pkg string) map[string]bool {
@@ -152,25 +280,68 @@ func (b *Builder) Deps(pkg string) map[string]bool {
 	return out
 }
 
-// Compile compiles the package in dir into outDir. overrides maps import
+// Linked reports whether the program was linked with pkg, going by Load.
+func (b *Builder) Linked(pkg string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.linked[pkg]
+	return ok
+}
+
+// Archives returns the compiled packages the program consists of, by import
+// path, and those that packages of its own import by now.
+func (b *Builder) Archives() map[string]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return maps.Clone(b.archives)
+}
+
+// Imported reports whether one of the program's own packages imports pkg now.
+func (b *Builder) Imported(pkg string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, imports := range b.imports {
+		if slices.Contains(imports, pkg) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasInit reports whether the compiled package pkg in file, or one it
+// imports, has anything to do at startup.
+func HasInit(file, pkg string) (bool, error) {
+	data, err := os.ReadFile(file)
+	return bytes.Contains(data, []byte(goloader.PathToPrefix(pkg)+"..inittask")), err
+}
+
+// Compile compiles the package in dir into outDir, from copies of its files:
+// they may be saved, and even restored, while the compilers run, and everything
+// in the result has to be about one version. overrides maps import
 // paths to compiled objects to use instead of the archives go list reported
 // for them: the latest compilation of the program's own packages, whose
 // export data (exported API, constants) may have changed since.
 //
-// The compiler uses one core only when it reports what closures capture. If
-// quick is set, the object is compiled without that and the report comes from
-// a second compilation at the same time, so Result.Captures may have to wait
-// for it.
-func (b *Builder) Compile(dir, outDir string, overrides map[string]string, quick bool) (*Result, error) {
+// cores is how many cores the compiler should use. It uses only one when it
+// reports what closures capture and where parameters go. So with more, the
+// object is compiled without that and the report comes from a second
+// compilation at the same time: Result.Captures and Result.Leaks may have to
+// wait for it. When ctx ends, so do the compilers.
+func (b *Builder) Compile(ctx context.Context, dir, outDir string, overrides map[string]string, cores int) (*Result, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	for try := 1; ; try++ {
-		// Editors that format on save write a file twice. A compilation of
-		// files that changed meanwhile may be of either version, or of a
-		// file that was not complete yet.
-		res, sources, err := b.compile(abs, outDir, overrides, quick)
+		// Editors that format on save write a file twice. What was compiled
+		// may be the first version, or a file that was not complete yet.
+		res, sources, err := b.compile(ctx, abs, outDir, overrides, cores)
+		if ctx.Err() != nil {
+			if err == nil {
+				res.Captures()
+			}
+			return nil, ctx.Err()
+		}
 		if try == 3 || sources == nil || unchanged(sources) {
 			return res, err
 		}
@@ -180,11 +351,33 @@ func (b *Builder) Compile(dir, outDir string, overrides map[string]string, quick
 	}
 }
 
+// Current reports whether compiling the package again now would compile the
+// same files.
+func (b *Builder) Current(res *Result) bool {
+	// If go list ran while files changed, its answer is not kept.
+	return b.lookup(res.info.dir) == res.info && res.Unchanged()
+}
+
+// Unchanged reports whether the package's files still have the contents that
+// were compiled. There may be more files by now.
+func (r *Result) Unchanged() bool {
+	return unchanged(r.sources) && (r.Asm == "" || r.Asm == Stamp(r.info.asmFiles()))
+}
+
+// asmFiles returns the paths of the package's assembly files.
+func (i *pkgInfo) asmFiles() []string {
+	var files []string
+	for _, f := range i.sFiles {
+		files = append(files, FS.Actual(filepath.Join(i.dir, f)))
+	}
+	return files
+}
+
 // readAll returns the contents of files by path.
 func readAll(files []string) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := ReadFile(f)
 		if err != nil {
 			return nil, err
 		}
@@ -193,10 +386,24 @@ func readAll(files []string) (map[string][]byte, error) {
 	return out, nil
 }
 
+// writeAll writes the contents of files, by path, to dir under other names, and
+// returns the new paths.
+func writeAll(dir string, names, files []string, contents map[string][]byte) ([]string, error) {
+	var out []string
+	for i, f := range files {
+		c := filepath.Join(dir, names[i])
+		if err := os.WriteFile(c, contents[f], 0o600); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
 // unchanged reports whether the files still have the contents readAll read.
 func unchanged(sources map[string][]byte) bool {
 	for f, was := range sources {
-		if data, err := os.ReadFile(f); err != nil || !bytes.Equal(data, was) {
+		if data, err := ReadFile(f); err != nil || !bytes.Equal(data, was) {
 			return false
 		}
 	}
@@ -204,13 +411,16 @@ func unchanged(sources map[string][]byte) bool {
 }
 
 // CompileError holds the compiler's messages.
-type CompileError struct{ Msg string }
+type CompileError struct {
+	Msg         string // to show: its paths are relative to the working directory
+	Diagnostics []Diagnostic
+}
 
 func (e *CompileError) Error() string { return "compile errors:\n" + e.Msg }
 
 // compile also returns the sources as they were when it began, if it got to
 // the point of compiling them.
-func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick bool) (*Result, map[string][]byte, error) {
+func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map[string]string, cores int) (*Result, map[string][]byte, error) {
 	info, listed, err := b.info(abs)
 	if err != nil {
 		return nil, nil, err
@@ -218,18 +428,23 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if info.cgo {
 		return nil, nil, fmt.Errorf("%w: %s", ErrCgo, info.importPath)
 	}
-	res := &Result{Listed: listed, ImportPath: info.importPath, Imports: info.imports, PkgPath: info.importPath}
+	res := &Result{Listed: listed, ImportPath: info.importPath, Imports: info.imports, Blank: info.blank, PkgPath: info.importPath, info: info}
 	if info.name == "main" {
 		res.PkgPath = "main"
 	}
+	var files []string
 	for _, f := range info.goFiles {
-		res.Files = append(res.Files, filepath.Join(info.dir, f))
+		files = append(files, FS.Actual(filepath.Join(info.dir, f)))
 	}
-
-	sources, err := readAll(res.Files)
+	sources, err := readAll(files)
 	if err != nil {
 		return nil, nil, err
 	}
+	asm, err := readAll(info.asmFiles())
+	if err != nil {
+		return nil, nil, err
+	}
+	res.sources = sources
 
 	// A folder for each package: several are compiled at the same time.
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
@@ -239,24 +454,33 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if err != nil {
 		return nil, nil, err
 	}
+	copies := filepath.Join(out, "src")
+	if err := os.Mkdir(copies, 0o700); err != nil {
+		return nil, nil, err
+	}
+	if res.Files, err = writeAll(copies, info.goFiles, files, sources); err != nil {
+		return nil, nil, err
+	}
+	asmFiles, err := writeAll(copies, info.sFiles, info.asmFiles(), asm)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := b.sourceNames(info, copies)
 	res.ImportCfg = filepath.Join(out, "importcfg")
 	if err := writeImportCfg(res.ImportCfg, info, overrides); err != nil {
 		return nil, nil, err
 	}
 	res.Object = filepath.Join(out, path.Base(info.importPath)+".o")
-	// -l matches the host's dev build: with inlining on, a changed function
-	// would be copied into its callers and they would look changed too.
-	args := []string{"tool", "compile", "-p", res.PkgPath, "-l", "-importcfg", res.ImportCfg}
+	args := append([]string{"tool", "compile", "-p", res.PkgPath, "-importcfg", res.ImportCfg}, b.patchFlags()...)
 	if len(info.sFiles) > 0 {
 		// Without the assembly functions' ABIs the compiler would call them
 		// with the register ABI and pass them garbage.
-		var files []string
-		for _, f := range info.sFiles {
-			files = append(files, filepath.Join(info.dir, f))
-		}
-		res.Asm = Stamp(files)
-		symabis, err := b.symabis(info, res.PkgPath, out)
+		res.Asm = Stamp(asmFiles)
+		symabis, err := b.symabis(info, asmFiles, res.PkgPath, out)
 		if err != nil {
+			if ce := (*CmdError)(nil); errors.As(err, &ce) {
+				ce.Stderr = names.located(ce.Stderr)
+			}
 			return nil, nil, err
 		}
 		args = append(args, "-symabis", symabis)
@@ -271,73 +495,89 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if info.lang != "" {
 		args = append(args, "-lang="+info.lang) // same language rules (loop variables, ...) as the build
 	}
-	run := func(files []string, flags ...string) (string, error) {
-		c := exec.Command(b.Go, slices.Concat(args, flags, files)...)
-		c.Dir = abs
-		c.Env = append(os.Environ(), b.Env...)
-		msgs, err := c.CombinedOutput()
-		return string(msgs), err
+	runOn := func(ctx context.Context, out io.Writer, files []string, flags ...string) error {
+		args := slices.Concat(args, flags, files)
+		c := exec.CommandContext(ctx, b.Go, args...)
+		c.Dir = existing(abs)
+		b.Flags.trace(c.Dir, b.Env, b.Go, args)
+		// The go command passes the signal on to the compiler, which would
+		// outlive it if it was killed.
+		c.Cancel = func() error {
+			if err := c.Process.Signal(syscall.SIGTERM); err != nil {
+				return c.Process.Kill() // there are no signals on Windows
+			}
+			return nil
+		}
+		c.WaitDelay = 2 * time.Second
+		c.Env = append(c.Environ(), b.Env...)
+		c.Stdout, c.Stderr = out, out
+		err := c.Run()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil // it is done, but left a process that holds the pipe
+		}
+		return err
+	}
+	run := func(out io.Writer, flags ...string) error { return runOn(ctx, out, res.Files, flags...) }
+	res.Sources, res.Archives = names.named(sources), info.archives.files
+	res.Variant = func(ctx context.Context, sources func(string) (map[string][]byte, error), archives, overrides map[string]string, cores int) (string, error) {
+		names := func(copies string) []string { return b.sourceNames(info, copies).flags() }
+		run := func(out io.Writer, files []string, flags ...string) error {
+			return runOn(ctx, out, files, append(flags, onCores(cores))...)
+		}
+		return variant(run, out, names, sources, &pkgInfo{importPath: info.importPath, archives: &archiveSet{archives}}, overrides)
 	}
 	t0 := time.Now()
-	var msg string
-	if quick {
-		captures := report(run, sources, out)
-		if msg, err = run(res.Files, "-o", res.Object, fmt.Sprintf("-c=%d", min(runtime.GOMAXPROCS(0), 8))); err != nil {
-			captures()
+	object := append(names.flags(), "-o", res.Object, onCores(cores))
+	var msgs strings.Builder
+	var reported func() (diff.Captures, diff.Leaks)
+	if cores > 1 {
+		reported = report(run, names, sources, out)
+		if err = run(&msgs, object...); err != nil {
+			reported()
 		}
-		res.Captures = captures
 	} else {
-		var caps diff.Captures
-		msg, err = run(res.Files, "-o", res.Object, diff.ClosureFlag)
-		caps, msg = diff.ParseCaptures(msg, sources)
-		res.Captures = func() diff.Captures { return caps }
+		var r diff.Report
+		if err = run(&r, slices.Concat(names.flags(), []string{"-o", res.Object}, diff.ReportFlags)...); err != nil {
+			err = run(&msgs, object...) // for the errors alone
+		}
+		caps, leaks := r.Parse(names.named(sources))
+		reported = func() (diff.Captures, diff.Leaks) { return caps, leaks }
 	}
+	res.Captures = func() diff.Captures { caps, _ := reported(); return caps }
+	res.Leaks = func() diff.Leaks { _, leaks := reported(); return leaks }
 	if err != nil {
 		// Show the compiler's messages, as go build would, not the command.
-		msg = strings.TrimSpace(msg)
+		msg := strings.TrimSpace(names.located(msgs.String()))
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, sources, &CompileError{Msg: relPaths(msg, abs)}
+		return nil, sources, &CompileError{relPaths(msg, abs), ParseDiagnostics(msg, abs)}
 	}
 	res.Compile = time.Since(t0)
 	return res, sources, nil
 }
 
 // report starts a compilation of sources only for what the compiler says about
-// closures, and returns a function that waits for it. It works on copies in
-// out, since the files may change again before it is done.
-func report(run func(files []string, flags ...string) (string, error), sources map[string][]byte, out string) func() diff.Captures {
-	done := make(chan diff.Captures, 1)
+// closures and parameters, and returns a function that waits for it.
+func report(run func(out io.Writer, flags ...string) error, src sourceNames, sources map[string][]byte, out string) func() (diff.Captures, diff.Leaks) {
+	type reports struct {
+		caps  diff.Captures
+		leaks diff.Leaks
+	}
+	done := make(chan reports, 1)
 	go func() {
-		copies := filepath.Join(out, "src")
-		names := map[string]string{} // by the copy's path
-		err := os.Mkdir(copies, 0o700)
-		for f, src := range sources {
-			c := filepath.Join(copies, filepath.Base(f))
-			names[c] = filepath.Dir(f)
-			if err == nil {
-				err = os.WriteFile(c, src, 0o600)
-			}
-		}
-		if err != nil {
-			done <- nil
+		var r diff.Report
+		if err := run(&r, slices.Concat(src.flags(), []string{"-o", filepath.Join(out, "report.o")}, diff.ReportFlags)...); err != nil {
+			done <- reports{} // unknown: closures keep their code
 			return
 		}
-		msgs, err := run(slices.Sorted(maps.Keys(names)), "-o", filepath.Join(out, "report.o"), diff.ClosureFlag)
-		if err != nil {
-			done <- nil // unknown: closures keep their code
-			return
-		}
-		for _, dir := range names { // all files of a package are in one
-			// The compiler prints paths with slashes, on Windows too.
-			msgs = strings.ReplaceAll(msgs, filepath.ToSlash(copies)+"/", filepath.ToSlash(dir)+"/")
-			break
-		}
-		caps, _ := diff.ParseCaptures(msgs, sources)
-		done <- caps
+		caps, leaks := r.Parse(src.named(sources))
+		done <- reports{caps, leaks}
 	}()
-	return sync.OnceValue(func() diff.Captures { return <-done })
+	return sync.OnceValues(func() (diff.Captures, diff.Leaks) {
+		r := <-done
+		return r.caps, r.leaks
+	})
 }
 
 // info returns what go list says about the package in dir, asking again if
@@ -347,6 +587,23 @@ func (b *Builder) info(dir string) (*pkgInfo, time.Duration, error) {
 		return info, 0, nil
 	}
 	t0 := time.Now()
+	b.listing.Lock()
+	defer b.listing.Unlock()
+	if info := b.lookup(dir); info != nil {
+		return info, time.Since(t0), nil // from the answer about another package
+	}
+	b.mu.Lock()
+	info, root := b.cache[dir], b.root
+	b.mu.Unlock()
+	if info != nil && root != "" && !b.shared(info) {
+		// The same goes for all packages. One answer has them all. If there
+		// is none, or not what this package needs, the next one tells.
+		if _, err := b.list(root); err == nil {
+			if info := b.lookup(dir); info != nil {
+				return info, time.Since(t0), nil
+			}
+		}
+	}
 	info, err := b.list(dir)
 	return info, time.Since(t0), err
 }
@@ -356,16 +613,7 @@ func (b *Builder) lookup(dir string) *pkgInfo {
 	b.mu.Lock()
 	info := b.cache[dir]
 	b.mu.Unlock()
-	if info == nil {
-		return nil
-	}
-	// The archives must still exist (go clean -cache removes them).
-	for _, f := range info.archives {
-		if _, err := os.Stat(f); err != nil {
-			return nil
-		}
-	}
-	if Stamp(info.modFiles) != info.modStamp {
+	if info == nil || !b.shared(info) {
 		return nil
 	}
 	if s, err := sourceStamp(dir); err != nil || s != info.stamp {
@@ -400,6 +648,7 @@ func CacheDir() (string, error) {
 type listed struct {
 	ImportPath, Name, Dir, Export string
 	GoFiles, CgoFiles, SFiles     []string
+	Imports                       []string
 	EmbedPatterns, EmbedFiles     []string
 	Module                        *struct {
 		Main             bool
@@ -409,24 +658,33 @@ type listed struct {
 
 // list asks go list about the package in dir and everything it imports. It
 // keeps the answer for that package, and for the program's own packages it
-// knew nothing about.
+// knew nothing about, or nothing that still holds.
 func (b *Builder) list(dir string) (*pkgInfo, error) {
 	t0 := time.Now()
+	export, err := b.exportsArchives(dir)
+	if err != nil {
+		return nil, err
+	}
 	// Same compiler flags as the host's dev build, so these are the very
 	// archives the host was linked from: patches may load code from them.
-	out, err := runEnv(dir, b.Env, b.Go, append(append([]string{"list"}, b.ListFlags...), "-export", "-deps", "-gcflags=all=-l",
-		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,EmbedPatterns,EmbedFiles,Module", ".")...)
+	flags := append(slices.Clip(b.ListFlags), "-gcflags=all="+cmp.Or(b.GCFlags, "-l"))
+	cwd, arg := PlaceOf(dir)
+	args := append(append([]string{"list"}, flags...), "-deps",
+		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,Imports,EmbedPatterns,EmbedFiles,Module")
+	if export {
+		args = append(args, "-export")
+	}
+	out, err := b.run(cwd, append(args, arg)...)
 	if err != nil {
-		var ce *cmdError
-		if errors.As(err, &ce) && strings.HasPrefix(ce.stderr, "# ") {
-			// "# example.com/app/store" and the compiler's messages: -export
-			// compiles what is not in the build cache.
-			_, msg, _ := strings.Cut(ce.stderr, "\n")
-			return nil, &CompileError{Msg: strings.TrimSpace(msg)}
+		var ce *CmdError
+		if errors.As(err, &ce) {
+			if err := buildError(ce.Stderr, cwd); err != nil {
+				return nil, err
+			}
 		}
 		return nil, err
 	}
-	archives, own := map[string]string{}, map[string]string{}
+	files, own := map[string]string{}, map[string]string{}
 	var pkgs []listed // the program's own; the one in dir is the last
 	for dec := json.NewDecoder(strings.NewReader(out)); ; {
 		var p listed
@@ -436,7 +694,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 			return nil, fmt.Errorf("build: parse go list: %w", err)
 		}
 		if p.Export != "" {
-			archives[p.ImportPath] = p.Export
+			files[p.ImportPath] = p.Export
 		}
 		if p.Module != nil && p.Module.Main {
 			own[p.Dir] = p.ImportPath
@@ -446,12 +704,32 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	if len(pkgs) == 0 {
 		return nil, fmt.Errorf("%s is not a package of the main module", dir)
 	}
+	if !export {
+		p := pkgs[len(pkgs)-1]
+		imports := slices.DeleteFunc(slices.Clone(p.Imports), func(i string) bool { return i == "C" })
+		if len(p.CgoFiles) > 0 {
+			imports = append(imports, "runtime/cgo", "syscall") // in the code cgo generates
+		}
+		if files, err = (archives.Go{Cmd: b.Go, Flags: flags, Env: b.Env}).Linked(existing(p.Dir), imports); err != nil {
+			var ge *archives.Error
+			if errors.As(err, &ge) {
+				if err := buildError(ge.Stderr, dir); err != nil {
+					return nil, err
+				}
+			}
+			return nil, err
+		}
+	}
 	b.mu.Lock()
 	linked := b.linked
+	if b.archives == nil {
+		b.archives = map[string]string{}
+	}
+	maps.Copy(b.archives, files)
 	b.mu.Unlock()
 	var stale []string
 	for pkg, file := range linked {
-		if now, ok := archives[pkg]; ok && now != file && !slices.ContainsFunc(pkgs, func(p listed) bool { return p.ImportPath == pkg }) {
+		if now, ok := files[pkg]; ok && now != file && !slices.ContainsFunc(pkgs, func(p listed) bool { return p.ImportPath == pkg }) {
 			stale = append(stale, pkg)
 		}
 	}
@@ -461,23 +739,25 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	}
 
 	var last *pkgInfo
+	set := &archiveSet{files}
 	for i, p := range pkgs {
 		b.mu.Lock()
-		_, known := b.cache[p.Dir]
+		known := b.cache[p.Dir]
 		b.mu.Unlock()
-		if known && i < len(pkgs)-1 {
+		if known != nil && i < len(pkgs)-1 && b.shared(known) {
 			continue
 		}
 		info, err := b.newInfo(p)
 		if err != nil {
 			return nil, err
 		}
-		info.archives, info.own, last = archives, own, info
+		info.archives, info.own, last = set, own, info
 		b.mu.Lock()
 		if b.imports == nil {
-			b.imports = map[string][]string{}
+			b.imports, b.embeds = map[string][]string{}, map[string]Embeds{}
 		}
 		b.imports[p.ImportPath] = info.imports
+		b.embeds[p.Dir] = Embeds{p.EmbedPatterns, p.EmbedFiles}
 		b.mu.Unlock()
 		// Something saved since may not be in the answer: ask again then.
 		if !changedSince(p.Dir, t0) {
@@ -492,19 +772,56 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	return last, nil
 }
 
+// buildError returns the compiler's messages in what the go command printed
+// when it had to compile a package that is not in the build cache:
+// "# example.com/app/store" and the messages. It returns nil if there are none.
+func buildError(stderr, dir string) error {
+	if !strings.HasPrefix(stderr, "# ") {
+		return nil
+	}
+	_, msg, _ := strings.Cut(stderr, "\n")
+	return &CompileError{strings.TrimSpace(msg), ParseDiagnostics(msg, dir)}
+}
+
+// exportsArchives reports whether go list -export names the archives. From Go
+// 1.28 on it names files with type information only.
+func (b *Builder) exportsArchives(dir string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.goVersion == "" {
+		out, err := b.run(existing(dir), "env", "GOVERSION")
+		if err != nil {
+			return false, err
+		}
+		b.goVersion = strings.TrimSpace(out)
+	}
+	return exportsArchives(b.goVersion), nil
+}
+
+// exportsArchives is for a version as go env GOVERSION has it: go1.27.5,
+// go1.28rc1, devel go1.29-1a2b3c4 or go1.28.1-X:jsonv2.
+func exportsArchives(goVersion string) bool {
+	_, v, _ := strings.Cut(goVersion, "go1.")
+	if i := strings.IndexFunc(v, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+		v = v[:i]
+	}
+	minor, err := strconv.Atoi(v)
+	return err == nil && minor < 28
+}
+
 // newInfo takes from go list's answer what compiling the package needs.
 func (b *Builder) newInfo(p listed) (*pkgInfo, error) {
-	// Files that exist only in an -overlay (hgo's agent import) are not
+	// Files that exist only in hgo's own overlay (its agent import) are not
 	// compiled into patches: they never change, and patches need not import
 	// the agent.
 	goFiles := slices.DeleteFunc(p.GoFiles, func(f string) bool {
-		_, err := os.Stat(filepath.Join(p.Dir, f))
+		_, err := FS.Stat(filepath.Join(p.Dir, f))
 		return err != nil
 	})
 	info := &pkgInfo{importPath: p.ImportPath, name: p.Name, dir: p.Dir, goFiles: goFiles, sFiles: p.SFiles,
-		lang: langVersion(p.Module.GoVersion), cgo: len(p.CgoFiles) > 0}
+		lang: langVersion(cmp.Or(p.Module.GoVersion, "1.16")), cgo: len(p.CgoFiles) > 0}
 	var err error
-	if info.imports, err = parseImports(p.Dir, append(slices.Clone(goFiles), p.CgoFiles...)); err != nil {
+	if info.imports, info.blank, err = parseImports(p.Dir, append(slices.Clone(goFiles), p.CgoFiles...)); err != nil {
 		return nil, err
 	}
 	if info.stamp, err = sourceStamp(p.Dir); err != nil {
@@ -530,10 +847,10 @@ func (b *Builder) newInfo(p listed) (*pkgInfo, error) {
 // changedSince reports whether a file was added to, removed from or changed
 // in dir since t.
 func changedSince(dir string, t time.Time) bool {
-	if fi, err := os.Stat(dir); err != nil || !fi.ModTime().Before(t) {
+	if fi, err := FS.Stat(dir); err != nil || !fi.ModTime().Before(t) {
 		return true
 	}
-	ents, err := os.ReadDir(dir)
+	ents, err := FS.ReadDir(dir)
 	if err != nil {
 		return true
 	}
@@ -550,12 +867,29 @@ func IsSource(name string) bool {
 	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") && name[0] != '_' && name[0] != '.'
 }
 
+// Leftover reports whether a file or folder with this name is one that no
+// program reads: the backup, swap and lock files that editors keep next to a
+// file while it is open, and those of version control and the Finder. The go
+// command embeds some of them; hotgraft acts as if they were not there, or
+// each would be a change that needs a restart.
+func Leftover(name string) bool {
+	switch name {
+	case ".git", ".hg", ".svn", ".bzr", ".DS_Store":
+		return true
+	case "4913": // Vim tries whether it can write to the folder
+		return true
+	}
+	return strings.HasSuffix(name, "~") || strings.HasPrefix(name, ".#") ||
+		strings.HasPrefix(name, "#") && strings.HasSuffix(name, "#") ||
+		strings.HasPrefix(name, ".") && len(name) > 4 && strings.HasPrefix(name[len(name)-4:], ".sw")
+}
+
 // sourceStamp hashes what the go command's answers about the package in dir
 // depend on: which source files there are, their package names, build
 // constraints, imports and embed patterns, and which files those patterns
 // match. Editing a function leaves it alone.
 func sourceStamp(dir string) (string, error) {
-	ents, err := os.ReadDir(dir)
+	ents, err := FS.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
@@ -569,7 +903,7 @@ func sourceStamp(dir string) (string, error) {
 		case ext != ".s" && !IsSource(n):
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, n))
+		data, err := FS.ReadFile(filepath.Join(dir, n))
 		if err != nil {
 			return "", err
 		}
@@ -596,14 +930,14 @@ func sourceStamp(dir string) (string, error) {
 		}
 	}
 	for _, pat := range patterns {
-		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(pat, "all:"))))
+		matches, err := fs.Glob(FS.Dir(dir), strings.TrimPrefix(pat, "all:"))
 		if err != nil {
 			continue // go list reports it
 		}
 		for _, m := range matches {
 			// Every file under it, also those the go command leaves out.
-			_ = filepath.WalkDir(m, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() {
+			_ = fs.WalkDir(FS.Dir(dir), m, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && !Leftover(d.Name()) {
 					fmt.Fprintf(h, "%q\n", p)
 				}
 				return nil
@@ -634,53 +968,80 @@ func embedPatterns(args string) []string {
 	return out
 }
 
-// parseImports returns the sorted, de-duplicated import paths of files.
-func parseImports(dir string, files []string) ([]string, error) {
+// parseImports returns the sorted, de-duplicated import paths of files, and
+// those that all files import as _.
+func parseImports(dir string, files []string) (imports, blank []string, err error) {
 	fset := token.NewFileSet()
-	var imports []string
+	named := map[string]bool{}
 	for _, f := range files {
-		af, err := parser.ParseFile(fset, filepath.Join(dir, f), nil, parser.ImportsOnly)
+		file := FS.Actual(filepath.Join(dir, f))
+		data, err := ReadFile(file)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		af, err := parser.ParseFile(fset, file, data, parser.ImportsOnly)
+		if err != nil {
+			return nil, nil, err
 		}
 		for _, imp := range af.Imports {
 			path, err := strconv.Unquote(imp.Path.Value) // "path" or `path`
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			imports = append(imports, path)
+			if imp.Name == nil || imp.Name.Name != "_" {
+				named[path] = true
+			}
 		}
 	}
 	slices.Sort(imports)
-	return slices.Compact(imports), nil
-}
-
-func runEnv(dir string, env []string, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
-	if env != nil {
-		cmd.Env = append(os.Environ(), env...)
+	imports = slices.Compact(imports)
+	for _, path := range imports {
+		if !named[path] {
+			blank = append(blank, path)
+		}
 	}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return "", &cmdError{name + " " + args[0], err, errb.String()}
+	return imports, blank, nil
+}
+
+// Run runs a program in dir, with env added to the environment, and returns its
+// output. The go command does not wait for a file in the middle of a save as
+// ReadFile does, so if that is what it says, it runs again.
+func Run(dir string, env []string, name string, args ...string) (string, error) {
+	for t0, try := time.Now(), 1; ; try++ {
+		cmd := exec.Command(name, args...)
+		cmd.Dir = dir
+		if env != nil {
+			cmd.Env = append(cmd.Environ(), env...) // with PWD=dir
+		}
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		// go list -e has the error in its output.
+		if (saysInUse(errb.String()) || saysInUse(out.String())) && (try < 3 || time.Since(t0) < time.Second) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			return "", &CmdError{name + " " + args[0], err, errb.String(), dir}
+		}
+		return out.String(), nil
 	}
-	return out.String(), nil
 }
 
-// cmdError is a command that failed, with its messages.
-type cmdError struct {
-	cmd    string
-	err    error
-	stderr string
+// CmdError is a command that failed, with its messages.
+type CmdError struct {
+	Cmd    string
+	Err    error
+	Stderr string
+	Dir    string // where it ran: paths in Stderr are relative to it
 }
 
-func (e *cmdError) Error() string {
-	return fmt.Sprintf("%s: %v\n%s", e.cmd, e.err, strings.TrimSpace(e.stderr))
+func (e *CmdError) Error() string {
+	return fmt.Sprintf("%s: %v\n%s", e.Cmd, e.Err, strings.TrimSpace(e.Stderr))
 }
 
-func (e *cmdError) Unwrap() error { return e.err }
+func (e *CmdError) Unwrap() error { return e.Err }
 
 // PackageFiles parses an importcfg into import path -> archive path.
 func PackageFiles(importcfg string) (map[string]string, error) {
@@ -697,6 +1058,25 @@ func PackageFiles(importcfg string) (map[string]string, error) {
 		}
 	}
 	return m, nil
+}
+
+// LinknamePackages returns the packages, of those in files (see PackageFiles),
+// that define one of the symbols under another package's name. With
+// go:linkname, runtime has the code of syscall.runtime_BeforeFork, and
+// SymbolPackage says syscall.
+func LinknamePackages(files map[string]string, syms []string) (pkgs []string) {
+	names := map[string]bool{}
+	for _, s := range syms {
+		names[s] = true
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(files)) {
+		// An archive that can't be read has nothing to offer. The caller says
+		// what is missing.
+		if found, _ := goloader.Defines(files[pkg], names); slices.ContainsFunc(found, func(s string) bool { return SymbolPackage(s) != pkg }) {
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	return pkgs
 }
 
 // SymbolPackage returns the import path of the package that defines a
@@ -774,33 +1154,31 @@ func relPaths(msg, dir string) string {
 // //go:embed: each pattern with the files it matches, and each file's path.
 // go list reports the patterns and the final file list (after its rules on
 // hidden files, modules and symlinks); the pattern-to-files map is rebuilt
-// from them.
+// from them, without what editors leave there. The program may have been
+// built with that, but a patch is compared with what hgo compiled before.
 func embedConfig(dir string, patterns, files []string) ([]byte, error) {
 	cfg := struct {
 		Patterns map[string][]string
 		Files    map[string]string
 	}{map[string][]string{}, map[string]string{}}
 	for _, f := range files {
-		cfg.Files[f] = filepath.Join(dir, f)
+		cfg.Files[f] = FS.Actual(filepath.Join(dir, f))
 	}
 	for _, pat := range patterns {
-		glob := strings.TrimPrefix(pat, "all:")
-		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(glob)))
+		matches, err := fs.Glob(FS.Dir(dir), strings.TrimPrefix(pat, "all:"))
 		if err != nil {
 			return nil, fmt.Errorf("embed pattern %q: %w", pat, err)
 		}
 		var list []string
-		for _, m := range matches {
-			rel, err := filepath.Rel(dir, m)
-			if err != nil {
-				return nil, err
-			}
-			rel = filepath.ToSlash(rel)
+		for _, rel := range matches {
 			for _, f := range files {
 				if f == rel || strings.HasPrefix(f, rel+"/") {
 					list = append(list, f)
 				}
 			}
+		}
+		if some := slices.DeleteFunc(slices.Clone(list), func(f string) bool { return slices.ContainsFunc(strings.Split(f, "/"), Leftover) }); len(some) > 0 {
+			list = some
 		}
 		slices.Sort(list)
 		cfg.Patterns[pat] = slices.Compact(list)
@@ -825,16 +1203,19 @@ func langVersion(v string) string {
 	return "go" + parts[0] + "." + minor
 }
 
+// onCores returns the flag for a compiler that may use so many cores.
+func onCores(n int) string { return fmt.Sprintf("-c=%d", max(1, min(n, runtime.GOMAXPROCS(0), 8))) }
+
 // writeImportCfg writes the file that tells the compiler where the compiled
 // packages are that the one info is about may import: overrides, then the
 // ones go list reported.
 func writeImportCfg(file string, info *pkgInfo, overrides map[string]string) error {
 	var sb strings.Builder
-	for _, pkg := range slices.Sorted(maps.Keys(info.archives)) {
+	for _, pkg := range slices.Sorted(maps.Keys(info.archives.files)) {
 		if pkg == info.importPath {
 			continue
 		}
-		f := info.archives[pkg]
+		f := info.archives.files[pkg]
 		if o, ok := overrides[pkg]; ok {
 			f = o
 		}
@@ -843,25 +1224,18 @@ func writeImportCfg(file string, info *pkgInfo, overrides map[string]string) err
 	return os.WriteFile(file, []byte(sb.String()), 0o600)
 }
 
-// symabis runs the assembler over the package's assembly files to list the
+// symabis runs the assembler over files, the package's assembly, to list the
 // ABIs of the functions they define, as go build does before compiling.
-func (b *Builder) symabis(info *pkgInfo, pkgPath, outDir string) (string, error) {
+func (b *Builder) symabis(info *pkgInfo, files []string, pkgPath, outDir string) (string, error) {
 	b.mu.Lock()
 	defs := b.asmD
 	b.mu.Unlock()
 	if defs == nil {
-		out, err := runEnv(info.dir, b.Env, b.Go, "env", "GOOS", "GOARCH", "GOAMD64", "GOROOT")
+		env, err := b.goEnv(existing(info.dir), "GOOS", "GOARCH", "GOAMD64", "GOARM64", "GOROOT")
 		if err != nil {
 			return "", err
 		}
-		v := strings.Split(strings.TrimSpace(out), "\n")
-		if len(v) != 4 {
-			return "", fmt.Errorf("build: unexpected go env output %q", out)
-		}
-		defs = []string{"-I", filepath.Join(v[3], "pkg", "include"), "-D", "GOOS_" + v[0], "-D", "GOARCH_" + v[1]}
-		if v[1] == "amd64" {
-			defs = append(defs, "-D", "GOAMD64_"+v[2])
-		}
+		defs = append([]string{"-I", filepath.Join(env["GOROOT"], "pkg", "include")}, asmDefines(env)...)
 		b.mu.Lock()
 		b.asmD = defs
 		b.mu.Unlock()
@@ -874,10 +1248,8 @@ func (b *Builder) symabis(info *pkgInfo, pkgPath, outDir string) (string, error)
 	path := filepath.Join(outDir, "symabis")
 	args := append([]string{"tool", "asm", "-p", pkgPath, "-I", outDir}, defs...)
 	args = append(args, "-gensymabis", "-o", path)
-	for _, f := range info.sFiles {
-		args = append(args, filepath.Join(info.dir, f))
-	}
-	if _, err := runEnv(info.dir, b.Env, b.Go, args...); err != nil {
+	args = append(args, files...)
+	if _, err := b.run(existing(info.dir), args...); err != nil {
 		return "", err
 	}
 	return path, nil
@@ -886,27 +1258,34 @@ func (b *Builder) symabis(info *pkgInfo, pkgPath, outDir string) (string, error)
 // ExportData returns the export data (the __.PKGDEF member) of a compiled
 // package archive or object: what importers of the package compile against.
 func ExportData(file string) ([]byte, error) {
-	data, err := os.ReadFile(file)
+	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
 	const magic = "!<arch>\n"
-	if !bytes.HasPrefix(data, []byte(magic)) {
+	hdr := make([]byte, 60)
+	if n, _ := f.ReadAt(hdr, 0); !bytes.HasPrefix(hdr[:n], []byte(magic)) {
 		return nil, fmt.Errorf("build: %s is not an archive", file)
 	}
-	for off := len(magic); off+60 <= len(data); {
-		hdr := data[off : off+60]
-		name := strings.TrimSpace(string(hdr[:16]))
-		var size int
-		if _, err := fmt.Sscan(strings.TrimSpace(string(hdr[48:58])), &size); err != nil || size < 0 || off+60+size > len(data) {
+	// It comes first. The code after it can be much larger.
+	for off := int64(len(magic)); ; {
+		if _, err := f.ReadAt(hdr, off); err != nil {
+			return nil, fmt.Errorf("build: %s has no export data", file)
+		}
+		var size int64
+		if _, err := fmt.Sscan(strings.TrimSpace(string(hdr[48:58])), &size); err != nil || size < 0 {
 			return nil, fmt.Errorf("build: %s: bad archive header", file)
 		}
-		if name == "__.PKGDEF" {
-			return data[off+60 : off+60+size], nil
+		if strings.TrimSpace(string(hdr[:16])) == "__.PKGDEF" {
+			data, err := io.ReadAll(io.NewSectionReader(f, off+60, size))
+			if err == nil && int64(len(data)) != size {
+				err = fmt.Errorf("build: %s ends too early", file)
+			}
+			return data, err
 		}
 		off += 60 + size + size%2
 	}
-	return nil, fmt.Errorf("build: %s has no export data", file)
 }
 
 // Stamp summarizes the contents of files (hgo rewrites its copies of go.mod
@@ -914,7 +1293,7 @@ func ExportData(file string) ([]byte, error) {
 func Stamp(files []string) string {
 	h := sha256.New()
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := ReadFile(f)
 		if err != nil {
 			data = []byte("-")
 		}

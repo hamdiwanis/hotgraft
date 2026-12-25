@@ -4,18 +4,26 @@
 package proto
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-// Request asks the agent to load Funcs from the object file Object, compiled
-// for package PkgPath ("main" for a main package), and redirect the host's
-// functions of the same names to them.
+// Request asks the agent to patch the program: all of it, or nothing.
+//
+// A patch of one package has it in Object, PkgPath, Funcs, Closures, Values,
+// Inits and Init. One of several has them in Packages (see Request.All). The
+// agent loads all of their code first, so that one can use what is new in
+// another, calls Inits, and then redirects all functions and sets all variables
+// at once.
 type Request struct {
 	Object  string   `json:"object"`
 	PkgPath string   `json:"pkg_path"`
@@ -23,13 +31,113 @@ type Request struct {
 	// Closures maps the closures of the code now running to their names in
 	// Object, for those that have another one: the compiler numbers them by
 	// position. "" means that nothing in Object may take over from it. Funcs
-	// has the new names.
+	// has the new names. A function whose signature changed is here too, with
+	// "", and in Funcs: that one is another function of the same name.
 	Closures map[string]string `json:"closures,omitempty"`
+	// Leave are functions of the running code that call one replaced by such a
+	// function, with that one. The patch is only good once no goroutine is in
+	// an old version of theirs. If one stays, Response.Running names it.
+	Leave map[string]string `json:"leave,omitempty"`
+	// Left are functions of the running code that no goroutine may be in, in any
+	// version, at the moment the patch takes effect. If one stays, the patch is
+	// not made, and Response.Error is what the map has for the function.
+	Left map[string]string `json:"left,omitempty"`
+	// Values are package-level variables to give the initial value that they
+	// have in Object (values.go). See Response.Values.
+	Values []Value `json:"values,omitempty"`
+	// Inits set the new variables whose initial value has to be computed. The
+	// agent calls them in this order, once, before the new code takes effect.
+	Inits []Init `json:"inits,omitempty"`
+	// Init lists packages that Object imports and the program may not have.
+	// Those that are new to it are loaded and initialized even if no function
+	// needs them: import _ "x" is there for what the init of x does.
+	Init []string `json:"init,omitempty"`
+	// Packages are the packages of a patch that has more than one. An agent
+	// older than this field would take no notice of it, so hgo patch, which
+	// can meet one, never sets it.
+	Packages []Package `json:"packages,omitempty"`
+	// Affected are the import paths of the program's packages whose code can
+	// come to run what this request patches: the patched packages, and those
+	// that import one, directly or not. If the init of a package that is new to
+	// the program calls into one, it would do so before the redirect and could
+	// keep what the old code returned, so the agent asks for a restart.
+	Affected []string `json:"affected,omitempty"`
 	// Archives are compiled packages to take code from when the patch uses
 	// something the running program never linked (a std function it never
 	// called, a package it never imported).
 	Archives []Archive `json:"archives,omitempty"`
+	// Find asks which of these symbols the process has. Such a request
+	// patches nothing.
+	Find []string `json:"find,omitempty"`
+	// Still asks which of these functions, all patched, run on in an old
+	// version. Such a request patches nothing either.
+	Still []string `json:"still,omitempty"`
+	// Main asks for Response.Main, for a patch.
+	Main bool `json:"main,omitempty"`
+	// Patched are the functions that the request patches, by full name (without
+	// a symbol's escapes). Once it is applied, the agent calls what the program
+	// registered with reload.OnPatch. PKG.init stands for a package of Init,
+	// and counts only if this request initializes it.
+	Patched []string `json:"patched,omitempty"`
+	// Linked are variables, by symbol, that the linker gives a value to
+	// (-ldflags -X). One that the program does not have needs a restart: a
+	// patch would bring it without that value.
+	Linked []string `json:"linked,omitempty"`
+	// PatchedVars are the variables that they set, likewise.
+	PatchedVars []string `json:"patched_vars,omitempty"`
+	// Test is for the program of hgo test: TestRun runs the tests, and is
+	// answered with their exit code; TestEnd lets the program exit.
+	Test string `json:"test,omitempty"`
+	// Vars are package-level variables, with their sizes, for TestRun to look
+	// at: Response.Changed has those that have changed since before the first
+	// run.
+	Vars map[string]int64 `json:"vars,omitempty"`
+	// Instance is Response.Instance of the earlier patches, if there were
+	// any. A program that is another one by now refuses the request.
+	Instance string `json:"instance,omitempty"`
+	// Debug asks for Response.Loaded.
+	Debug bool `json:"debug,omitempty"`
+	// View changes what a debugger reads. Such a request patches nothing.
+	View *View `json:"view,omitempty"`
 }
+
+// Package is what a patch changes in one package: Funcs, from the object file
+// Object, which was compiled for the package PkgPath ("main" for a main
+// package), take over from the host's functions of the same names. The fields
+// are those of Request.
+type Package struct {
+	Object   string            `json:"object"`
+	PkgPath  string            `json:"pkg_path"`
+	Funcs    []string          `json:"funcs"`
+	Closures map[string]string `json:"closures,omitempty"`
+	Values   []Value           `json:"values,omitempty"`
+	Inits    []Init            `json:"inits,omitempty"`
+	Init     []string          `json:"init,omitempty"`
+}
+
+// All returns the packages that the request patches.
+func (r Request) All() []Package {
+	if r.PkgPath == "" {
+		return r.Packages
+	}
+	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Values, r.Inits, r.Init}}, r.Packages...)
+}
+
+// View is a change of the agent's list of files with debug information.
+type View struct {
+	Files []string `json:"files"`
+	// Replace means that Files are all there is, not additions. The agent
+	// refuses it while a debugger is attached, which would keep the old ones.
+	Replace bool `json:"replace,omitempty"`
+}
+
+// The requests of hgo test, and the variable that tells the agent about them.
+// Its value ends the output of each run.
+const (
+	TestRun = "run"
+	TestEnd = "end"
+	TestEnv = "HOTGRAFT_TEST"
+)
 
 // Archive is a compiled package archive (a build-cache .a file).
 type Archive struct {
@@ -39,18 +147,77 @@ type Archive struct {
 
 // Response reports the result. Steps holds per-function details and timings.
 type Response struct {
+	// Instance tells programs with the same process id apart: one that
+	// replaces itself with exec keeps the id, and loses its patches.
+	Instance string `json:"instance,omitempty"`
+
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	// Unresolved lists symbols neither the program nor the request provides;
 	// the caller can retry with the archives of their packages.
 	Unresolved []string `json:"unresolved,omitempty"`
+	// Breakpoints lists functions that a debugger has a breakpoint in where
+	// the jump goes. The program is as it was, and the request can be sent
+	// again once they are cleared.
+	Breakpoints []string `json:"breakpoints,omitempty"`
 	// NeedsRestart means the patch can never be applied to this process, for
 	// example because it needs a package whose initialization never ran.
 	NeedsRestart bool     `json:"needs_restart,omitempty"`
-	Steps        []string `json:"steps,omitempty"`
-	Micros       int64    `json:"micros"`
-	PoolUsed     int64    `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
-	PoolSize     int64    `json:"pool_size,omitempty"`
+	Running      string   `json:"running,omitempty"` // see Request.Leave
+	Inited       []string `json:"inited,omitempty"`  // packages this patch initialized
+	// Values is the number of variables in the request that have their new
+	// value now. An agent older than Request.Values leaves it out.
+	Values int      `json:"values,omitempty"`
+	Steps  []string `json:"steps,omitempty"`
+	Micros int64    `json:"micros"`
+	// Found answers Request.Find. For a type ("type:*main.T") it has the names
+	// of the methods. Unexported ones follow the symbol prefix of their package
+	// ("example.com/app.run").
+	Found map[string][]string `json:"found,omitempty"`
+	// Still answers Request.Still, with functions that a goroutine is in an old
+	// version of, and none in the newest.
+	Still []string `json:"still,omitempty"`
+	// Main is where the main goroutine was just before the patch, from the
+	// innermost function to main.main. It is empty if that is not known.
+	Main []Frame `json:"main,omitempty"`
+	// Code is the exit code of the tests, and Changed what Request.Vars asks
+	// for, in the answer to TestRun.
+	Code     int      `json:"code,omitempty"`
+	Changed  []string `json:"changed,omitempty"`
+	PoolUsed int64    `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
+	PoolSize int64    `json:"pool_size,omitempty"`
+	// Loaded answers Request.Debug, if the patch loaded anything.
+	Loaded *Loaded `json:"loaded,omitempty"`
+	// Debugged means that a request with View.Replace was refused.
+	Debugged bool `json:"debugged,omitempty"`
+}
+
+// Loaded is where a patch's module is in memory, for debug information. The
+// names are those of symbols.
+type Loaded struct {
+	List      uint64            `json:"list"` // the agent's list of files with debug information
+	Text      uint64            `json:"text"`
+	Types     uint64            `json:"types"`
+	Funcs     map[string]uint64 `json:"funcs"`
+	TypeAddrs map[string]uint64 `json:"type_addrs,omitempty"`
+	Globals   map[string]uint64 `json:"globals,omitempty"`
+	Jumps     [][2]uint64       `json:"jumps,omitempty"` // from the old code to the new
+	// Breakpoints lists the functions with breakpoints in the code that this
+	// patch replaced: they don't stop the program any more.
+	Breakpoints []string `json:"breakpoints,omitempty"`
+}
+
+// RunRequest asks an hgo run, at its RunPath, what it runs, and with Restart to
+// build the program and start it again. The answer comes when that is done.
+type RunRequest struct {
+	Restart bool `json:"restart,omitempty"`
+}
+
+// RunResponse is the answer.
+type RunResponse struct {
+	Dir     string `json:"dir"`             // the folder of the package
+	Program int    `json:"program"`         // the process id of the program that runs, or ran last; 0 before the first one
+	Error   string `json:"error,omitempty"` // why the program was not started
 }
 
 // SocketPath is where the agent of process pid listens: a folder only the
@@ -65,10 +232,37 @@ func FailurePath(pid int) string {
 	return filepath.Join(socketDir(), fmt.Sprintf("%d.failed", pid))
 }
 
+// RunPath is where hgo run with the process id pid listens, for hgo restart.
+func RunPath(pid int) string {
+	return filepath.Join(socketDir(), fmt.Sprintf("%d.run", pid))
+}
+
+// Runs returns the process ids of the hgo run commands that have a socket. Some
+// may have been killed. SocketDir must have accepted the folder.
+func Runs() []int {
+	ents, _ := os.ReadDir(socketDir())
+	var pids []int
+	for _, e := range ents {
+		if id, ok := strings.CutSuffix(e.Name(), ".run"); ok {
+			if pid, err := strconv.Atoi(id); err == nil {
+				pids = append(pids, pid)
+			}
+		}
+	}
+	return pids
+}
+
+// CrashPath is where a program that hgo run with the process id pid started
+// writes what the runtime prints when it crashes. hgo makes the file, and removes
+// it when the program has ended.
+func CrashPath(pid int) string {
+	return filepath.Join(socketDir(), fmt.Sprintf("%d.crash", pid))
+}
+
 // Sweep removes what processes that were killed left in the socket folder:
-// sockets nobody listens on any more. hgo removes the socket of a program it
-// ran; a program started without hgo run, or an hgo that was killed itself,
-// leaves one. SocketDir must have accepted the folder.
+// sockets nobody listens on any more. hgo removes its own and the socket of a
+// program it ran; a program started without hgo run, or an hgo that was killed
+// itself, leaves one. SocketDir must have accepted the folder.
 func Sweep() {
 	dir := socketDir()
 	ents, err := os.ReadDir(dir)
@@ -76,16 +270,20 @@ func Sweep() {
 		return
 	}
 	for _, e := range ents {
-		pid, kind, _ := strings.Cut(e.Name(), ".")
-		if _, err := strconv.Atoi(pid); err != nil || kind != "sock" && kind != "failed" {
+		id, kind, _ := strings.Cut(e.Name(), ".")
+		pid, err := strconv.Atoi(id)
+		if err != nil || !slices.Contains([]string{"sock", "failed", "run", "crash"}, kind) {
 			continue
 		}
 		// A process that is just starting has a socket before it listens.
-		if fi, err := e.Info(); err != nil || time.Since(fi.ModTime()) < time.Minute {
+		if fi, err := e.Info(); err != nil || now().Sub(fi.ModTime()) < time.Minute {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		if kind == "sock" {
+		if kind == "crash" && running(pid) {
+			continue
+		}
+		if kind == "sock" || kind == "run" {
 			c, err := net.DialTimeout("unix", path, time.Second)
 			if err == nil {
 				c.Close()
@@ -97,6 +295,18 @@ func Sweep() {
 		}
 		_ = os.Remove(path)
 	}
+}
+
+var now = time.Now // tests replace it
+
+// running reports whether there is a process with that id.
+func running(pid int) bool {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false // Windows
+	}
+	defer p.Release()
+	return runtime.GOOS == "windows" || !errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
 }
 
 // socketDir is $XDG_RUNTIME_DIR/hotgraft when there is such a folder (Linux
@@ -137,4 +347,13 @@ func PrivateDir(dir string) error {
 		return fmt.Errorf("%s: %w", dir, err)
 	}
 	return nil
+}
+
+// Frame is where a goroutine is in a function: at an offset in its code. If that
+// is in a call, it is the last byte of the call; otherwise it is the instruction
+// that comes next. Old means in another version than the newest.
+type Frame struct {
+	Func   string `json:"func"`
+	Offset int    `json:"offset"`
+	Old    bool   `json:"old,omitempty"`
 }

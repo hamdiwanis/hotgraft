@@ -2,18 +2,22 @@ package build
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotgraft/internal/diff"
 )
 
 func TestSymbolPackage(t *testing.T) {
@@ -40,10 +44,66 @@ func TestSymbolPackage(t *testing.T) {
 	}
 }
 
+// go:linkname gives a function the name of another package.
+func TestLinknamePackages(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{"nothing": filepath.Join(dir, "gone.a")}
+	for _, pkg := range []string{"runtime", "internal/poll", "os/exec"} {
+		files[pkg] = filepath.Join(dir, strings.ReplaceAll(pkg, "/", "_")+".a")
+		if out, err := exec.Command("go", "build", "-buildmode=archive", "-o", files[pkg], pkg).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	for sym, want := range map[string][]string{
+		"syscall.runtime_BeforeFork":       {"runtime"},
+		"runtime/debug.setGCPercent":       {"runtime"},
+		"internal/poll.runtime_Semacquire": {"runtime"},
+		"os/exec.Command":                  nil, // its own
+		"syscall.nothing":                  nil,
+	} {
+		if got := LinknamePackages(files, []string{"main.x", sym}); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", sym, got, want)
+		}
+	}
+}
+
+func TestParseImports(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"a.go": "package p\n\nimport (\n\t\"fmt\"\n\t_ \"image/gif\"\n\t_ \"image/png\"\n)\n",
+		"b.go": "package p\n\nimport (\n\t_ `embed`\n\t_ \"fmt\"\n\t. \"image/png\"\n)\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imports, blank, err := parseImports(dir, []string{"a.go", "b.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"embed", "fmt", "image/gif", "image/png"}; !slices.Equal(imports, want) {
+		t.Errorf("imports = %v, want %v", imports, want)
+	}
+	if want := []string{"embed", "image/gif"}; !slices.Equal(blank, want) {
+		t.Errorf("only imported as _: %v, want %v", blank, want)
+	}
+}
+
 func TestLangVersion(t *testing.T) {
 	for in, want := range map[string]string{"1.21": "go1.21", "1.22.3": "go1.22", "1.27rc1": "go1.27", "": ""} {
 		if got := langVersion(in); got != want {
 			t.Errorf("langVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestExportsArchives(t *testing.T) {
+	for v, want := range map[string]bool{
+		"go1.25.14": true, "go1.27.5": true, "go1.27.5-X:jsonv2": true, "go1.27rc1": true,
+		"go1.28rc1": false, "go1.28": false, "go1.28.1-X:jsonv2": false, "go1.30.2": false, "devel go1.29-1a2b3c4": false,
+	} {
+		if got := exportsArchives(v); got != want {
+			t.Errorf("exportsArchives(%q) = %v, want %v", v, got, want)
 		}
 	}
 }
@@ -73,8 +133,8 @@ func TestExportData(t *testing.T) {
 }
 
 func TestWriteImportCfg(t *testing.T) {
-	info := &pkgInfo{importPath: "example.com/app", archives: map[string]string{
-		"fmt": "/cache/fmt.a", "example.com/store": "/cache/store.a", "example.com/app": "/cache/app.a"}}
+	info := &pkgInfo{importPath: "example.com/app", archives: &archiveSet{map[string]string{
+		"fmt": "/cache/fmt.a", "example.com/store": "/cache/store.a", "example.com/app": "/cache/app.a"}}}
 	file := filepath.Join(t.TempDir(), "importcfg")
 	if err := writeImportCfg(file, info, map[string]string{"example.com/store": "/tmp/base.o", "example.com/other": "/tmp/other.o"}); err != nil {
 		t.Fatal(err)
@@ -149,6 +209,7 @@ func TestSourceStamp(t *testing.T) {
 		{"function body", map[string]string{"a.go": strings.Replace(src, "x.N", "x.N + 1", 1)}, true},
 		{"test file", map[string]string{"b_test.go": "package a\n"}, true},
 		{"editor's lock and backup files", map[string]string{".#a.go": "x", "_a.go": "x", "a.go~": "x"}, true},
+		{"editor's files beside an embedded file", map[string]string{"static/one.txt~": "x", "static/#one.txt#": "x", "static/.one.txt.swp": "x"}, true},
 		{"file that is not embedded", map[string]string{"more.txt": "5"}, true},
 		{"contents of an embedded file", map[string]string{"static/one.txt": "11"}, true},
 		{"new import", map[string]string{"a.go": strings.Replace(src, "\t\"embed\"", "\t\"embed\"\n\t\"fmt\"", 1)}, false},
@@ -206,7 +267,7 @@ func settle(t *testing.T, dirs ...string) {
 // be under way when that returns, so the test waits for it before it removes
 // its temporary folders.
 func compileQuick(t *testing.T, b *Builder, dir, out string) (*Result, error) {
-	res, err := b.Compile(dir, out, nil, true)
+	res, err := b.Compile(context.Background(), dir, out, nil, 2)
 	if err == nil {
 		t.Cleanup(func() { res.Captures() })
 	}
@@ -305,6 +366,52 @@ func TestBuilder(t *testing.T) {
 	}
 }
 
+// Patches are compiled like the program, with -debug and without: otherwise
+// everything in the package would look changed.
+func TestDebug(t *testing.T) {
+	const pkg = "example.com/app/lib"
+	dir := module(t, map[string]string{
+		"go.mod":  "module example.com/app\n\ngo 1.25\n",
+		"main.go": "package main\n\nimport \"example.com/app/lib\"\n\nfunc main() { println(lib.F(1)()) }\n",
+		"lib/lib.go": "package lib\n\nfunc F(x int) func() int {\n\ty := x * 2\n\tz := y + 1\n\treturn func() int { return y * z }\n}\n" +
+			"\nfunc G(s string) byte { return last([]byte(s)) }\n\nfunc last(b []byte) byte { return b[len(b)-1] }\n",
+	})
+	lib := filepath.Join(dir, "lib")
+	var objects []diff.Object
+	for _, flags := range []string{DevGCFlags, "-N " + DevGCFlags} {
+		b := &Builder{Go: goBin, GCFlags: flags}
+		if _, err := b.Load(dir); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := Run(dir, nil, goBin, "build", "-gcflags=all="+flags, "-o", filepath.Join(t.TempDir(), "app"), "."); err != nil {
+			t.Fatal(err, string(out))
+		}
+		res, err := b.Compile(t.Context(), lib, t.TempDir(), nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps := res.Captures(); len(caps) != 1 {
+			t.Errorf("%s: captures = %v, want those of one closure", flags, caps)
+		}
+		patch := diff.Object{File: res.Object, Captures: res.Captures}
+		objects = append(objects, patch)
+		d, err := diff.Objects(diff.Object{File: b.linked[pkg], Captures: res.Captures}, patch, pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Changed) > 0 {
+			t.Errorf("%s: %v differ from what the program was linked from", flags, d.Changed)
+		}
+	}
+	d, err := diff.Objects(objects[0], objects[1], pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Changed) == 0 {
+		t.Error("-N changes nothing")
+	}
+}
+
 // Packages are compiled at the same time, into the same folder.
 func TestCompileParallel(t *testing.T) {
 	files := map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n"}
@@ -383,17 +490,21 @@ func TestCompileQuick(t *testing.T) {
 	write("a.go", "package quick\n\nvar hs []func() string\n\nfunc F(a, b string) {\n\tprintln(b)\n\ths = append(hs, func() string { return a })\n}\n")
 	write("b.go", "package quick\n\nfunc G(n int) func() int {\n\treturn func() int { n++; return n }\n}\n")
 	b := &Builder{Go: goBin}
-	slow, err := b.Compile(dir, t.TempDir(), nil, false)
+	slow, err := b.Compile(t.Context(), dir, t.TempDir(), nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
-	quick, err := b.Compile(dir, out, nil, true)
+	quick, err := b.Compile(t.Context(), dir, out, nil, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if caps := quick.Captures(); len(caps) != 2 || !maps.Equal(caps, slow.Captures()) {
 		t.Errorf("captures = %q, want %q", caps, slow.Captures())
+	}
+	want := []diff.Leak{{Param: 0, Name: "a", To: "heap"}} // b is only printed
+	if leaks := quick.Leaks(); !slices.Equal(leaks["F"], want) || !reflect.DeepEqual(leaks, slow.Leaks()) {
+		t.Errorf("leaks = %v, want %v", leaks, slow.Leaks())
 	}
 	for at, desc := range quick.Captures() {
 		if !strings.HasPrefix(desc, "heap ") {
@@ -408,7 +519,7 @@ func TestCompileQuick(t *testing.T) {
 
 	write("b.go", "package quick\n\nfunc G( {\n")
 	var ce *CompileError
-	if _, err := b.Compile(dir, out, nil, true); !errors.As(err, &ce) || strings.Contains(ce.Msg, out) {
+	if _, err := b.Compile(t.Context(), dir, out, nil, 2); !errors.As(err, &ce) || strings.Contains(ce.Msg, out) {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -434,26 +545,26 @@ func TestCompileWhileSaving(t *testing.T) {
 		}
 	}
 	b := &Builder{Go: filepath.Join(dir, "go")}
-	for _, quick := range []bool{true, false} {
-		res, err := b.Compile(dir, t.TempDir(), nil, quick)
+	for _, cores := range []int{2, 1} {
+		res, err := b.Compile(t.Context(), dir, t.TempDir(), nil, cores)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "next")); err == nil {
 			t.Fatal("the file was not saved during the compilation")
 		}
-		want, err := (&Builder{Go: goBin}).Compile(dir, t.TempDir(), nil, false)
+		want, err := (&Builder{Go: goBin}).Compile(t.Context(), dir, t.TempDir(), nil, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !maps.Equal(res.Captures(), want.Captures()) || len(want.Captures()) != 1 {
-			t.Errorf("quick %v: captures = %q, want %q", quick, res.Captures(), want.Captures())
+			t.Errorf("%d cores: captures = %q, want %q", cores, res.Captures(), want.Captures())
 		}
 		x, _ := os.ReadFile(res.Object)
 		if y, _ := os.ReadFile(want.Object); !bytes.Equal(x, y) {
-			t.Errorf("quick %v: the object is of the first version", quick)
+			t.Errorf("%d cores: the object is of the first version", cores)
 		}
-		// Once more, without quick.
+		// Once more, with one core.
 		if err := os.WriteFile(src, []byte(fmt.Sprintf(body, "a")), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -461,4 +572,184 @@ func TestCompileWhileSaving(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// Current tells whether a result is still of what is on disk.
+func TestCurrent(t *testing.T) {
+	const src = "package a\n\nimport \"example.com/app/b\"\n\nfunc F() int { return b.F() + 1 }\n\nfunc g(int) int\n"
+	const asm = "TEXT ·g(SB), 4, $0-16\n\tRET\n"
+	dir := module(t, map[string]string{
+		"go.mod": "module example.com/app\n\ngo 1.25\n",
+		"a/a.go": src,
+		"a/a.s":  asm,
+		"b/b.go": "package b\n\nfunc F() int { return 1 }\n",
+	})
+	a := filepath.Join(dir, "a")
+	settle(t, dir, a, filepath.Join(dir, "b"))
+	b := &Builder{Go: goBin}
+	res, err := compileQuick(t, b, a, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, file, data string
+		want             bool
+	}{
+		{"nothing", "", "", true},
+		{"saved without a change", "a/a.go", src, true},
+		{"a body", "a/a.go", strings.Replace(src, "+ 1", "+ 2", 1), false},
+		{"back", "a/a.go", src, true},
+		{"assembly", "a/a.s", asm + "\n", false},
+		{"assembly back", "a/a.s", asm, true},
+		{"a package it imports", "b/b.go", "package b\n\nfunc F() int { return 2 }\n", true}, // for the caller to see
+		{"another file", "a/b.go", "package a\n", false},
+	} {
+		if tc.file != "" {
+			write(t, dir, tc.file, tc.data)
+		}
+		if got := b.Current(res); got != tc.want {
+			t.Errorf("%s: current is %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestCompileSnapshot: while the compilers and the assembler run, the files are
+// of another version, and before and after that of the same. All that comes out
+// is of this one.
+func TestCompileSnapshot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script for the go command")
+	}
+	src := func(s, captured string) string {
+		return "package a\n\nfunc F(x, y int) func() int { println(\"" + s + "\"); return func() int { return " + captured + " } }\n\nfunc g(int) int\n"
+	}
+	asm := func(name string) string { return "TEXT ·" + name + "(SB), 4, $0-16\n\tRET\n" }
+	files := map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n", "a/a.go": src("the version", "x"), "a/a.s": asm("g")}
+	dir, keep := module(t, files), t.TempDir()
+	a := filepath.Join(dir, "a")
+	settle(t, dir, a)
+	write(t, keep, "between/a.go", src("another one", "x + y"))
+	write(t, keep, "between/a.s", asm("other"))
+	write(t, keep, "go", "#!/bin/sh\nif [ \"$1\" != tool ]; then exec "+goBin+" \"$@\"; fi\ncp "+keep+"/between/* "+a+"\n"+
+		goBin+" \"$@\"\nstatus=$?\ncp "+keep+"/same/* "+a+"\nexit $status\n")
+	write(t, keep, "same/a.go", files["a/a.go"])
+	write(t, keep, "same/a.s", files["a/a.s"])
+	if err := os.Chmod(filepath.Join(keep, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, cores := range []int{1, 2} {
+		b := &Builder{Go: filepath.Join(keep, "go")}
+		res, err := b.Compile(t.Context(), a, t.TempDir(), nil, cores)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for file, want := range map[string]string{res.Object: "the version", res.Files[0]: files["a/a.go"], filepath.Join(filepath.Dir(res.ImportCfg), "symabis"): "a.g "} {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), want) || strings.Contains(string(data), "another one") {
+				t.Errorf("%d cores: %s has the wrong version", cores, filepath.Base(file))
+			}
+		}
+		if c := fmt.Sprint(res.Captures()); !strings.Contains(c, "x") || strings.Contains(c, "y") {
+			t.Errorf("%d cores: captures %s, want x only", cores, c)
+		}
+		if !b.Current(res) || !res.Unchanged() {
+			t.Errorf("%d cores: not current", cores)
+		}
+	}
+}
+
+// When ctx ends, Compile does not wait for the compilers.
+func TestCompileCanceled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	dir := module(t, map[string]string{
+		"go.mod": "module example.com/app\n\ngo 1.25\n",
+		"a.go":   "package app\n",
+	})
+	tools := t.TempDir()
+	started, goCmd := filepath.Join(tools, "started"), filepath.Join(tools, "go")
+	if err := os.WriteFile(goCmd, []byte("#!/bin/sh\n[ \"$2\" = compile ] && echo >> '"+started+"' && exec sleep 60\nexec \""+goBin+"\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	b := &Builder{Go: goCmd}
+	for _, cores := range []int{1, 2} {
+		os.Remove(started)
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			defer cancel()
+			for range 3000 {
+				if data, _ := os.ReadFile(started); len(data) == cores {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		t0 := time.Now()
+		if res, err := b.Compile(ctx, dir, t.TempDir(), nil, cores); res != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("%d cores: %v, %v", cores, res, err)
+		}
+		if d := time.Since(t0); d > 25*time.Second {
+			t.Errorf("%d cores: it took %v", cores, d)
+		}
+	}
+}
+
+// With Refresh, what all packages share is looked up once. A change of go.mod
+// that alters no dependency makes one go list do for all.
+func TestRefresh(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	files := map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n", "main.go": "package main\n\nimport (\n"}
+	var dirs []string
+	for _, n := range []string{"a", "b", "c", "d"} {
+		files[n+"/"+n+".go"] = "package " + n + "\n\nimport _ \"strings\"\n"
+		files["main.go"] += "\t_ \"example.com/app/" + n + "\"\n"
+		dirs = append(dirs, n)
+	}
+	files["main.go"] += ")\n\nfunc main() {}\n"
+	dir := module(t, files)
+	for i, n := range dirs {
+		dirs[i] = filepath.Join(dir, n)
+	}
+	tools := t.TempDir()
+	lists, goCmd := filepath.Join(tools, "lists"), filepath.Join(tools, "go")
+	if err := os.WriteFile(goCmd, []byte("#!/bin/sh\n[ \"$1\" = list ] && echo >> '"+lists+"'\nexec \""+goBin+"\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settle(t, append(dirs, dir)...)
+	b := &Builder{Go: goCmd}
+	if _, err := b.Load(dir); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(name string, want int) {
+		t.Helper()
+		os.Remove(lists)
+		var wg sync.WaitGroup
+		for _, d := range dirs {
+			wg.Go(func() {
+				if imports, err := b.Imports(d); err != nil || !slices.Equal(imports, []string{"strings"}) {
+					t.Errorf("%s: %v, %v", name, imports, err)
+				}
+			})
+		}
+		wg.Wait()
+		// From Go 1.28 on, one question to go list is several commands.
+		if data, _ := os.ReadFile(lists); len(data) > 0 != (want > 0) || exportsArchives(runtime.Version()) && len(data) != want {
+			t.Errorf("%s: go list ran %d times, want %d", name, len(data), want)
+		}
+	}
+	ask("nothing changed", 0)
+	b.Refresh()
+	ask("nothing changed", 0)
+	write(t, dir, "go.mod", files["go.mod"]+"\n// a comment\n")
+	ask("before Refresh", 0)
+	b.Refresh()
+	ask("go.mod changed", 1)
+	b.Refresh()
+	ask("after that", 0)
 }
