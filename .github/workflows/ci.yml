@@ -39,6 +39,13 @@ jobs:
       - run: go version && go env GOOS GOARCH
       - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
       - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
+      # TestDebugger needs Delve, and the right to attach to a program that is
+      # not its child.
+      - if: matrix.os == 'ubuntu-latest' && matrix.go == '1.27.x'
+        run: |
+          go install github.com/go-delve/delve/cmd/dlv@v1.28.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          sudo sysctl kernel.yama.ptrace_scope=0
       - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
