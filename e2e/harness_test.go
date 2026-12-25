@@ -189,7 +189,8 @@ func startCmd(t *testing.T, cmd *exec.Cmd, moduleDir, pkg, addr string, stop fun
 		close(s.lines)
 	}()
 	t.Cleanup(s.stop)
-	if _, ok := s.Wait(watchingLine, 3*time.Minute); !ok {
+	// With an empty build cache or -a, this compiles the standard library.
+	if _, ok := s.Wait(watchingLine, 10*time.Minute); !ok {
 		t.Fatalf("program did not start:\n%s", s.Log())
 	}
 	s.waitServing()
