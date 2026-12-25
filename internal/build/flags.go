@@ -48,42 +48,41 @@ func shellQuote(s string) string {
 }
 
 // sourceNames are the names that the compiled code has for its source files,
-// in stack traces and for runtime.Caller. They differ from where the files are
-// with -trimpath, and for files of the user's overlay.
+// in stack traces and for runtime.Caller. The compiler gets copies of them. With
+// -trimpath the names are not paths, and the contents of files of the user's
+// overlay are elsewhere.
 type sourceNames struct {
-	dir     string            // of the package, as in the names
 	names   map[string]string // by the path of the file with the contents
 	paths   map[string]string // where the user sees that file, by name
-	rewrite string            // the compiler's -trimpath flag; "" if nothing differs
+	overlay map[string]string // the file with the contents, by path of the copy, if it is elsewhere
+	copies  string            // the folder with the copies
+	dir     string            // and that of the package
+	rewrite string            // the compiler's -trimpath flag
 }
 
 // sourceNames returns the names of the package's Go files, which are what go
-// build gives them.
-func (b *Builder) sourceNames(info *pkgInfo) sourceNames {
-	n := sourceNames{dir: info.dir, names: map[string]string{}, paths: map[string]string{}}
+// build gives them. The compiler gets the copies in the folder copies.
+func (b *Builder) sourceNames(info *pkgInfo, copies string) sourceNames {
+	n := sourceNames{names: map[string]string{}, paths: map[string]string{}, overlay: map[string]string{}, copies: copies, dir: info.dir}
+	dir := info.dir // in the names
 	if b.Flags.Trimpath {
-		n.dir = info.importPath
+		dir = info.importPath
+		n.rewrite = info.dir + "=>" + dir + ";" // for //line comments
 	}
+	n.rewrite = copies + "=>" + dir + ";" + n.rewrite
 	for _, f := range info.goFiles {
-		path := filepath.Join(info.dir, f)
-		name := filepath.Join(n.dir, f)
+		path, name := filepath.Join(info.dir, f), filepath.ToSlash(filepath.Join(dir, f))
 		actual := FS.Actual(path)
-		n.names[actual], n.paths[filepath.ToSlash(name)] = filepath.ToSlash(name), path
+		n.names[actual], n.paths[name] = name, path
 		if actual != path {
-			n.rewrite += actual + "=>" + name + ";"
+			n.overlay[filepath.Join(copies, f)] = actual
 		}
-	}
-	if b.Flags.Trimpath {
-		n.rewrite += info.dir + "=>" + n.dir + ";"
 	}
 	return n
 }
 
 // flags are the compiler's flags for the names.
 func (n sourceNames) flags() []string {
-	if n.rewrite == "" {
-		return nil
-	}
 	return []string{"-trimpath", n.rewrite}
 }
 
@@ -96,12 +95,13 @@ func (n sourceNames) named(sources map[string][]byte) map[string][]byte {
 	return out
 }
 
-// located puts the paths of the files in the place of their names in the
-// compiler's messages.
+// located puts the paths of the files in the place of their names, and of the
+// copies, in the compiler's messages.
 func (n sourceNames) located(msg string) string {
-	if n.rewrite == "" {
-		return msg
+	for c, actual := range n.overlay {
+		msg = strings.ReplaceAll(msg, c+":", actual+":")
 	}
+	msg = strings.ReplaceAll(msg, n.copies+string(filepath.Separator), n.dir+string(filepath.Separator))
 	return sourcePos.ReplaceAllStringFunc(msg, func(s string) string {
 		m := sourcePos.FindStringSubmatch(s)
 		if path, ok := n.paths[m[2]]; ok {

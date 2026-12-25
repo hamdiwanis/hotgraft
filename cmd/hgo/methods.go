@@ -32,6 +32,15 @@ type methodSet struct {
 	Seen diff.Methods // all it has had
 }
 
+// with returns the method sets with those that edits change. m stays as it is.
+func (m methodSets) with(edits []edit) methodSets {
+	m.types = maps.Clone(m.types)
+	for _, e := range edits {
+		m.add(e.d.Methods)
+	}
+	return m
+}
+
 // add records the method sets that a save changes.
 func (m *methodSets) add(changes map[string]diff.MethodSets) {
 	for typ, c := range changes {

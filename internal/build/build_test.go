@@ -572,3 +572,90 @@ func TestCompileWhileSaving(t *testing.T) {
 		}
 	}
 }
+
+// Current tells whether a result is still of what is on disk.
+func TestCurrent(t *testing.T) {
+	const src = "package a\n\nimport \"example.com/app/b\"\n\nfunc F() int { return b.F() + 1 }\n\nfunc g(int) int\n"
+	const asm = "TEXT ·g(SB), 4, $0-16\n\tRET\n"
+	dir := module(t, map[string]string{
+		"go.mod": "module example.com/app\n\ngo 1.25\n",
+		"a/a.go": src,
+		"a/a.s":  asm,
+		"b/b.go": "package b\n\nfunc F() int { return 1 }\n",
+	})
+	a := filepath.Join(dir, "a")
+	settle(t, dir, a, filepath.Join(dir, "b"))
+	b := &Builder{Go: goBin}
+	res, err := compileQuick(t, b, a, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, file, data string
+		want             bool
+	}{
+		{"nothing", "", "", true},
+		{"saved without a change", "a/a.go", src, true},
+		{"a body", "a/a.go", strings.Replace(src, "+ 1", "+ 2", 1), false},
+		{"back", "a/a.go", src, true},
+		{"assembly", "a/a.s", asm + "\n", false},
+		{"assembly back", "a/a.s", asm, true},
+		{"a package it imports", "b/b.go", "package b\n\nfunc F() int { return 2 }\n", true}, // for the caller to see
+		{"another file", "a/b.go", "package a\n", false},
+	} {
+		if tc.file != "" {
+			write(t, dir, tc.file, tc.data)
+		}
+		if got := b.Current(res); got != tc.want {
+			t.Errorf("%s: current is %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestCompileSnapshot: while the compilers and the assembler run, the files are
+// of another version, and before and after that of the same. All that comes out
+// is of this one.
+func TestCompileSnapshot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script for the go command")
+	}
+	src := func(s, captured string) string {
+		return "package a\n\nfunc F(x, y int) func() int { println(\"" + s + "\"); return func() int { return " + captured + " } }\n\nfunc g(int) int\n"
+	}
+	asm := func(name string) string { return "TEXT ·" + name + "(SB), 4, $0-16\n\tRET\n" }
+	files := map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n", "a/a.go": src("the version", "x"), "a/a.s": asm("g")}
+	dir, keep := module(t, files), t.TempDir()
+	a := filepath.Join(dir, "a")
+	settle(t, dir, a)
+	write(t, keep, "between/a.go", src("another one", "x + y"))
+	write(t, keep, "between/a.s", asm("other"))
+	write(t, keep, "go", "#!/bin/sh\nif [ \"$1\" != tool ]; then exec "+goBin+" \"$@\"; fi\ncp "+keep+"/between/* "+a+"\n"+
+		goBin+" \"$@\"\nstatus=$?\ncp "+keep+"/same/* "+a+"\nexit $status\n")
+	write(t, keep, "same/a.go", files["a/a.go"])
+	write(t, keep, "same/a.s", files["a/a.s"])
+	if err := os.Chmod(filepath.Join(keep, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, quick := range []bool{false, true} {
+		b := &Builder{Go: filepath.Join(keep, "go")}
+		res, err := b.Compile(a, t.TempDir(), nil, quick)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for file, want := range map[string]string{res.Object: "the version", res.Files[0]: files["a/a.go"], filepath.Join(filepath.Dir(res.ImportCfg), "symabis"): "a.g "} {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), want) || strings.Contains(string(data), "another one") {
+				t.Errorf("quick %v: %s has the wrong version", quick, filepath.Base(file))
+			}
+		}
+		if c := fmt.Sprint(res.Captures()); !strings.Contains(c, "x") || strings.Contains(c, "y") {
+			t.Errorf("quick %v: captures %s, want x only", quick, c)
+		}
+		if !b.Current(res) || !res.Unchanged() {
+			t.Errorf("quick %v: not current", quick)
+		}
+	}
+}

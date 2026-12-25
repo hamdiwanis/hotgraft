@@ -2,24 +2,27 @@ package build
 
 import (
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 )
 
 func TestSourceNames(t *testing.T) {
-	dir, away := t.TempDir(), t.TempDir()
+	dir, away, copies := t.TempDir(), t.TempDir(), t.TempDir()
 	a, b, other := filepath.Join(dir, "a.go"), filepath.Join(dir, "b.go"), filepath.Join(away, "other.txt")
 	info := &pkgInfo{dir: dir, importPath: "example.com/x", goFiles: []string{"a.go", "b.go"}}
 	plain, trimmed := &Builder{}, &Builder{Flags: Flags{Trimpath: true}}
 	slash := filepath.ToSlash
 
-	if n := plain.sourceNames(info); n.flags() != nil || n.names[a] != slash(a) || n.located(a+":1:2: x") != a+":1:2: x" {
+	n := plain.sourceNames(info, copies)
+	if got := n.flags(); !slices.Equal(got, []string{"-trimpath", copies + "=>" + dir + ";"}) || n.names[a] != slash(a) {
 		t.Errorf("without flags: %+v", n)
 	}
-	n := trimmed.sourceNames(info)
-	if got := n.flags(); !slices.Equal(got, []string{"-trimpath", dir + "=>example.com" + string(filepath.Separator) + "x;"}) && runtime.GOOS != "windows" {
+	if got, want := n.located(filepath.Join(copies, "a.go")+":1:2: x\n"+a+":3: y"), a+":1:2: x\n"+a+":3: y"; got != want {
+		t.Errorf("located:\n%s\nwant:\n%s", got, want)
+	}
+	n = trimmed.sourceNames(info, copies)
+	if got := n.flags(); !slices.Equal(got, []string{"-trimpath", copies + "=>example.com/x;" + dir + "=>example.com/x;"}) {
 		t.Errorf("-trimpath: %q", got)
 	}
 	if n.names[a] != "example.com/x/a.go" || n.names[b] != "example.com/x/b.go" {
@@ -31,17 +34,17 @@ func TestSourceNames(t *testing.T) {
 	}
 
 	useOverlay(t, map[string]string{b: other})
-	n = plain.sourceNames(info)
-	if got := n.flags(); !slices.Equal(got, []string{"-trimpath", other + "=>" + b + ";"}) {
-		t.Errorf("overlay: %q", got)
-	}
+	n = plain.sourceNames(info, copies)
 	if n.names[a] != slash(a) || n.names[other] != slash(b) {
 		t.Errorf("overlay: names %v", n.names)
 	}
 	if got := n.named(map[string][]byte{a: []byte("A"), other: []byte("B")}); string(got[slash(a)]) != "A" || string(got[slash(b)]) != "B" {
 		t.Errorf("overlay: contents %v", got)
 	}
-	if n = trimmed.sourceNames(info); n.names[other] != "example.com/x/b.go" || !strings.HasPrefix(n.rewrite, other+"=>") {
+	if got, want := n.located(filepath.Join(copies, "a.go")+":1: x\n"+filepath.Join(copies, "b.go")+":2: y"), a+":1: x\n"+other+":2: y"; got != want {
+		t.Errorf("overlay: located:\n%s\nwant:\n%s", got, want)
+	}
+	if n = trimmed.sourceNames(info, copies); n.names[other] != "example.com/x/b.go" {
 		t.Errorf("both: %+v", n)
 	}
 }

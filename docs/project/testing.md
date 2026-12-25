@@ -45,6 +45,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestSignaturePackages` | Two signatures change in one save, with callers in other packages, under load. So does that of a method that a type of another package has by embedding. A loop in another package restarts. |
 | `TestManyPackages` | A constant that 20 packages use changes five times, while clients send requests and goroutines call all 20 in a loop: none gets old code after new. |
 | `TestOneOfTwo` | Saves of three packages of which one doesn't compile change nothing until it does. |
+| `TestSaveWhileCompiling` | Two packages are saved while an older version of one compiles: the program gets both or none, and hgo reports no mistake that was put right meanwhile. A version that is only there while the compiler runs never gets into the program. A program that writes source files all the time doesn't keep others from being patched. |
 | `TestOldGoLine` | A `go 1.21` module keeps one loop variable per loop, before and after a patch. |
 | `TestClosures` | Closures made at startup run their new code, also after others were put before them or removed, or keep the old if they capture other variables. |
 | `TestGenerics` | A generic function used by another package patches there; one that needs to know more about its type parameters restarts. |

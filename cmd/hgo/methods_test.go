@@ -91,3 +91,20 @@ func TestInterfaces(t *testing.T) {
 		}
 	}
 }
+
+// What a save does to method sets counts only once it is patched in.
+func TestMethodSetsWith(t *testing.T) {
+	str, name := diff.Methods{"String": "func() string"}, diff.Methods{"Name": "func() string"}
+	change := func(old, new diff.Methods) []edit {
+		return []edit{{&compiled{}, &diff.Result{Methods: map[string]diff.MethodSets{"main.T": {Old: old, New: new}}}}}
+	}
+	var none methodSets
+	first := none.with(change(diff.Methods{}, str))
+	second := first.with(change(str, name))
+	if len(none.types) != 0 || !maps.Equal(first.types["main.T"].Now, str) || !maps.Equal(first.types["main.T"].Seen, str) {
+		t.Errorf("a later save changed what was there: %v, %v", none, first)
+	}
+	if got := second.types["main.T"]; !maps.Equal(got.Now, name) || len(got.Seen) != 2 {
+		t.Errorf("got %v", got)
+	}
+}

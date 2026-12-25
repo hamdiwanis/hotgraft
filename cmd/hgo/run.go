@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -90,7 +92,7 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], flags: flags, tmp: tmp, bin: bin, sigs: sigs,
+	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], flags: flags, poll: *poll, tmp: tmp, bin: bin, sigs: sigs,
 		outlives: *jsonOut || isTerminal(uintptr(syscall.Stdin)) || isTerminal(uintptr(syscall.Stderr))}
 	// Catch signals before starting the program: a program started while
 	// hgo still ignores SIGINT (as a background job of a script does) would
@@ -144,33 +146,13 @@ func runCmd(args []string) error {
 			continue
 		}
 		cur := r.watch.snapshot(r.dirs)
-		if !r.lookAtEmbeds(*poll) && maps.Equal(cur, r.seen) {
+		if !r.lookAtEmbeds(r.poll) && maps.Equal(cur, r.seen) {
 			continue
 		}
-		// Wait until the files stop changing: an editor (or a script) that
-		// truncates and then writes would otherwise be seen mid-save.
-		for {
-			time.Sleep(r.embeds.settle(*poll))
-			next := r.watch.snapshot(r.dirs)
-			if !(r.lookAtEmbeds(*poll) && r.embeds.refresh()) && maps.Equal(next, cur) {
-				break
-			}
-			cur = next
-		}
-		select {
-		case <-r.exited():
+		changed, ended := r.settle(cur, 3*time.Second)
+		if ended {
 			continue // that comes first: what the program wrote before is not a save
-		default:
 		}
-		var changed []string
-		for _, d := range r.dirs {
-			if cur[d] != r.seen[d] {
-				changed = append(changed, d)
-			}
-		}
-		// What is compiled next is at least as new as this. A save made
-		// meanwhile differs from it, so the next look finds it.
-		r.seen = cur
 		if r.app == nil {
 			// The last build failed, or the program crashed: try again with
 			// this save.
@@ -184,7 +166,7 @@ func runCmd(args []string) error {
 			continue
 		}
 		if r.dev.overlay.changed() {
-			r.restartNow("overlay changed: " + relDir(r.dev.overlay.file))
+			r.restartNow(r.dev.overlay.why())
 			continue
 		}
 		moved, same := r.embeds.compare()
@@ -219,12 +201,46 @@ func packageDir(goBin, arg string, flags []string) (string, error) {
 	return "", fmt.Errorf("%s names more than one package", arg)
 }
 
-// patch patches the packages in dirs, recompiling the packages that import
-// one whose API changed, or restarts the program if a change cannot be
-// patched. So does a change of an embedded file. The packages are patched all
-// at once. Nothing is patched, and the program keeps running, unless every
-// package compiles; packages that did not compile are tried again with the next
-// save.
+// settle waits until the files stop changing, of which cur is the state: an
+// editor (or a script) that truncates and then writes would otherwise be seen
+// mid-save. It returns the packages that changed and takes their state for
+// seen. After limit it goes on anyway: something may write all the time. ended
+// means that the program has ended meanwhile; then it does neither.
+func (r *runner) settle(cur map[string]string, limit time.Duration) (changed []string, ended bool) {
+	for t0 := time.Now(); ; {
+		time.Sleep(r.embeds.settle(r.poll))
+		next := r.watch.snapshot(r.dirs)
+		same := !(r.lookAtEmbeds(r.poll) && r.embeds.refresh()) && maps.Equal(next, cur)
+		cur = next
+		if same || time.Since(t0) > limit {
+			break
+		}
+	}
+	select {
+	case <-r.exited():
+		return nil, true
+	default:
+	}
+	changed = r.differing(cur)
+	// What is compiled next is at least as new as this. A save made
+	// meanwhile differs from it, so the next look finds it.
+	r.seen = cur
+	return changed, false
+}
+
+// differing returns the packages whose state in cur is not the one in r.seen.
+func (r *runner) differing(cur map[string]string) []string {
+	return slices.DeleteFunc(slices.Clone(r.dirs), func(d string) bool { return cur[d] == r.seen[d] })
+}
+
+// patch compiles the packages in dirs, which were saved, those that wait since
+// an earlier save, and those that have to be compiled again because of them.
+// Then it patches the program with all of them at once, or restarts it.
+//
+// The compiler reads the files one after another while others may be saved. If
+// that happens, the code compiled may be old here and new there, a mix that
+// was never on disk, and whatever is wrong with it may be put right already.
+// So nothing comes of it, not even an error message: patch starts over.
 func (r *runner) patch(dirs []string) {
 	t0 := time.Now()
 	for _, d := range dirs {
@@ -235,11 +251,11 @@ func (r *runner) patch(dirs []string) {
 		failed(err)
 		return
 	}
-	var all []*compiled
+	w := &work{out: out, done: map[string]*compiled{}}
 	defer func() {
 		// By now the patch is live. The report about its closures may still
 		// be under way, and needs the files.
-		for _, c := range all {
+		for _, c := range w.all {
 			c.res.Captures()
 		}
 		if !r.flags.on("work") {
@@ -247,42 +263,178 @@ func (r *runner) patch(dirs []string) {
 		}
 	}()
 
-	// Compile dependencies first, against the code now running: the archives
-	// go list reported may predate the program's own packages' last changes.
-	overrides := map[string]string{}
-	for _, s := range r.sessions {
-		if !s.cgo && s.importPath != "" {
-			overrides[s.importPath] = s.base
+	var edits []edit
+	var methods methodSets
+	try := 1
+	for ; ; try++ {
+		edits, err = r.compile(w)
+		if err == nil {
+			methods = r.methods.with(edits)
+			k := known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: w.objects, linked: r.builder.Linked, all: true, interrupts: r.sigs}
+			if err = methods.check(k); err == nil {
+				err = r.signatures.check(w.replaced, &methods, k, edits)
+			}
+			if err != nil {
+				err = &refusedError{err}
+			}
+			r.methods.dynamic = methods.dynamic
+			if errors.As(err, new(interrupted)) {
+				r.refused(err)
+				return
+			}
+		}
+		if len(r.sigs) > 0 || r.gone(0) {
+			return // a signal ends hgo
+		}
+		changed := r.savedSince(w)
+		if len(changed) == 0 && !r.embeds.dirty {
+			break
+		}
+		// Something may write files all the time. If it is in one package
+		// only, what was compiled is what was on disk when that one was.
+		if try >= 3 && len(changed) <= 1 {
+			break
+		}
+		if try == 10 {
+			warn("files change all the time in %s: the patch may have an old version of one with a new one of another", names(r.importPaths(changed)))
+			break
+		}
+		saved, ended := r.settle(r.watch.snapshot(r.dirs), time.Second)
+		for _, d := range saved {
+			r.pending[d] = true
+		}
+		if ended {
+			r.gone(0)
+			return
+		}
+		if r.dev.overlay.changed() {
+			err = needsRestart(r.dev.overlay.why())
+			break
+		}
+		moved, _ := r.embeds.compare()
+		for _, d := range moved {
+			r.pending[d] = true
 		}
 	}
-	if !r.discover(t0) {
+
+	var patched []string
+	if err == nil {
+		if patched, err = apply(edits, r.affected(edits), w.left); err != nil {
+			err = &refusedError{err}
+		}
+	}
+	if err == nil && try > 1 {
+		details("files were saved while hgo compiled: it started over")
+	}
+	var no *refusedError
+	switch {
+	case errors.As(err, &no):
+		r.refused(err)
+		return
+	case errors.Is(err, errNeedsRestart):
+		r.restartNow(reasons(err)...)
+		return
+	case err != nil:
+		failed(err)
+		return // keep r.pending: try again with the next save
+	}
+	r.methods = methods
+	clear(r.pending)
+	var old []string
+	for _, e := range edits {
+		old = append(old, e.d.Kept...)
+		r.embeds.patched(e.c.s.dir, r.builder.Embeds(e.c.s.dir), e.c.began)
+	}
+	r.signatures.patched(w.replaced, edits)
+	// An instance of a generic function is in every package using it.
+	old = sortedOnce(old)
+	if len(patched) == 0 {
+		idle("saved, no function bodies changed")
+		emit("unchanged", noDetails{})
 		return
 	}
+	took := time.Since(t0)
+	done("patched %s · %s", names(patched), ms(took))
+	kept(old)
+	emit("patched", patchedEvent{fullNames(patched), float64(took.Microseconds()) / 1000, fullNames(old)})
+	r.hook.live(change{pid: r.app.cmd.Process.Pid, funcs: patched})
+}
+
+// refusedError is an error for runner.refused.
+type refusedError struct{ error }
+
+func (e *refusedError) Unwrap() error { return e.error }
+
+// work is what patch has compiled so far.
+type work struct {
+	out     string               // a temporary folder
+	all     []*compiled          // everything, also what is out of date by now
+	done    map[string]*compiled // the newest of each package, by directory
+	objects map[string]string    // the code to compile against and to patch, by import path
+	// replaced is what the packages that compile returned replace, and left
+	// the functions that must not be running then (escapes).
+	replaced *diff.Replaced
+	left     map[string]string
+}
+
+// compile compiles the packages in r.pending and those that depend on them,
+// and compares them with the running code. What w has is used again if it is
+// still right. The error is a restartError if the program has to restart.
+// Nothing changes for the program yet.
+func (r *runner) compile(w *work) ([]edit, error) {
+	if err := r.discover(time.Now()); err != nil {
+		return nil, err
+	}
 	r.embeds.resolve(r.builder)
+	// Compile dependencies first, against the code now running: the archives
+	// go list reported may predate the program's own packages' last changes.
+	w.objects = map[string]string{}
+	for _, s := range r.sessions {
+		if !s.cgo && s.importPath != "" {
+			w.objects[s.importPath] = s.base
+		}
+	}
 	todo := maps.Clone(r.pending)
 	stale := map[string]bool{} // imports, directly or not, a package whose API changed
+	apis := map[string]string{}
+	var all []*compiled
 	for _, d := range r.order() {
+		s := r.sessions[d]
+		against := r.against(s, apis)
+		apis[s.importPath] = s.api + against
 		if !todo[d] {
 			continue
 		}
-		s := r.sessions[d]
 		if s.cgo && len(r.embeds.why) > 0 {
 			continue // restarts for that
 		}
 		if s.cgo {
-			r.restartNow(path.Base(s.importPath) + " uses cgo, which cannot be patched")
-			return
+			return nil, needsRestart(path.Base(s.importPath) + " uses cgo, which cannot be patched")
 		}
-		c, err := s.compile(out, overrides, true)
-		if errors.Is(err, build.ErrCgo) {
-			r.restartNow(path.Base(s.importPath) + " uses cgo, which cannot be patched")
-			return
+		c := w.done[d]
+		if c == nil || c.against != against || c.outdated(w.objects) || !r.builder.Current(c.res) {
+			var err error
+			c, err = s.compile(w.out, w.objects, true)
+			if errors.Is(err, build.ErrCgo) {
+				err = needsRestart(path.Base(s.importPath) + " uses cgo, which cannot be patched")
+			}
+			if err != nil {
+				return nil, err
+			}
+			c.against, c.deps = against, map[string]string{}
+			for _, imp := range s.imports {
+				if o, ok := w.objects[imp]; ok {
+					c.deps[imp] = o
+				}
+			}
+			w.all, w.done[d] = append(w.all, c), c
 		}
-		if err != nil {
-			failed(err)
-			return // keep r.pending: try again with the next save
+		w.objects[c.res.ImportPath] = c.res.Object
+		apis[c.res.ImportPath] = c.api + against
+		if s.added {
+			// Importers know from the object whether it has an init.
+			apis[c.res.ImportPath] += c.res.Object
 		}
-		overrides[c.res.ImportPath] = c.res.Object
 		c.same = !r.pending[d] && !stale[d]
 		if c.api != s.api || stale[d] {
 			// Importers compiled the old constants, types or generic code,
@@ -299,26 +451,19 @@ func (r *runner) patch(dirs []string) {
 		all = append(all, c)
 	}
 	if len(r.embeds.why) > 0 {
-		r.restartNow()
-		return
+		return nil, needsRestart()
 	}
 
-	replaced, err := r.signatures.replace(r.sessions, all)
-	if err != nil {
-		failed(err)
-		return
+	var err error
+	if w.replaced, err = r.signatures.replace(r.sessions, all); err != nil {
+		return nil, err
 	}
 	edits := make([]edit, len(all))
 	renamed := map[string]bool{}
 	for i, c := range all {
 		d, err := c.s.check(c)
-		if errors.Is(err, errNeedsRestart) {
-			r.restartNow(reasons(err)...)
-			return
-		}
 		if err != nil {
-			failed(err)
-			return
+			return nil, err
 		}
 		// Every package that uses an instance of a generic function has a
 		// copy of it, but its closures get their new names once.
@@ -333,53 +478,90 @@ func (r *runner) patch(dirs []string) {
 	for _, s := range r.sessions {
 		remains = append(remains, s.remains)
 	}
-	left, why := escapes(edits, remains)
-	if len(why) > 0 {
-		r.restartNow(why...)
-		return
+	var why []string
+	if w.left, why = escapes(edits, remains); len(why) > 0 {
+		return nil, needsRestart(why...)
 	}
-	for _, e := range edits {
-		r.methods.add(e.d.Methods)
+	return edits, nil
+}
+
+// outdated reports whether c was compiled against a package that tells its
+// importers less now that its object is the one in objects. against does not
+// cover that.
+func (c *compiled) outdated(objects map[string]string) bool {
+	for imp, was := range c.deps {
+		if now := objects[imp]; now != was && weaker(was, now) {
+			return true
+		}
 	}
-	k := known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: overrides, linked: r.builder.Linked, all: true, interrupts: r.sigs}
-	if err = r.methods.check(k); err == nil {
-		err = r.signatures.check(replaced, &r.methods, k, all)
+	return false
+}
+
+// against sums up what a package is compiled against: the program's own
+// packages it imports, as they are in apis, by import path.
+func (r *runner) against(s *session, apis map[string]string) string {
+	h := sha256.New()
+	for _, imp := range s.imports {
+		if api, ok := apis[imp]; ok {
+			fmt.Fprintf(h, "%s %s\n", imp, api)
+		}
 	}
-	if err != nil {
-		r.refused(err)
-		return
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// savedSince returns the packages that were saved since r.seen, when w was
+// compiled. A save that changes nothing, or that the compiler has read
+// already, doesn't count.
+func (r *runner) savedSince(w *work) []string {
+	r.lookAtEmbeds(r.poll)
+	cur := r.watch.snapshot(r.dirs)
+	for d, c := range w.done {
+		if !c.res.Unchanged() {
+			r.seen[d] = "changed" // also if the file is as old as before
+		}
 	}
-	patched, err := apply(edits, r.affected(all), left)
-	if err != nil {
-		r.refused(err)
-		return
+	return slices.DeleteFunc(r.differing(cur), func(d string) bool {
+		c := w.done[d]
+		if c == nil || !r.builder.Current(c.res) {
+			return false
+		}
+		r.seen[d] = cur[d]
+		return true
+	})
+}
+
+// importPaths returns the import paths of the packages in dirs.
+func (r *runner) importPaths(dirs []string) []string {
+	var out []string
+	for _, d := range dirs {
+		out = append(out, r.sessions[d].importPath)
 	}
-	var old []string
-	for _, e := range edits {
-		old = append(old, e.d.Kept...)
-	}
-	r.signatures.patched(replaced, edits)
-	// An instance of a generic function is in every package using it.
-	old = sortedOnce(old)
-	clear(r.pending)
-	for _, c := range all {
-		r.embeds.patched(c.s.dir, r.builder.Embeds(c.s.dir), t0)
-	}
-	if len(patched) == 0 {
-		idle("saved, no function bodies changed")
-		emit("unchanged", noDetails{})
-		return
-	}
-	took := time.Since(t0)
-	done("patched %s · %s", names(patched), ms(took))
-	kept(old)
-	emit("patched", patchedEvent{fullNames(patched), float64(took.Microseconds()) / 1000, fullNames(old)})
-	r.hook.live(change{pid: r.app.cmd.Process.Pid, funcs: patched})
+	return out
 }
 
 // sortedOnce returns the strings sorted, each once.
 func sortedOnce(list []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(list)))
+}
+
+// gone reports whether the program has ended, or does within wait. If it
+// crashed, hgo starts it again: with the save that it was to be patched with.
+func (r *runner) gone(wait time.Duration) bool {
+	select {
+	case <-r.exited():
+	default:
+		select {
+		case <-r.exited():
+		case <-time.After(wait):
+			return false
+		}
+	}
+	if r.crashed() {
+		if err := r.start(); err != nil {
+			r.failed(err)
+		}
+	}
+	return true
 }
 
 // refused deals with a patch that the agent did not apply because of err. It
@@ -398,15 +580,8 @@ func (r *runner) refused(err error) {
 		why := reasons(err)
 		if why == nil {
 			why = []string{err.Error()}
-			select { // the agent may be gone with the program
-			case <-r.exited():
-				if r.crashed() {
-					if err := r.start(); err != nil {
-						r.failed(err)
-					}
-				}
+			if r.gone(moment) { // and the agent with it
 				return
-			case <-time.After(moment):
 			}
 		}
 		r.restartNow(why...)
@@ -415,10 +590,10 @@ func (r *runner) refused(err error) {
 
 // discover finds the packages of the program's own that the pending ones
 // import for the first time, and starts to watch them. The code in them is
-// new to the program: it is loaded when a patch uses it. discover returns
-// false if there is nothing to patch now. t0 is when patching began.
-func (r *runner) discover(t0 time.Time) bool {
-	look := func(added bool) bool {
+// new to the program: it is loaded when a patch uses it. t0 is when hgo began
+// to look. The error is a restartError if the program has to restart.
+func (r *runner) discover(t0 time.Time) error {
+	look := func(added bool) error {
 		for _, d := range slices.Sorted(maps.Keys(r.pending)) {
 			if r.sessions[d].added != added {
 				continue
@@ -428,36 +603,33 @@ func (r *runner) discover(t0 time.Time) bool {
 				var deps *build.DepsChanged
 				switch {
 				case errors.As(err, &deps):
-					r.restartNow("dependency changed: " + strings.Join(deps.Packages, ", "))
+					return needsRestart("dependency changed: " + strings.Join(deps.Packages, ", "))
 				case r.dev.changed() || r.dev.completed(d):
 					// go get, for one: the program's build knows nothing of it.
-					r.restartNow("go.mod changed")
-				default:
-					// The mistake can be in a new one. Its files may have
-					// been saved again since the compiler read them.
-					own, patterns := r.imported(d)
-					r.add(own)
-					r.embeds.expect(patterns, t0)
-					for dd := range own {
-						if savedSince(dd, t0) {
-							r.seen[dd] = ""
-						}
-					}
-					failed(err)
+					return needsRestart("go.mod changed")
 				}
-				return false
+				// The mistake can be in a new one. Its files may have
+				// been saved again since the compiler read them.
+				own, patterns := r.imported(d)
+				r.add(own)
+				r.embeds.expect(patterns, t0)
+				for dd := range own {
+					if savedSince(dd, t0) {
+						r.seen[dd] = ""
+					}
+				}
+				return err
 			}
 			r.add(own)
 			// For order: what is on disk.
 			if r.sessions[d].imports, err = r.builder.Imports(d); err != nil {
-				failed(err)
-				return false
+				return err
 			}
 		}
-		return true
+		return nil
 	}
-	if !look(false) {
-		return false
+	if err := look(false); err != nil {
+		return err
 	}
 	// New packages that nothing imports after all.
 	for again := true; again; {
@@ -607,9 +779,9 @@ func (r *runner) importers(pkg string) []string {
 	return out
 }
 
-// affected returns the import paths of the packages in cs, and of those that
-// import one, directly or not.
-func (r *runner) affected(cs []*compiled) []string {
+// affected returns the import paths of the packages in edits, and of those
+// that import one, directly or not.
+func (r *runner) affected(edits []edit) []string {
 	seen := map[string]bool{}
 	var add func(pkg string)
 	add = func(pkg string) {
@@ -621,8 +793,8 @@ func (r *runner) affected(cs []*compiled) []string {
 			add(r.sessions[d].importPath)
 		}
 	}
-	for _, c := range cs {
-		add(c.res.ImportPath)
+	for _, e := range edits {
+		add(e.c.res.ImportPath)
 	}
 	return slices.Sorted(maps.Keys(seen))
 }
@@ -647,6 +819,7 @@ type runner struct {
 	added           int             // how many packages add added
 	agent           map[string]bool // the agent's packages, if the go command counts them as the program's
 	watch           watcher
+	poll            time.Duration // how often to look for changes
 	embeds          embeds
 	seen            map[string]string // the state of dirs that was built or patched last
 	sigs            chan os.Signal

@@ -81,13 +81,13 @@ func (s *signatures) replace(sessions map[string]*session, all []*compiled) (*di
 // save did: an interface, a lookup by name, or go:linkname in a package that
 // was not compiled. sets are the method sets that changed since the program
 // started.
-func (s *signatures) check(r *diff.Replaced, sets *methodSets, k known, all []*compiled) error {
-	for _, c := range all {
-		if c.s.added {
+func (s *signatures) check(r *diff.Replaced, sets *methodSets, k known, edits []edit) error {
+	for _, e := range edits {
+		if e.c.s.added {
 			continue
 		}
 		// The program may go on in that code.
-		d, err := diff.ReadDynamic(c.s.base)
+		d, err := diff.ReadDynamic(e.c.s.base)
 		if err != nil {
 			return err
 		}
@@ -129,7 +129,7 @@ func (s *signatures) check(r *diff.Replaced, sets *methodSets, k known, all []*c
 	for _, f := range slices.Sorted(maps.Keys(r.Funcs)) {
 		for _, pkg := range code.refers[f] {
 			// Those the save compiled were looked at more closely.
-			if !slices.ContainsFunc(all, func(c *compiled) bool { return c.res.ImportPath == pkg }) {
+			if !slices.ContainsFunc(edits, func(e edit) bool { return e.c.res.ImportPath == pkg }) {
 				why = append(why, signatureChanged(f, "which "+pkg+" refers to (go:linkname)"))
 				break
 			}

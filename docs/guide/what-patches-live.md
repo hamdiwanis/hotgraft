@@ -172,6 +172,8 @@ When a package's API changes (constants, types, the types of variables, signatur
 
 The program gets the new code of all packages in one step. All of it is loaded first, while the program runs on, and then every changed function is switched in the same moment, with all goroutines stopped. Once any new function has run, no call reaches an old one any more. If something goes wrong before that, the program goes on with the old code as if nothing had happened.
 
+What you save while hgo is still compiling becomes part of the same patch. You see neither a mix of the two saves nor an error message about code that you have put right already.
+
 What is under way at that moment finishes as described [above](#when-does-new-code-run): a request handler that is running stays on its old code, and what it calls from then on is new. So a request that the switch falls into can still see both, as with a patch of a single package. Requests that begin later can't.
 
 ## Pointers to the stack

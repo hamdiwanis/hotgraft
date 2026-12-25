@@ -4,6 +4,10 @@ package e2e
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -158,4 +162,159 @@ func TestOneOfTwo(t *testing.T) {
 		"a/a.go":       "package a\n\nimport \"example.com/app/base\"\n\nfunc Get() string { return New() }\n\nfunc New() string { return \"a8\" + base.New() }\n",
 		"b/b.go":       "package b\n\nimport \"example.com/app/base\"\n\nimport \"example.com/app/a\"\n\nfunc Get() string { return a.New() + base.New() }\n",
 	}, Patched, "a8c8 a8c8c8")
+}
+
+// TestSaveWhileCompiling saves files while hgo compiles an earlier save. The
+// compiler reads some of them after that and others not. What it makes of the
+// mix must not reach the program, nor hgo's output.
+func TestSaveWhileCompiling(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script for the go command")
+	}
+	// Compilers wait while the file hold is there, and those that did wait
+	// again at their end while there is the file end.
+	dir := t.TempDir()
+	hold, end := filepath.Join(dir, "hold"), filepath.Join(dir, "end")
+	goCmd := filepath.Join(dir, "go")
+	if err := os.WriteFile(goCmd, []byte(`#!/bin/sh
+dir=`+dir+`
+if [ "$1 $2" != "tool compile" ] || ! [ -e $dir/hold ]; then
+	exec `+goBin()+` "$@"
+fi
+: > $dir/begun.$$
+while [ -e $dir/hold ]; do sleep 0.02; done
+`+goBin()+` "$@"
+status=$?
+mv $dir/begun.$$ $dir/ended.$$
+while [ -e $dir/end ]; do sleep 0.02; done
+rm $dir/ended.$$
+exit $status
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	set := func(file string) {
+		t.Helper()
+		if err := os.WriteFile(file, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(file string) {
+		t.Helper()
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(what string) int {
+		files, _ := filepath.Glob(filepath.Join(dir, what+".*"))
+		return len(files)
+	}
+	pkg := func(name, imports, body, more string) map[string]string {
+		return map[string]string{name + "/" + name + ".go": "package " + name + "\n" + imports + "\nfunc Get() string { return " + body + " }\n" + more}
+	}
+	files := map[string]string{
+		"go.mod":  "module example.com/app\n\ngo 1.25\n",
+		"main.go": serve("\t\"example.com/app/a\"\n\t\"example.com/app/b\"\n\t\"example.com/app/c\"\n\t\"example.com/app/d\"", "a.Get(), b.Get(), c.Get(), len(d.Get()) > 0", ""),
+	}
+	for _, n := range []string{"a", "b", "c", "d"} {
+		for name, src := range pkg(n, "", `"`+n+`1"`, "\nconst K = 1\n") {
+			files[name] = src
+		}
+	}
+	mod := t.TempDir()
+	writeFiles(t, mod, files)
+	addr := freeAddr(t)
+	s := StartFlags(t, mod, ".", addr, []string{"-go", goCmd}, addr)
+
+	both := func(ms ...map[string]string) map[string]string {
+		out := map[string]string{}
+		for _, m := range ms {
+			for name, src := range m {
+				out[name] = src
+			}
+		}
+		return out
+	}
+	useB := "\nimport \"example.com/app/b\"\n"
+	for _, tc := range []struct {
+		name    string
+		first   map[string]string
+		between map[string]string // what the compilers would read
+		then    map[string]string
+		want    Verdict
+		page    string
+	}{
+		{"two that need each other", pkg("a", "", `"a2"`, ""), nil,
+			both(pkg("a", useB, `"a3" + b.New()`, ""), pkg("b", "", `"b3"`, "\nfunc New() string { return \"new\" }\n")), Patched, "a3new b3 c1 true"},
+		{"a mistake is put right", pkg("a", useB, `"a4" + b.Newer()`, ""), nil, pkg("a", useB, `"a4" + b.New()`, ""), Patched, "a4new b3 c1 true"},
+		{"a constant again", pkg("b", "\nimport \"fmt\"\n", `fmt.Sprint("b", K)`, "\nconst K = 5\n\nfunc New() string { return \"new\" }\n"), nil,
+			both(pkg("b", "\nimport \"fmt\"\n", `fmt.Sprint("b", K)`, "\nconst K = 6\n\nfunc New() string { return \"new\" }\n"),
+				pkg("a", useB+"\nimport \"fmt\"\n", `fmt.Sprint("a", b.K, b.New())`, "")), Patched, "a6new b6 c1 true"},
+		{"taken back", pkg("c", "", `"c2"`, "\nconst K = 1\n"), nil, pkg("c", "", `"c1"`, "\nconst K = 1\n"), NoChange, "a6new b6 c1 true"},
+		{"no need to restart after all", pkg("c", "", `"c3"`, "\nconst K = 1\n\nvar v = 1\n\nfunc init() { v = 2 }\n"), nil, pkg("c", "", `"c3"`, "\nconst K = 1\n"), Patched, "a6new b6 c3 true"},
+		{"there and back", pkg("c", "", `"c4"`, "\nconst K = 1\n"), pkg("c", "", `"wrong"`, "\nconst K = 1\n"), pkg("c", "", `"c4"`, "\nconst K = 1\n"), Patched, "a6new b6 c4 true"},
+		{"one back, one on", both(pkg("c", "", `"c5"`, "\nconst K = 1\n"), pkg("d", "", `"d5"`, "")), both(pkg("c", "", `"wrong"`, "\nconst K = 1\n"), pkg("d", "", `""`, "")),
+			both(pkg("c", "", `"c5"`, "\nconst K = 1\n"), pkg("d", "", `"d6"`, "")), Patched, "a6new b6 c5 true"},
+	} {
+		wait := func(ok func() bool) {
+			for t0 := time.Now(); !ok(); time.Sleep(5 * time.Millisecond) {
+				if time.Since(t0) > time.Minute {
+					t.Fatalf("%s: hgo compiles nothing:\n%s", tc.name, s.Log())
+				}
+			}
+		}
+		set(hold)
+		save(t, s, tc.first)
+		wait(func() bool { return count("begun") > 0 })
+		if tc.between != nil {
+			save(t, s, tc.between)
+			set(end)
+			remove(hold)
+			wait(func() bool { return count("ended") > 0 && count("begun") == 0 })
+			save(t, s, tc.then)
+			remove(end)
+		} else {
+			save(t, s, tc.then)
+			remove(hold)
+		}
+		// One answer to both.
+		step(t, s, tc.name, nil, tc.want, tc.page)
+	}
+
+	// A program that writes files all the time must not keep others from
+	// being patched, and what it does in one package does no harm.
+	for _, names := range [][]string{{"d"}, {"b", "d"}} {
+		stop, stopped := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(stopped)
+			for i := 0; ; i++ {
+				for _, n := range names {
+					more := "\nfunc New() string { return \"new\" }\n\nconst K = 6\n"
+					for name, src := range pkg(n, "", fmt.Sprintf(`"%s %d"`, n, i), more) {
+						writeAtomic(t, filepath.Join(mod, name), src)
+					}
+				}
+				select {
+				case <-stop:
+					return
+				case <-time.After(30 * time.Millisecond):
+				}
+			}
+		}()
+		time.Sleep(100 * time.Millisecond)
+		want, t0 := fmt.Sprintf("c%d", 10+len(names)), time.Now()
+		save(t, s, pkg("c", "", `"`+want+`"`, "\nconst K = 1\n"))
+		for !strings.Contains(s.Body("/"), want) {
+			if time.Since(t0) > time.Minute {
+				t.Errorf("%v change all the time: no patch in a minute:\n%s", names, s.Log())
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Logf("%v change all the time: patched after %v", names, time.Since(t0).Round(time.Millisecond))
+		close(stop)
+		<-stopped
+	}
+	if m := regexp.MustCompile("(?m)^hgo [✗↻].*").FindAllString(s.Log(), -1); len(m) > 0 {
+		t.Errorf("hgo reports what was put right, or restarts for it: %q\n%s", m, s.Log())
+	}
 }

@@ -31,7 +31,9 @@ The compiler gets what `go build` would give it: the module's language version (
 
 When hgo does ask again, it compares the archives of your dependencies with those the program was linked from. If one is different (you edited a module that a `replace` directive points to, or ran `go get`), a patch built against it could disagree with the running program about a type's layout, so hgo restarts.
 
-A file that is saved again while it compiles, as editors that format on save do, is compiled again, so that a patch never mixes two versions. A save while the program is being built or started counts too: hgo starts over, so that it always knows which code the program runs.
+The compiler gets copies of a package's files, and what hgo finds out about the source itself, such as the package's API, is from the copies too. So all it knows about a package is about one version, also if you save a file and take it back while the compiler runs. A file that is saved again while it compiles, as editors that format on save do, is compiled again. The same goes for all packages of a save together: while they compile, one after another, you may save several files again, and one package would be from before and the next from after. So before hgo does anything with the result, be it a patch, a restart or an error message, it looks whether a file was saved since it began. If so, it starts over, and compiles only what is out of date. Some programs write files all the time. A package that changes alone doesn't hold up the others for more than three rounds, since what was compiled is then what was on disk at one moment. If it is several packages, hgo stops after ten rounds, patches what it has, and warns that it may be a mix.
+
+A save while the program is being built or started counts too: hgo starts over, so that it always knows which code the program runs.
 
 ## 3. Find what changed
 
@@ -39,7 +41,7 @@ The new object file is compared with the one the program is running, function by
 
 **Closures that already exist** need more care, since a closure object holds a pointer to its code and the variables it captured. The compiler names closures by position (`F.func1`, `F.func2`), so hgo matches the old and new ones by their content first, and the ones between two matches in order. It also asks the compiler what each captures, and pairs two only if they capture the same variables, in the same order, the same way. The agent then redirects the old closure's code to the new one's, under its new name. A closure without a pair keeps its old code.
 
-The compiler reports captures with `-d=closure=1`, but then generates code on one core only. So a save is compiled without it, and a second compile, of a copy of the same sources, gets the report meanwhile. The diff waits for that only if a function with closures changed.
+The compiler reports captures with `-d=closure=1`, but then generates code on one core only. So a save is compiled without it, and a second compile, of the same copies, gets the report meanwhile. The diff waits for that only if a function with closures changed.
 
 **Pointers to the stack.** The compiler keeps a variable whose address a function passes on in that function's frame, if the called functions don't keep it. A caller compiled before an edit goes by what was true then. So hgo compares what each function does with its parameters before and after: whether they, or what they point to, are kept, returned, or called. Callers in other packages know this from the package's export data, where the compiler puts a note for each parameter. If one of the notes got weaker, the packages that import it are compiled again too, and patched if their code came out different.
 

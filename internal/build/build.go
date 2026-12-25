@@ -42,7 +42,7 @@ type Result struct {
 	Listed     time.Duration // time spent in go list (0 if what it said last still holds)
 	Compile    time.Duration // time spent in go tool compile
 	ImportCfg  string        // importcfg: the archive of every dependency
-	Files      []string      // the Go files compiled (absolute paths)
+	Files      []string      // copies of the Go files, which it was compiled from
 	Imports    []string      // import paths of the package's imports, sorted
 	Blank      []string      // those only imported as _
 	// Captures returns what the package's closures capture. It may have to
@@ -50,6 +50,9 @@ type Result struct {
 	Captures func() diff.Captures
 	Leaks    func() diff.Leaks // the same for where the parameters go
 	Asm      string            // a hash of the package's assembly files; "" without any
+
+	info    *pkgInfo
+	sources map[string][]byte // the contents of the package's Go files, by path
 }
 
 // pkgInfo is what go list tells us about a package. It stays valid while
@@ -244,7 +247,9 @@ func HasInit(file, pkg string) (bool, error) {
 	return bytes.Contains(data, []byte(goloader.PathToPrefix(pkg)+"..inittask")), err
 }
 
-// Compile compiles the package in dir into outDir. overrides maps import
+// Compile compiles the package in dir into outDir, from copies of its files:
+// they may be saved, and even restored, while the compilers run, and everything
+// in the result has to be about one version. overrides maps import
 // paths to compiled objects to use instead of the archives go list reported
 // for them: the latest compilation of the program's own packages, whose
 // export data (exported API, constants) may have changed since.
@@ -259,9 +264,8 @@ func (b *Builder) Compile(dir, outDir string, overrides map[string]string, quick
 		return nil, err
 	}
 	for try := 1; ; try++ {
-		// Editors that format on save write a file twice. A compilation of
-		// files that changed meanwhile may be of either version, or of a
-		// file that was not complete yet.
+		// Editors that format on save write a file twice. What was compiled
+		// may be the first version, or a file that was not complete yet.
 		res, sources, err := b.compile(abs, outDir, overrides, quick)
 		if try == 3 || sources == nil || unchanged(sources) {
 			return res, err
@@ -270,6 +274,28 @@ func (b *Builder) Compile(dir, outDir string, overrides map[string]string, quick
 			res.Captures()
 		}
 	}
+}
+
+// Current reports whether compiling the package again now would compile the
+// same files.
+func (b *Builder) Current(res *Result) bool {
+	// If go list ran while files changed, its answer is not kept.
+	return b.lookup(res.info.dir) == res.info && res.Unchanged()
+}
+
+// Unchanged reports whether the package's files still have the contents that
+// were compiled. There may be more files by now.
+func (r *Result) Unchanged() bool {
+	return unchanged(r.sources) && (r.Asm == "" || r.Asm == Stamp(r.info.asmFiles()))
+}
+
+// asmFiles returns the paths of the package's assembly files.
+func (i *pkgInfo) asmFiles() []string {
+	var files []string
+	for _, f := range i.sFiles {
+		files = append(files, FS.Actual(filepath.Join(i.dir, f)))
+	}
+	return files
 }
 
 // readAll returns the contents of files by path.
@@ -281,6 +307,20 @@ func readAll(files []string) (map[string][]byte, error) {
 			return nil, err
 		}
 		out[f] = data
+	}
+	return out, nil
+}
+
+// writeAll writes the contents of files, by path, to dir under other names, and
+// returns the new paths.
+func writeAll(dir string, names, files []string, contents map[string][]byte) ([]string, error) {
+	var out []string
+	for i, f := range files {
+		c := filepath.Join(dir, names[i])
+		if err := os.WriteFile(c, contents[f], 0o600); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
 	}
 	return out, nil
 }
@@ -313,18 +353,23 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if info.cgo {
 		return nil, nil, fmt.Errorf("%w: %s", ErrCgo, info.importPath)
 	}
-	res := &Result{Listed: listed, ImportPath: info.importPath, Imports: info.imports, Blank: info.blank, PkgPath: info.importPath}
+	res := &Result{Listed: listed, ImportPath: info.importPath, Imports: info.imports, Blank: info.blank, PkgPath: info.importPath, info: info}
 	if info.name == "main" {
 		res.PkgPath = "main"
 	}
+	var files []string
 	for _, f := range info.goFiles {
-		res.Files = append(res.Files, FS.Actual(filepath.Join(info.dir, f)))
+		files = append(files, FS.Actual(filepath.Join(info.dir, f)))
 	}
-
-	sources, err := readAll(res.Files)
+	sources, err := readAll(files)
 	if err != nil {
 		return nil, nil, err
 	}
+	asm, err := readAll(info.asmFiles())
+	if err != nil {
+		return nil, nil, err
+	}
+	res.sources = sources
 
 	// A folder for each package: several are compiled at the same time.
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
@@ -334,6 +379,18 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if err != nil {
 		return nil, nil, err
 	}
+	copies := filepath.Join(out, "src")
+	if err := os.Mkdir(copies, 0o700); err != nil {
+		return nil, nil, err
+	}
+	if res.Files, err = writeAll(copies, info.goFiles, files, sources); err != nil {
+		return nil, nil, err
+	}
+	asmFiles, err := writeAll(copies, info.sFiles, info.asmFiles(), asm)
+	if err != nil {
+		return nil, nil, err
+	}
+	names := b.sourceNames(info, copies)
 	res.ImportCfg = filepath.Join(out, "importcfg")
 	if err := writeImportCfg(res.ImportCfg, info, overrides); err != nil {
 		return nil, nil, err
@@ -343,13 +400,12 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if len(info.sFiles) > 0 {
 		// Without the assembly functions' ABIs the compiler would call them
 		// with the register ABI and pass them garbage.
-		var files []string
-		for _, f := range info.sFiles {
-			files = append(files, FS.Actual(filepath.Join(info.dir, f)))
-		}
-		res.Asm = Stamp(files)
-		symabis, err := b.symabis(info, res.PkgPath, out)
+		res.Asm = Stamp(asmFiles)
+		symabis, err := b.symabis(info, asmFiles, res.PkgPath, out)
 		if err != nil {
+			if ce := (*CmdError)(nil); errors.As(err, &ce) {
+				ce.Stderr = names.located(ce.Stderr)
+			}
 			return nil, nil, err
 		}
 		args = append(args, "-symabis", symabis)
@@ -364,7 +420,6 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if info.lang != "" {
 		args = append(args, "-lang="+info.lang) // same language rules (loop variables, ...) as the build
 	}
-	names := b.sourceNames(info)
 	run := func(files []string, flags ...string) (string, error) {
 		args := slices.Concat(args, flags, files)
 		c := exec.Command(b.Go, args...)
@@ -379,7 +434,7 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	var msg string
 	var reported func() (diff.Captures, diff.Leaks)
 	if quick && b.Flags.P != 1 {
-		reported = report(run, names, sources, out)
+		reported = report(run, res.Files, names, sources, out)
 		if msg, err = run(res.Files, object...); err != nil {
 			reported()
 		}
@@ -404,32 +459,17 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	return res, sources, nil
 }
 
-// report starts a compilation of sources only for what the compiler says about
-// closures and parameters, and returns a function that waits for it. It works
-// on copies in out, since the files may change again before it is done.
-func report(run func(files []string, flags ...string) (string, error), src sourceNames, sources map[string][]byte, out string) func() (diff.Captures, diff.Leaks) {
+// report starts a compilation of files, which are copies of sources, only for
+// what the compiler says about closures and parameters, and returns a function
+// that waits for it.
+func report(run func(files []string, flags ...string) (string, error), files []string, src sourceNames, sources map[string][]byte, out string) func() (diff.Captures, diff.Leaks) {
 	type reports struct {
 		caps  diff.Captures
 		leaks diff.Leaks
 	}
 	done := make(chan reports, 1)
 	go func() {
-		copies := filepath.Join(out, "src")
-		var files []string
-		err := os.Mkdir(copies, 0o700)
-		for f, data := range sources {
-			c := filepath.Join(copies, path.Base(src.names[f]))
-			files = append(files, c)
-			if err == nil {
-				err = os.WriteFile(c, data, 0o600)
-			}
-		}
-		if err != nil {
-			done <- reports{}
-			return
-		}
-		slices.Sort(files)
-		msgs, err := run(files, slices.Concat([]string{"-o", filepath.Join(out, "report.o")}, diff.ReportFlags, []string{"-trimpath", copies + "=>" + src.dir})...)
+		msgs, err := run(files, slices.Concat(src.flags(), []string{"-o", filepath.Join(out, "report.o")}, diff.ReportFlags)...)
 		if err != nil {
 			done <- reports{} // unknown: closures keep their code
 			return
@@ -1059,9 +1099,9 @@ func writeImportCfg(file string, info *pkgInfo, overrides map[string]string) err
 	return os.WriteFile(file, []byte(sb.String()), 0o600)
 }
 
-// symabis runs the assembler over the package's assembly files to list the
+// symabis runs the assembler over files, the package's assembly, to list the
 // ABIs of the functions they define, as go build does before compiling.
-func (b *Builder) symabis(info *pkgInfo, pkgPath, outDir string) (string, error) {
+func (b *Builder) symabis(info *pkgInfo, files []string, pkgPath, outDir string) (string, error) {
 	b.mu.Lock()
 	defs := b.asmD
 	b.mu.Unlock()
@@ -1083,9 +1123,7 @@ func (b *Builder) symabis(info *pkgInfo, pkgPath, outDir string) (string, error)
 	path := filepath.Join(outDir, "symabis")
 	args := append([]string{"tool", "asm", "-p", pkgPath, "-I", outDir}, defs...)
 	args = append(args, "-gensymabis", "-o", path)
-	for _, f := range info.sFiles {
-		args = append(args, FS.Actual(filepath.Join(info.dir, f)))
-	}
+	args = append(args, files...)
 	if _, err := b.run(existing(info.dir), args...); err != nil {
 		return "", err
 	}

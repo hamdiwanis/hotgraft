@@ -218,18 +218,24 @@ type compiled struct {
 	replaced *diff.Replaced
 	// same means that the source is as it was. It was compiled for what the
 	// functions it calls now do with what it passes them.
-	same bool
+	same  bool
+	began time.Time
+	// against and deps are what it was compiled against: runner.against, and
+	// the objects of the program's own packages it imports, by import path.
+	against string
+	deps    map[string]string
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
 // against instead of the archives go list reports, by import path. quick is as
 // in build.Builder.Compile.
 func (s *session) compile(outDir string, overrides map[string]string, quick bool) (*compiled, error) {
+	t0 := time.Now()
 	res, err := s.builder.Compile(s.dir, outDir, overrides, quick)
 	if err != nil {
 		return nil, err
 	}
-	c := &compiled{s: s, res: res}
+	c := &compiled{s: s, res: res, began: t0}
 	if c.sigs, err = diff.Signatures(res.Files); err == nil {
 		c.api, err = diff.API(res.Files)
 	}
@@ -408,9 +414,6 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	if len(why) > 0 {
 		return nil, needsRestart(why...)
 	}
-	if len(d.Added) > 0 {
-		details("new: %s", names(d.Added))
-	}
 	return d, nil
 }
 
@@ -444,10 +447,11 @@ func apply(edits []edit, affected []string, left map[string]string) ([]string, e
 	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
 	if !quiet {
 		req := proto.Request{Affected: affected, Left: left}
-		var cfgs []string
 		for _, e := range edits {
+			if len(e.d.Added) > 0 {
+				details("new: %s", names(e.d.Added))
+			}
 			res := e.c.res
-			cfgs = append(cfgs, res.ImportCfg)
 			switch {
 			case e.c.s.added:
 				// The others may use its code, which is all new.
@@ -468,7 +472,7 @@ func apply(edits []edit, affected []string, left map[string]string) ([]string, e
 			req.Packages = nil
 		}
 		var err error
-		if resp, err = edits[0].c.s.send(req, cfgs); err != nil {
+		if resp, err = edits[0].c.s.send(req, edits); err != nil {
 			return nil, err
 		}
 	}
@@ -518,7 +522,7 @@ func (c *compiled) names(d *diff.Result) []string {
 // linked, the agent names the missing symbols; send then adds the archives
 // of their packages (from the importcfg files of the patched packages) and
 // tries again, since those packages can need more packages in turn.
-func (s *session) send(req proto.Request, importcfgs []string) (*proto.Response, error) {
+func (s *session) send(req proto.Request, edits []edit) (*proto.Response, error) {
 	var files map[string]string
 	added := map[string]bool{}
 	req.Instance = *s.instance
@@ -554,12 +558,17 @@ func (s *session) send(req proto.Request, importcfgs []string) (*proto.Response,
 		}
 		if files == nil {
 			files = map[string]string{}
-			for _, cfg := range importcfgs {
-				of, err := build.PackageFiles(cfg)
+			for _, e := range edits {
+				of, err := build.PackageFiles(e.c.res.ImportCfg)
 				if err != nil {
 					return nil, err
 				}
 				maps.Copy(files, of)
+			}
+			// They may have been compiled again after an importer, if that
+			// makes no difference to it.
+			for _, e := range edits {
+				files[e.c.res.ImportPath] = e.c.res.Object
 			}
 		}
 		more := 0

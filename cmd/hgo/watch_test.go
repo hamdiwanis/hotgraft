@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -103,5 +105,59 @@ func TestInterval(t *testing.T) {
 	w.cost = 50 * time.Millisecond
 	if d := w.interval(100 * time.Millisecond); d != time.Second {
 		t.Errorf("a look that takes 50ms: %v, want 1s", d)
+	}
+}
+
+// A save is over when the files stay as they are, or after a while: something
+// may write them all the time.
+func TestSettle(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	r := &runner{dirs: []string{a, b}, poll: 40 * time.Millisecond}
+	n := 0
+	saveA := func() {
+		n++
+		write(t, filepath.Join(a, "a.go"), "package a\n"+strings.Repeat("\n", n%1000))
+	}
+	saveA()
+	write(t, filepath.Join(b, "b.go"), "package b\n")
+	r.seen = r.watch.snapshot(r.dirs)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				saveA()
+			}
+		}
+	}()
+	t0 := time.Now()
+	if got, _ := r.settle(r.watch.snapshot(r.dirs), 300*time.Millisecond); !slices.Equal(got, []string{a}) {
+		t.Errorf("changed: %v, want %v", got, []string{a})
+	}
+	if d := time.Since(t0); d < 300*time.Millisecond {
+		t.Errorf("settled after %v while files changed", d)
+	}
+	close(stop)
+	<-stopped
+	saveA()
+	if got, _ := r.settle(r.watch.snapshot(r.dirs), time.Hour); !slices.Equal(got, []string{a}) {
+		t.Errorf("then changed: %v, want %v", got, []string{a})
+	}
+	if got, ended := r.settle(r.watch.snapshot(r.dirs), time.Hour); len(got) > 0 || ended {
+		t.Errorf("changed again: %v, ended %v", got, ended)
+	}
+
+	// The save is still there to see after the program has ended.
+	r.app = &process{done: make(chan struct{})}
+	close(r.app.done)
+	saveA()
+	if got, ended := r.settle(r.watch.snapshot(r.dirs), time.Hour); len(got) > 0 || !ended {
+		t.Errorf("without the program: changed %v, ended %v", got, ended)
+	}
+	if got := r.differing(r.watch.snapshot(r.dirs)); !slices.Equal(got, []string{a}) {
+		t.Errorf("after the program ended: %v, want %v", got, []string{a})
 	}
 }

@@ -35,6 +35,9 @@ func (o devOverlay) changed() bool {
 	return o.file != "" && build.Stamp([]string{o.file}) != o.stamp
 }
 
+// why is the reason to restart once changed.
+func (o devOverlay) why() string { return "overlay changed: " + relDir(o.file) }
+
 // writeOverlay writes a file for go build -overlay.
 func writeOverlay(file string, replace map[string]string) error {
 	data, err := json.Marshal(map[string]any{"Replace": replace})
