@@ -18,7 +18,8 @@ Changes made for hotgraft:
   to write mode and the other back, leaving a thread that faults on any loaded
   code.
 
-Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
+Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27, or the
+Go 1.28 release candidate.
 - `mmap/pool.go` also reports its usage (`PoolUsage`) and returns
   `ErrPoolFull` when full; `HOTGRAFT_POOL_LIMIT` caps it for tests. Pool
   memory is never freed (see docs/internals/memory-and-safety.md).
@@ -98,3 +99,12 @@ Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27.
   without cgo, so `hgo` (which only reads objects) builds with
   `CGO_ENABLED=0`. A program built that way on darwin cannot load code, and
   without cgo no shared library can be opened.
+- `obj/readobj*.go`, `link/ld.go`, `link/hotgraft.go` `isTypelink`: weak type
+  definitions (`SymFlagWeakDef`, from Go 1.28) are told apart. The compiler
+  marks the descriptor of a type so if the package only allocates it, and
+  leaves out the functions that compare and hash the values. A full definition
+  in another loaded package replaces a weak one, and a weak one is neither in
+  the module's type links nor in `CodeModule.Types`. A later patch linked to
+  such a descriptor panicked when it compared the values.
+- Files for Go 1.27 (`*.1.27.go`) are also built for Go 1.28, whose runtime
+  structures are the same as of go1.28rc1.

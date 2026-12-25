@@ -1,6 +1,6 @@
 # Platforms
 
-hotgraft runs on six platforms, each tested in CI with Go 1.25, 1.26 and 1.27.
+hotgraft runs on six platforms, each tested in CI with Go 1.25, 1.26 and 1.27. Four of them also run the tests with the newest Go release candidate.
 
 | Platform | Writing the jump |
 |---|---|

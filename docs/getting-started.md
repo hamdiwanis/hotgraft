@@ -4,7 +4,7 @@
 
 | | Supported |
 |---|---|
-| Go | 1.25, 1.26, 1.27 |
+| Go | 1.25, 1.26, 1.27 (and the 1.28 release candidate) |
 | Linux | amd64 and arm64 |
 | macOS | Apple silicon (arm64) and Intel (amd64) |
 | Windows | 10 (1803) or newer, amd64 and arm64 |

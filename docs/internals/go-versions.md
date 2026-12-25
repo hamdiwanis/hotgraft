@@ -2,9 +2,16 @@
 
 hotgraft supports **Go 1.25, 1.26 and 1.27**.
 
+It also builds and patches with the **Go 1.28 release candidate** (made for go1.28rc1). That is for trying it out: a later candidate or the release can change what the loader relies on.
+
 ## Why versions matter
 
 To load compiled code, the agent reads the object files the Go compiler writes. Their format has been stable (`go120ld`) since Go 1.20, but every release renumbers a few tables: the runtime's built-in functions, relocation types, symbol kinds and function IDs. The loader must use the numbering of the compiler that built your program.
+
+What the go command and the compiler say about a build can change too. Go 1.28 did both:
+
+- `go list -export` no longer names the compiled packages the linker reads, only files with type information. With Go 1.28 hgo takes the list from `go build -n`, which prints what it would link, for a made-up main package that exists only in an overlay. Up to Go 1.27 it asks `go list -export`.
+- The compiler leaves the functions that compare and hash values out of a type's descriptor in packages that only allocate the type, and marks the descriptor as weak. The loader prefers a full descriptor, as the linker does, and never shares a weak one with later patches.
 
 The runtime's internal layout (module data, function tables) also moves between releases, and the loader writes those structures when it registers new code.
 
@@ -24,10 +31,12 @@ go run ./internal/goloader/toolchain/gen -goroot "$(go1.N.P env GOROOT)"
 go run ./internal/goloader/toolchain/gen -check -goroot "$(go1.N.P env GOROOT)"
 ```
 
+The same works for a release candidate (`go1.NrcM`). When the release ships, run `gen` again: it can differ from the candidate.
+
 If `-check` reports shared files that changed, read the diff. A new object format or a new field also needs `-shared`. Then add the version to the CI matrix and run the end-to-end suite with it:
 
 ```sh
 GO=go1.N.P go test -timeout 30m -tags e2e -v ./e2e
 ```
 
-The `toolchain-drift` CI job checks the newest Go release against the shared files, so a new release that needs work shows up there first.
+Two CI jobs show early that a new version needs work. `release-candidate` runs all tests with the newest Go release candidate, if there is one. `toolchain-drift` compares the newest Go release with its tables and the shared files.

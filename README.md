@@ -15,7 +15,7 @@
   <a href="https://github.com/hamdiwanis/hotgraft/actions/workflows/ci.yml"><img src="https://github.com/hamdiwanis/hotgraft/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/hamdiwanis/hotgraft/releases/latest"><img src="https://img.shields.io/github/v/release/hamdiwanis/hotgraft?color=ff7900" alt="Release"></a>
   <a href="https://pkg.go.dev/github.com/hamdiwanis/hotgraft"><img src="https://pkg.go.dev/badge/github.com/hamdiwanis/hotgraft.svg" alt="Go Reference"></a>
-  <img src="https://img.shields.io/badge/go-1.25%20%7C%201.26%20%7C%201.27-00ADD8" alt="Go 1.25, 1.26, 1.27">
+  <img src="https://img.shields.io/badge/go-1.25%20%7C%201.26%20%7C%201.27%20%7C%201.28rc-00ADD8" alt="Go 1.25, 1.26, 1.27 and the 1.28 release candidate">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
 </p>
 
@@ -71,7 +71,7 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest
 ```
 
-Requires Go 1.25, 1.26 or 1.27. `hgo` builds without cgo; on macOS the programs it runs need a C compiler (the Xcode command line tools), because the agent uses cgo there.
+Requires Go 1.25, 1.26 or 1.27. The Go 1.28 release candidate works too, but its support is not final. `hgo` builds without cgo; on macOS the programs it runs need a C compiler (the Xcode command line tools), because the agent uses cgo there.
 
 ## Quick start
 
@@ -144,7 +144,7 @@ On the roadmap: patching globals with computed initial values.
 Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions](https://github.com/hamdiwanis/hotgraft/discussions). Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```sh
-go test ./cmd/hgo ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e      # end to end: real programs, real edits
 ```

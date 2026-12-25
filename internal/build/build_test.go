@@ -48,6 +48,17 @@ func TestLangVersion(t *testing.T) {
 	}
 }
 
+func TestExportsArchives(t *testing.T) {
+	for v, want := range map[string]bool{
+		"go1.25.14": true, "go1.27.5": true, "go1.27.5-X:jsonv2": true, "go1.27rc1": true,
+		"go1.28rc1": false, "go1.28": false, "go1.28.1-X:jsonv2": false, "go1.30.2": false, "devel go1.29-1a2b3c4": false,
+	} {
+		if got := exportsArchives(v); got != want {
+			t.Errorf("exportsArchives(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
 func TestExportData(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "p.go")

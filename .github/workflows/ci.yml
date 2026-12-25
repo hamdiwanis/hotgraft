@@ -37,7 +37,7 @@ jobs:
           go-version: ${{ matrix.go }}
           cache: false
       - run: go version && go env GOOS GOARCH
-      - run: go test -count=1 ./cmd/hgo ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
+      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
       - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
         env:
@@ -54,7 +54,7 @@ jobs:
           cache: false
       - name: gofmt (hotgraft's own code)
         run: |
-          out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/onpatch internal/proto internal/testprog internal/trampoline reload source.go)
+          out=$(gofmt -l agent cmd e2e examples internal/archives internal/build internal/diff internal/onpatch internal/proto internal/testprog internal/trampoline reload source.go)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       # unsafeptr is off: the loader and trampoline turn addresses into
       # pointers on purpose.
@@ -65,7 +65,57 @@ jobs:
       - name: examples build in dev mode
         run: go build -gcflags=all=-l -ldflags=-checklinkname=0 -o /dev/null ./examples/...
 
-  # Does the newest Go release still match the shared object-format files?
+  # The newest release candidate of a Go version that is not out yet, if any.
+  find-rc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.find.outputs.go }}
+    steps:
+      - id: find
+        run: |
+          curl -fsS --retry 5 --retry-all-errors -o dl.json 'https://go.dev/dl/?mode=json&include=all'
+          rc=$(jq -r '
+            def minor: capture("^go1\\.(?<n>[0-9]+)").n | tonumber;
+            (map(select(.stable).version | minor) | max) as $stable
+            | [.[].version | select(test("^go1\\.[0-9]+rc[0-9]+$") and minor > $stable)]
+            | max_by([minor, (capture("rc(?<n>[0-9]+)$").n | tonumber)]) // ""' dl.json)
+          echo "release candidate: ${rc:-none}"
+          echo "go=$rc" >> "$GITHUB_OUTPUT"
+
+  # Skipped when there is none. A candidate can have bugs of its own, so on a
+  # push or pull request a failure is shown without failing the workflow; the
+  # weekly run does fail.
+  release-candidate:
+    needs: find-rc
+    if: needs.find-rc.outputs.go != ''
+    continue-on-error: ${{ github.event_name != 'schedule' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: ${{ needs.find-rc.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: go version && go env GOOS GOARCH
+      - name: tables match the candidate
+        run: go run ./internal/goloader/toolchain/gen -check -goroot "$(go env GOROOT)"
+      - if: ${{ !cancelled() }}
+        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
+      - if: ${{ !cancelled() }}
+        run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
+      - if: ${{ !cancelled() }}
+        run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
+
+  # Does the newest Go release still match its tables and the shared
+  # object-format files?
   # When a new minor release ships, the build stops with
   # "undefined: hotgraft_supports_go1_X_to_go1_Y_only" until its tables are
   # generated; this job shows whether the shared files need a look too.
