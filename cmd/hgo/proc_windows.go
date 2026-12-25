@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -14,6 +15,7 @@ var (
 	procCreateJobObjectW         = kernel32.NewProc("CreateJobObjectW")
 	procSetInformationJobObject  = kernel32.NewProc("SetInformationJobObject")
 	procAssignProcessToJobObject = kernel32.NewProc("AssignProcessToJobObject")
+	procTerminateJobObject       = kernel32.NewProc("TerminateJobObject")
 )
 
 // jobExtendedLimitInformation is JOBOBJECT_EXTENDED_LIMIT_INFORMATION (64-bit).
@@ -41,35 +43,45 @@ const (
 	processTerminate                  = 0x0001
 )
 
-// job holds every program hgo starts. Windows doesn't end child processes
-// with their parent, so without it a program would keep running if hgo were
-// killed or its console closed. The handle is never closed: the system closes
-// it when hgo exits, which ends the program too.
-var job syscall.Handle
+// jobs has a job for every program hgo starts, by the program's process id.
+// What the program starts is in the job too. Windows doesn't end child
+// processes with their parent, so without it a program would keep running if
+// hgo were killed or its console closed. The handles are never closed: the
+// system closes them when hgo exits, which ends the programs too.
+var jobs struct {
+	sync.Mutex
+	of map[int]syscall.Handle
+}
 
-// bindToHgo makes p end when hgo ends.
+// bindToHgo makes p, and what it starts, end when hgo ends.
 func bindToHgo(p *os.Process) error {
-	if job == 0 {
-		h, _, err := procCreateJobObjectW.Call(0, 0)
-		if h == 0 {
-			return fmt.Errorf("CreateJobObject: %w", err)
-		}
-		info := jobExtendedLimitInformation{LimitFlags: jobObjectLimitKillOnJobClose}
-		if r, _, err := procSetInformationJobObject.Call(h, jobObjectExtendedLimitInformation,
-			uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info)); r == 0 {
-			syscall.CloseHandle(syscall.Handle(h))
-			return fmt.Errorf("SetInformationJobObject: %w", err)
-		}
-		job = syscall.Handle(h)
+	h, _, err := procCreateJobObjectW.Call(0, 0)
+	if h == 0 {
+		return fmt.Errorf("CreateJobObject: %w", err)
+	}
+	job := syscall.Handle(h)
+	info := jobExtendedLimitInformation{LimitFlags: jobObjectLimitKillOnJobClose}
+	if r, _, err := procSetInformationJobObject.Call(h, jobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)), unsafe.Sizeof(info)); r == 0 {
+		syscall.CloseHandle(job)
+		return fmt.Errorf("SetInformationJobObject: %w", err)
 	}
 	ph, err := syscall.OpenProcess(processSetQuota|processTerminate, false, uint32(p.Pid))
 	if err != nil {
+		syscall.CloseHandle(job)
 		return fmt.Errorf("OpenProcess: %w", err)
 	}
 	defer syscall.CloseHandle(ph)
-	if r, _, err := procAssignProcessToJobObject.Call(uintptr(job), uintptr(ph)); r == 0 {
+	if r, _, err := procAssignProcessToJobObject.Call(h, uintptr(ph)); r == 0 {
+		syscall.CloseHandle(job)
 		return fmt.Errorf("AssignProcessToJobObject: %w", err)
 	}
+	jobs.Lock()
+	defer jobs.Unlock()
+	if jobs.of == nil {
+		jobs.of = map[int]syscall.Handle{}
+	}
+	jobs.of[p.Pid] = job
 	return nil
 }
 
@@ -110,11 +122,11 @@ func shellCommand(line string) *exec.Cmd {
 	return c
 }
 
-// groupExists is not needed here: the job ends what a command left in the
-// background, with everything else.
+// groupExists is not needed here: the command's job ends what it left in the
+// background when hgo exits.
 func groupExists(pid int) bool { return false }
 
-// endGroups leaves the commands to the job, which ends them when hgo exits.
+// endGroups leaves the commands to their jobs, which end them when hgo exits.
 func endGroups(pids []int) {}
 
 // shield keeps Ctrl-C in the console from a command that hgo starts.
@@ -122,6 +134,16 @@ func shield(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP}
 }
 
-// signalGroup ends a process that was started with shield. Windows has no
-// signals.
-func signalGroup(p *os.Process, sig os.Signal) { _ = p.Kill() }
+// signalGroup ends a process that was started with shield, and with bindToHgo
+// those that it started. Windows has no signals.
+func signalGroup(p *os.Process, sig os.Signal) {
+	jobs.Lock()
+	job := jobs.of[p.Pid]
+	jobs.Unlock()
+	if job != 0 {
+		if r, _, _ := procTerminateJobObject.Call(uintptr(job), 1); r != 0 {
+			return
+		}
+	}
+	_ = p.Kill()
+}

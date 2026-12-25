@@ -15,11 +15,18 @@ import (
 
 // TestMain lets the test binary be the command of -on-patch: with
 // HGO_TEST_HOOK set to a folder it adds what it was told to the file runs
-// there. While there is a file hold, it stays and lets the file alive grow.
+// there. While there is a file hold, it stays and lets the file alive grow. With
+// HGO_TEST_PARENT it starts another one that does so, and waits for it.
 func TestMain(m *testing.M) {
 	dir := os.Getenv("HGO_TEST_HOOK")
 	if dir == "" {
 		os.Exit(m.Run())
+	}
+	if os.Getenv("HGO_TEST_PARENT") != "" {
+		c := exec.Command(os.Args[0])
+		c.Env = append(os.Environ(), "HGO_TEST_PARENT=")
+		_ = c.Run()
+		os.Exit(0)
 	}
 	add := func(name, text string) {
 		f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)

@@ -148,6 +148,9 @@ func (f *freshTests) test(sigs <-chan os.Signal, seen map[string]string) (code i
 		failed(err)
 		return 1, true
 	}
+	if err := bindToHgo(c.Process); err != nil {
+		warn("%v", err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
 	var saved time.Time

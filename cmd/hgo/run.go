@@ -204,7 +204,8 @@ const agentPkg = hotgraftModule + "/agent"
 // packageDir resolves hgo run's package argument (a directory, or an import
 // path or pattern go list knows) to the main package's directory.
 func packageDir(goBin, arg string, flags []string) (string, error) {
-	if fi, err := os.Stat(arg); err == nil && fi.IsDir() {
+	// Windows leaves out dots at the end of a name, so ./... would be a folder.
+	if fi, err := os.Stat(arg); err == nil && fi.IsDir() && !strings.Contains(arg, "...") {
 		return filepath.Abs(arg)
 	}
 	if strings.HasSuffix(arg, ".go") {

@@ -557,6 +557,9 @@ func TestFlagsRefused(t *testing.T) {
 			}
 			if tc.flag == "-C=none" {
 				want = "invalid value \"none\" for flag -C (from $GOFLAGS)"
+				if runtime.GOOS == "windows" { // as the go command writes it there
+					want = strings.Replace(want, "$GOFLAGS", "%GOFLAGS%", 1)
+				}
 			}
 			if out := hgoFails(t, dir, []string{`GOFLAGS="` + tc.flag + `"`}, "."); !strings.Contains(out, want) || strings.Contains(out, "watching") {
 				t.Errorf("in GOFLAGS: want %q:\n%s", want, out)

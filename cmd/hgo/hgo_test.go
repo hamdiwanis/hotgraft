@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -60,6 +61,23 @@ func TestPackageDirRejectsFiles(t *testing.T) {
 	_, err := packageDir("go", "main.go", nil)
 	if err == nil || !strings.Contains(err.Error(), "not files") {
 		t.Errorf("packageDir(main.go) = %v, want an error about files", err)
+	}
+}
+
+// A pattern is not a folder, although Windows says that ./... is one.
+func TestPackageDirPattern(t *testing.T) {
+	dir := t.TempDir()
+	for name, text := range map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n", "a.go": "package app\n", "b/b.go": "package b\n"} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700), os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(dir)
+	if got, err := packageDir("go", "./...", nil); err == nil || !strings.Contains(err.Error(), "more than one package") {
+		t.Errorf("packageDir(./...) = %q, %v, want an error about several packages", got, err)
+	}
+	if got, err := packageDir("go", "./b/...", nil); err != nil || filepath.Base(got) != "b" {
+		t.Errorf("packageDir(./b/...) = %q, %v, want the folder b", got, err)
 	}
 }
 
