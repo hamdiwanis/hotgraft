@@ -305,6 +305,18 @@ func TestApplyNewPackage(t *testing.T) {
 	}
 }
 
+// A map that nothing used when the program was linked is not in it, and
+// neither is the code that fills it.
+func TestApplyLeftOutMap(t *testing.T) {
+	resp := Apply(request(t, "Greet", `"hello " + name`, "fmt.Sprint(name, len(Squares), Squares[7])"))
+	if resp.OK || !resp.NeedsRestart || !strings.Contains(resp.Error, "uses a map the program was linked without: "+progPkg+".Squares") {
+		t.Fatalf("got %+v, want a restart", resp)
+	}
+	if got := testprog.Greet("x"); got != "hello x" {
+		t.Errorf("after a refused patch: %q", got)
+	}
+}
+
 // Closures are named by position. One that already exists must run its own new
 // code after another was put before it, and after later patches too.
 func TestApplyClosures(t *testing.T) {

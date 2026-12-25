@@ -114,3 +114,6 @@ Go 1.28 release candidate.
   skipped functions with few funcdata entries, such as one without parameters
   that defers in a loop, and a panic recovered there ended the program with
   "no deferreturn".
+- `link/hotgraft.go` `LeftOutMaps`: refuse code that uses a global map which
+  the host was linked without (`cmd/link` drops the outlined `map.init`
+  functions of unused maps). Its package's init is over, so it would be empty.

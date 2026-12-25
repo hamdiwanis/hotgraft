@@ -27,7 +27,7 @@ import (
 
 // devFlags are required for patching: no inlining, runtime linknames, and the
 // symbol table (-s=false, after the user's -ldflags, wins over their -s).
-var devFlags = []string{"-gcflags=all=-l", "-ldflags=-checklinkname=0"}
+var devFlags = []string{"-gcflags=all=" + build.DevGCFlags, "-ldflags=-checklinkname=0"}
 
 func runCmd(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -713,7 +713,7 @@ func (r *runner) startOnce() error {
 		r.watchBroken(t0)
 		return err
 	}
-	r.builder = &build.Builder{Go: r.goBin, ListFlags: dev.Flags, Env: dev.Env}
+	r.builder = &build.Builder{Go: r.goBin, GCFlags: build.DevGCFlags, ListFlags: dev.Flags, Env: dev.Env}
 	own, err := r.builder.Load(r.dir)
 	if err != nil {
 		return err

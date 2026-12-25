@@ -177,6 +177,14 @@ func Fixed(n int16) string { return "none" }
 
 var fixed any
 
+// Squares is large enough for the compiler to fill it in a function of its
+// own. Nothing uses it, so the linker leaves both out.
+var Squares = map[int]int{
+	1: 1, 2: 4, 3: 9, 4: 16, 5: 25, 6: 36, 7: 49, 8: 64, 9: 81, 10: 100,
+	11: 121, 12: 144, 13: 169, 14: 196, 15: 225, 16: 256, 17: 289, 18: 324, 19: 361, 20: 400,
+	21: 441, 22: 484, 23: 529, 24: 576, 25: 625, 26: 676, 27: 729, 28: 784, 29: 841, 30: 900,
+}
+
 func Encode(s string) string { return "plain " + s }
 
 func Make(name string) func() string {

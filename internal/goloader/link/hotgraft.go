@@ -7,6 +7,7 @@ import (
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/reloctype"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/symkind"
 )
 
@@ -94,6 +95,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 			}
 		}
 	}
+	if maps := linker.leftOutMaps(needInit); len(maps) > 0 {
+		return nil, nil, &LeftOutMaps{maps}
+	}
 	for name := range linker.CgoImportMap {
 		if _, ok := linker.SymMap[name]; !ok {
 			delete(linker.CgoImportMap, name)
@@ -101,6 +105,37 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	}
 	linker.ObjSymbolMap = nil
 	return linker, needInit, nil
+}
+
+// LeftOutMaps is returned by ReadObjFuncs when the code uses global maps that
+// the host was linked without. The compiler puts the code that fills a large
+// map in a function of its own, which the linker leaves out with the map if
+// nothing uses it. The package's init ran without it, so the map would be
+// empty.
+type LeftOutMaps struct{ Names []string }
+
+func (e *LeftOutMaps) Error() string {
+	return "uses a map the program was linked without: " + strings.Join(e.Names, ", ")
+}
+
+// leftOutMaps lists such maps among the added symbols. The init of the
+// packages in inited is loaded too, and fills theirs.
+func (linker *Linker) leftOutMaps(inited []string) []string {
+	var out []string
+	for name, sym := range linker.SymMap {
+		if sym.Offset == constants.InvalidOffset {
+			continue // the host's
+		}
+		for _, r := range sym.Reloc {
+			// The map holds on to the function that fills it.
+			pkg, _, ok := strings.Cut(r.SymName, ".map.init.")
+			if ok && r.Type == reloctype.R_KEEP && !slices.ContainsFunc(inited, func(p string) bool { return obj.PathToPrefix(p) == pkg }) {
+				out = append(out, name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // ReadObjSymbols is a hotgraft addition. It reads one compiled package object

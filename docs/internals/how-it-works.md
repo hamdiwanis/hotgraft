@@ -6,9 +6,10 @@ hotgraft has two halves: **`hgo`**, the command you run, and the **agent**, a sm
 
 ## 1. The dev build
 
-`hgo run` builds your program with two extra flags and one extra file:
+`hgo run` builds your program with a few extra flags and one extra file:
 
 - **`-gcflags=all=-l`** turns off inlining everywhere. Otherwise a caller could hold its own inlined copy of the function you edit, and redirecting the function would miss it. Every call now goes through the function's symbol.
+- **`-d=wrapglobalmapctl=1`**, another compiler flag for all packages, keeps large global maps that nothing uses yet. The compiler normally puts the code that fills such a map in a function of its own, and the linker drops it with the map, so a patch that is the first to use `unicode.Scripts` or a table of yours would find it empty. The web server in our measurements got 0.3% larger with it, and its start was not measurably slower. Before Go 1.27 the compiler uses one core per package with this flag, so only the builds have it, not the compiles of patches.
 - **`-ldflags=-checklinkname=0`** lets the agent reach the runtime internals it needs to register new code (`runtime.firstmoduledata` and friends) and to look at goroutine stacks before writing a jump. It is needed on every platform. `-s=false` is added after your own `-ldflags`, since the agent reads the program's symbol table.
 - **The agent import.** `go build -overlay` adds a file to your main package that imports `github.com/hamdiwanis/hotgraft/agent`, and a temporary copy of `go.mod` (or `go.work`) points that import at the agent source bundled inside `hgo`, which is unpacked into the cache folder and compared byte for byte before each use. A module whose go line is older than the agent's (1.25) gets a generated `go.work` instead, so its go line, and the language rules that come with it, stay as they are. So does a module with a `vendor` folder, with a vendor folder next to that `go.work` that links to the module's and has a `modules.txt` for the workspace. A program that imports the `reload` package has hotgraft's module among its own requirements; the bundled source takes its place, so that the program and the agent share one package, of the version that fits `hgo`. Your files are never changed.
 

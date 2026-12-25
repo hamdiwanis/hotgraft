@@ -83,6 +83,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	return (*Linker)(linker), needInit, err
 }
 
+// LeftOutMaps is a hotgraft addition; see link.LeftOutMaps.
+type LeftOutMaps = link.LeftOutMaps
+
 // PathToPrefix is the symbol-name prefix of a package path: the compiler
 // escapes some characters, such as a dot in the last element ("yaml%2ev3").
 // A hotgraft addition.

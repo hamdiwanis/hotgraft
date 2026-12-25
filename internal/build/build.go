@@ -4,6 +4,7 @@ package build
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -80,11 +81,25 @@ func (e *DepsChanged) Error() string {
 	return "dependencies changed: " + strings.Join(e.Packages, ", ")
 }
 
+// DevGCFlags are the compiler flags hgo run builds a program with, for all
+// packages. The setting keeps the initial values of large maps in the
+// package's init function. The compiler gives each a function of its own
+// otherwise, which the linker drops if nothing uses the map: a patch that is
+// the first to use it would find it empty.
+//
+// Patches are compiled without the setting. They take the map from the
+// program, so it makes no difference to them, and before Go 1.27 the compiler
+// uses one core only with it.
+const DevGCFlags = "-l -d=wrapglobalmapctl=1"
+
 // Builder compiles packages with one toolchain, for one running program. What
 // go list reports is kept in memory only: from one run to the next the Go
 // version or a dependency may have changed without a trace in the package.
 type Builder struct {
 	Go string // go command; must be the toolchain the program was built with
+	// GCFlags are the compiler flags the whole program was built with ("-l"
+	// if empty): go list then reports the very archives it was linked from.
+	GCFlags string
 	// ListFlags are the build flags the program was built with besides the
 	// compiler's (-overlay, -modfile, ...): go list needs them to report the
 	// same packages and archives.
@@ -440,7 +455,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	}
 	// Same compiler flags as the host's dev build, so these are the very
 	// archives the host was linked from: patches may load code from them.
-	flags := append(slices.Clip(b.ListFlags), "-gcflags=all=-l")
+	flags := append(slices.Clip(b.ListFlags), "-gcflags=all="+cmp.Or(b.GCFlags, "-l"))
 	args := append(append([]string{"list"}, flags...), "-deps",
 		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,Imports,EmbedPatterns,EmbedFiles,Module")
 	if export {

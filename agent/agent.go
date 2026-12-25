@@ -217,6 +217,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		extra = append(extra, [2]string{a.Path, a.PkgPath})
 	}
 	linker, needInit, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr, extra, initedPkgs, os.Getenv("HOTGRAFT_NO_INIT") == "")
+	if maps := (*goloader.LeftOutMaps)(nil); errors.As(err, &maps) {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
 	if err != nil {
 		return fail(fmt.Errorf("read object: %w", err))
 	}

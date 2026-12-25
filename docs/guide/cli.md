@@ -69,6 +69,7 @@ Restart reasons:
 | `... code pool full ...` | The pool for patched code is full; a restart empties it. |
 | `the program replaced itself (exec) ...` | The program called `exec` on itself, as some do to load their configuration again. It then runs the code it was built from, so hgo builds it anew. |
 | `needs code the running program does not have: ...` | The patch uses code hgo couldn't find to load. |
+| `uses a map the program was linked without: V` | A large global map that nothing used was dropped from the program with the code that fills it. Only in programs built without `hgo run`. |
 
 The agent can also refuse a patch and ask for a restart, for example when the program file on disk is no longer the running program. If the build for a restart fails, hgo prints the error and waits for the next save.
 
@@ -161,6 +162,8 @@ hgo patch -pid PID [-funcs FUNCS] [-go CMD] [-v] PKG
 ```
 
 Patches a running program once. The program must import `github.com/hamdiwanis/hotgraft/agent` and be built with `-gcflags=all=-l -ldflags=-checklinkname=0`, by the same toolchain. `PKG` is the directory of the package to compile.
+
+A patch can't be the first code to use a large global map in a program built this way: the linker dropped the map, and hgo patch says so. `hgo run` builds its programs so that they keep such maps.
 
 | Flag | Meaning |
 |---|---|
