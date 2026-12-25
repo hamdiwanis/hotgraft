@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +32,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -548,14 +550,25 @@ func writeReport(t *testing.T, path string, rows []result) {
 	fmt.Fprintf(f, "## %s\n\n%s\n", t.Name(), b.String())
 }
 
-// freeAddr returns a free 127.0.0.1 address.
+// freeAddr returns a free 127.0.0.1 address for a program that starts later,
+// and perhaps again. No other test gets it. Its port is below those that the
+// system gives to connections, which could take it in the meantime.
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	const low, high = 10000, 32000
+	nextPort.Do(func() { nextPort.n.Store(uint32(rand.IntN(high - low))) }) // other tests may run too
+	for range high - low {
+		addr := fmt.Sprintf("127.0.0.1:%d", low+nextPort.n.Add(1)%(high-low))
+		if l, err := net.Listen("tcp", addr); err == nil {
+			l.Close()
+			return addr
+		}
 	}
-	addr := l.Addr().String()
-	l.Close()
-	return addr
+	t.Fatal("no free port")
+	return ""
+}
+
+var nextPort struct {
+	sync.Once
+	n atomic.Uint32
 }
