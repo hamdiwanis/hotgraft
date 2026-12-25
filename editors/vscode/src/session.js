@@ -49,7 +49,7 @@ class Session extends EventEmitter {
       for (const l of lines) {
         if (l.event) {
           if (l.event.event === 'watching') running = true;
-          else if (l.event.event === 'exited' || l.event.event === 'building') running = false;
+          else if (l.event.event === 'exited' || l.event.event === 'waiting') running = false;
           this.emit('event', l.event);
         } else if (l.version !== undefined) {
           this.emit('version', l.version);

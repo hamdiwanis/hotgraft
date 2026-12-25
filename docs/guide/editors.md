@@ -34,7 +34,7 @@ For a plugin:
 
   | Event | |
   |---|---|
-  | `building` | Building. After `restarting`, for the restart. |
+  | `building` | Building. After `restarting`, for the restart: the old program still runs. |
   | `watching` | The program runs. |
   | `patched` | The save is live: `functions` and `duration_ms`. |
   | `restarting` | Show the `reasons`, since the program's state is lost. |
@@ -45,4 +45,4 @@ For a plugin:
 - **Stop it** on Linux and macOS with `SIGTERM` to hgo, which stops the program too and kills it after 5 seconds, or on a second signal. Don't kill hgo there: the program would keep running. On Windows end the hgo process; the system ends the program with it.
 - **If the editor crashes**, hgo notices that nobody reads the events, and stops the program (on Windows with the next event).
 
-The first build can fail, and then hgo exits: start it again when something is saved, or let the user do it. After a failed restart it waits for the next save itself.
+The first build can fail, and then hgo exits: start it again when something is saved, or let the user do it. If the build for a restart fails, hgo keeps the old program and tries again with the next save itself.

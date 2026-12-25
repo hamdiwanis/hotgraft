@@ -51,7 +51,7 @@ The diff also decides when **not** to patch:
 - a generic function whose dictionary (the types its body needs, passed by its callers) changed;
 - changed `init` functions or package initialization code, which only run at startup (closures they create are patched as usual).
 
-Those need a restart, and `hgo run` does it.
+Those need a restart, and `hgo run` does it. It builds the new program to another file, since the old one runs until that is done, and the agent, a debugger and Windows need its file. Then it stops the old one and puts the new file in its place. From the first step of the build on, what hgo knows is about the new program. So if the build fails, it doesn't patch the old one any more, and tries the restart again with the next save.
 
 **Method sets** are decided with the agent's help. The process keeps its type descriptors: a patch can't add a method to one, because the descriptor has 32-bit offsets into the binary, and libraries such as `encoding/json` remember what they once found out about a type. So when the methods of a type differ, hgo asks the agent which ones the process's descriptor has. If it has none for the type, the patch brings the new one. Otherwise hgo reads the interface types in the archives of all packages of the program (0.1 to 0.3 s for a web server, once per run, and only then) and restarts if the type implements one of them with the old methods but not with the new, or the reverse. It also restarts for an exported method if the process has a function that the compiler marked as looking up methods by name. It keeps comparing at later saves, since those can bring an interface that a method added earlier makes the type implement.
 

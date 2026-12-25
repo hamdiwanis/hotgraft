@@ -78,7 +78,7 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `code pool full`: the pool for patched code is full after about 3,000 patches. The restart empties it.
 - `the program replaced itself (exec)`: the program started itself again in the same process, which undoes the patches. hgo restarts it with the code on disk. A program that has no patches yet can do so without a restart.
 
-If the build for a restart fails, hgo shows the error and waits for your next save, with no program running.
+If the build for a restart fails, hgo shows the error, the old program goes on, and your next save tries again. Until a build works no save is patched, since the restart is still due. See [Command reference](cli.md#output).
 
 ## cgo
 

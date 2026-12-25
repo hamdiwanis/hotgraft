@@ -29,7 +29,7 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | `-ldflags` | Added to hgo's own. Variables set with `-X` keep their value after a patch; a patch that is the first to use such a variable restarts. `-s` is overridden, with a warning: patching needs the symbol table. Only for the main package, so a pattern other than `all=` is refused. |
 | `-mod`, `-modfile` | As for `go build`. With `-mod=mod`, a save that needs a module `go.mod` lacks adds it and restarts. |
 | `-overlay` | hgo watches the files that the overlay puts in place, instead of those they replace. A change of the overlay file itself restarts. |
-| `-o FILE` | Builds the program to `FILE`, or into the folder `FILE`, and leaves it there. It is the dev build, without the patches made since. |
+| `-o FILE` | Builds the program to `FILE`, or into the folder `FILE`, and leaves it there. It is the dev build, without the patches made since. After a restart it is the new program, which takes the place of the old one when that has stopped. |
 | `-buildvcs`, `-v` | For the build. A patch leaves the program's build information as it is. |
 | `-x` | Prints the commands of the build and of every patch. |
 | `-work` | Prints the temporary folders of hgo and of the go command, and keeps them, with the objects of every patch. |
@@ -102,7 +102,21 @@ Restart reasons:
 | `the program has already made the type T with reflect` | The program built a type at run time (`reflect.SliceOf`, `reflect.New`, ...) that its code didn't have, and now the code has it. There would be two of it. |
 | `uses a map the program was linked without: V` | A large global map that nothing used was dropped from the program with the code that fills it. Only in programs built without `hgo run`. |
 
-The agent can also refuse a patch and ask for a restart, for example when the program file on disk is no longer the running program. If the build for a restart fails, hgo prints the error and waits for the next save.
+The agent can also refuse a patch and ask for a restart, for example when the program file on disk is no longer the running program.
+
+For a restart, hgo **builds first**. The old program runs until the new one is ready, so it is only gone for as long as it takes to stop one and start the other. If a file is saved during the build, hgo builds again. If the build fails, the old program goes on:
+
+```console
+hgo ↻ restarting (state is lost)
+      thumb uses cgo, which cannot be patched
+hgo › building ./cmd/server
+# example.com/app/thumb
+../../thumb/thumb.go:6:39: undefined: x2
+hgo ✗ build failed: exit status 1
+hgo · the old program goes on, waiting for the next save
+```
+
+The next save tries the restart again, with all that changed since, also if hgo could patch that save alone.
 
 ### `-v`
 
@@ -163,7 +177,7 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 
 | `event` | Fields | Meaning |
 |---|---|---|
-| `building` | `package`, `dir` | The program is being built, at the start or for a restart. `package` is as in the messages, `dir` its folder. |
+| `building` | `package`, `dir` | The program is being built, at the start or for a restart. The old one runs meanwhile. `package` is as in the messages, `dir` its folder. |
 | `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
 | `patched` | `functions`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
 | `unchanged` | | A save changed no function and no embedded file. |
@@ -171,10 +185,10 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 | `waiting_for_debugger` | | A save has to wait: a debugger holds the program, at a breakpoint for example. The save's result follows when the program goes on. |
 | `refused` | `functions`, `message` | A save was not patched because a debugger has breakpoints where hgo has to write, at the start of these functions. The program goes on without it, and the next save tries again. |
 | `error` | `message` | Something else went wrong. |
-| `restarting` | `reasons` | A change needs a restart: the [reasons](#output) as in the messages. `building` and `watching` follow, or an error and `waiting`. |
+| `restarting` | `reasons` | A change needs a restart: the [reasons](#output) as in the messages. `building` and `watching` follow, or an error. If the build fails, the old program goes on, and the next save brings `restarting` again; `waiting` follows if no program runs. |
 | `waiting` | | No program runs, since it could not be built or started. The next save tries again. |
 | `warning` | `message` | A warning; hgo carries on. |
-| `exited` | `code` | The program exited, other than for a restart. hgo exits with the same code, unless `waiting` follows. |
+| `exited` | `code` | The program exited, other than for a restart; it can also do so while the next one is built. hgo exits with the same code, unless `waiting` follows. |
 
 After `compile_error`, `refused` and `error` the program keeps running the last good code, unless `waiting` follows or hgo exits.
 
@@ -182,7 +196,7 @@ After `compile_error`, `refused` and `error` the program keeps running the last 
 
 Ctrl-C stops the program and then hgo. In a terminal the program gets Ctrl-C directly, as it would under `go run`; hgo doesn't send it a second one. A `SIGTERM` sent to hgo is passed on to the program, and `SIGHUP` (the terminal was closed) ends it too, unless hgo was started with `nohup`. If the program hasn't exited after 5 seconds, or on a second Ctrl-C, hgo kills it.
 
-hgo exits with the program's exit code, or 128 plus the signal number if a signal ended it, so scripts see what they would see without hgo. Errors of hgo's own (a bad flag, a failed first build) exit with 1. A program that exits before its agent starts ends hgo with its exit code:
+hgo exits with the program's exit code, or 128 plus the signal number if a signal ended it, so scripts see what they would see without hgo. That goes for a program that ends by itself while hgo builds the next one, too. Errors of hgo's own (a bad flag, a failed first build) exit with 1. A program that exits before its agent starts ends hgo with its exit code:
 
 ```console
 hgo ✗ program exited before the agent started (exit status 3)

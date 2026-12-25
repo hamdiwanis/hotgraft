@@ -2,11 +2,13 @@ package main
 
 import (
 	"errors"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestVersionLess(t *testing.T) {
@@ -112,4 +114,29 @@ func TestMessages(t *testing.T) {
 	if got := names([]string{"a.A", "a.B", "a.C", "a.D", "a.E", "a.F"}); got != "a.A, a.B, a.C, a.D, +2 more" {
 		t.Errorf("names = %q", got)
 	}
+}
+
+func short(t *testing.T, d *time.Duration, to time.Duration) {
+	old := *d
+	*d = to
+	t.Cleanup(func() { *d = old })
+}
+
+// stderr returns what f prints there.
+func stderr(t *testing.T, f func()) string {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	old := os.Stderr
+	os.Stderr = file
+	defer func() { os.Stderr = old }()
+	f()
+	out, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

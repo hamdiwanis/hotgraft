@@ -50,13 +50,18 @@ test('colors and tooltips', () => {
   const tip = (...events) => status(after(...events)).tooltip;
   assert.match(tip(watching), /pid 7/);
   assert.match(tip(watching, compileError), /a\.go:3:2: undefined: x\nThe program runs the last good code/);
+  assert.match(tip(watching, restarting, building, compileError), /pid 7[^]*The program runs the last good code/);
   assert.match(tip(watching, restarting, building, compileError, waiting), /No program runs/);
   assert.match(tip(watching, e('patched', { ...patched, kept_closures: ['main.run'] })), /old code:\n {2}main\.run/);
   const other = e('restarting', { reasons: ['uses cgo'] });
   assert.match(tip(watching, restarting, building, watching, other, building, watching, patched), /uses cgo\n.*store\.Pair, go\.mod changed$/);
   let s = after(watching);
-  for (let i = 0; i < 20; i++) s = next(s, restarting);
+  for (let i = 0; i < 20; i++) s = [restarting, building, watching].reduce(next, s);
   assert.equal(s.restarts.length, 5);
+  // The state is not lost if the old program goes on.
+  assert.deepEqual(after(watching, restarting, building, compileError, patched).restarts, []);
+  assert.equal(after(watching, restarting, building, compileError, restarting, building, watching, patched).restarts.length, 1);
+  assert.equal(after(watching, restarting, building, error, waiting, building, watching).restarts.length, 1);
 });
 
 test('a debugger is attached', () => {

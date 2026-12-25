@@ -272,7 +272,9 @@ stay();`);
 });
 
 test('hgo that crashes leaves no program', { skip: windows && 'the real hgo has the system do this on Windows' }, async (t) => {
-  for (const [name, crash, want] of [['killed', `process.kill(process.pid, 'SIGKILL')`, 'exited (SIGKILL)'], ['panic', 'process.exit(2)', 'exited (2)']]) {
+  for (const [name, crash, want] of [['killed', `process.kill(process.pid, 'SIGKILL')`, 'exited (SIGKILL)'], ['panic', 'process.exit(2)', 'exited (2)'],
+    // The program goes on while the next one is built.
+    ['panic during the build for a restart', `{ emit('restarting', { reasons: ['x'] }); emit('building'); process.exit(2); }`, 'exited (2)']]) {
     await t.test(name, async (t) => {
       const w = open(t, `
 const p = child.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });

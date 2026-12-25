@@ -52,6 +52,8 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestComeBack` | Functions, variables and types that are deleted by one save and come back changed with a later one. |
 | `TestNewPackage` | A package first imported by a patch is watched, also if it did not compile at first. |
 | `TestSlowStart` | A program that takes 7 seconds to initialize is waited for, and a save meanwhile isn't lost. |
+| `TestRestartBuild` | The old program answers, from its own file, while the next one is built, and goes on if that fails, without getting patches. What was saved since is all in the next one. If it exits by itself meanwhile, hgo does too. Also with `-o`. |
+| `TestRestartSaving` | A program that keeps writing to a folder it embeds doesn't keep hgo building for good. |
 | `TestLinkedFolder` | A program in a folder known by a symbolic link. |
 | `TestVendor` | A program with a `vendor` folder, whose dependency exists nowhere else. |
 | `TestDependency` | A dependency edited in place is never mixed into a patch. |

@@ -11,6 +11,7 @@
 //   errors    the compile errors that are not fixed yet
 //   message   why it failed
 //   reasons   why the program was restarted, until something else happens
+//   due       the restart that hgo is about, like those in restarts
 //   restarts  the last restarts, newest first: { time, reasons }
 //   code      the exit code of the program, or of hgo
 const idle = { phase: 'idle', errors: [], reasons: [], restarts: [] };
@@ -23,15 +24,20 @@ function started(pkg) {
 const list = (v) => (Array.isArray(v) ? v : []);
 const RESTARTS = 5;
 
+// lost adds the restart that was due to the last ones: the old program is gone.
+// If the build fails before that, it goes on.
+const lost = (s) => ({ due: undefined, restarts: s.due ? [s.due, ...s.restarts].slice(0, RESTARTS) : s.restarts });
+
 // next returns the state after an event. One that it does not know changes
 // nothing: hgo may have more of them than this code.
 function next(s, e) {
   switch (e.event) {
     case 'building':
-      // For a restart, the reasons are still what matters.
-      return { ...s, phase: s.phase === 'restarting' ? s.phase : 'building', package: e.package ?? s.package, pid: undefined };
+      // For a restart, the reasons are still what matters, and the old program
+      // runs until the build is done, or on if it fails.
+      return { ...s, phase: s.phase === 'restarting' ? s.phase : 'building', package: e.package ?? s.package };
     case 'watching':
-      return { ...s, phase: 'watching', package: e.package ?? s.package, pid: e.pid, packages: e.packages, errors: [],
+      return { ...s, phase: 'watching', package: e.package ?? s.package, pid: e.pid, packages: e.packages, errors: [], ...lost(s),
         reasons: s.phase === 'restarting' ? s.reasons : [] };
     case 'patched':
       return { ...s, phase: 'patched', functions: list(e.functions), ms: e.duration_ms ?? 0, kept: list(e.kept_closures), errors: [], reasons: [] };
@@ -46,10 +52,10 @@ function next(s, e) {
     case 'refused': // a debugger has breakpoints in the way
       return { ...s, phase: 'failed', failure: 'not patched', message: e.message, functions: list(e.functions), errors: [], reasons: [] };
     case 'waiting': // comes after an error
-      return { ...s, phase: 'failed', pid: undefined };
+      return { ...s, phase: 'failed', pid: undefined, ...lost(s) };
     case 'restarting': {
       const reasons = list(e.reasons);
-      return { ...s, phase: 'restarting', reasons, restarts: [{ time: e.time, reasons }, ...s.restarts].slice(0, RESTARTS) };
+      return { ...s, phase: 'restarting', reasons, due: { time: e.time, reasons } };
     }
     case 'exited':
       return { ...s, phase: 'stopped', pid: undefined, code: e.code, reasons: [] };

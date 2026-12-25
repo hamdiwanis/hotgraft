@@ -110,12 +110,8 @@ func runCmd(args []string) error {
 	}
 
 	for {
-		var exited <-chan struct{}
-		if r.app != nil {
-			exited = r.app.done
-		}
 		select {
-		case <-exited:
+		case <-r.exited():
 			r.app.cleanup()
 			if r.app.err != nil {
 				fail("program exited: %v", r.app.err)
@@ -130,7 +126,7 @@ func runCmd(args []string) error {
 			continue
 		case <-time.After(r.watch.interval(*poll)):
 		}
-		if r.app != nil && r.app.replaced() {
+		if r.app != nil && r.why == nil && r.app.replaced() {
 			r.restartNow("the program replaced itself (exec) and runs without the earlier patches")
 			continue
 		}
@@ -157,15 +153,19 @@ func runCmd(args []string) error {
 		// What is compiled next is at least as new as this. A save made
 		// meanwhile differs from it, so the next look finds it.
 		r.seen = cur
-		if r.app != nil && r.dev.overlay.changed() {
-			r.restartNow("overlay changed: " + relDir(r.dev.overlay.file))
-			continue
-		}
 		if r.app == nil {
 			// The last build failed: try again with this save.
 			if err := r.start(); err != nil {
 				r.failed(err)
 			}
+			continue
+		}
+		if r.why != nil { // the same, and the old program goes on
+			r.restart(r.why)
+			continue
+		}
+		if r.dev.overlay.changed() {
+			r.restartNow("overlay changed: " + relDir(r.dev.overlay.file))
 			continue
 		}
 		moved, same := r.embeds.compare()
@@ -468,22 +468,50 @@ func failed(err error) {
 // restartNow restarts the program, saying why, or reports why it could not.
 // Embedded files that changed are a reason of their own.
 func (r *runner) restartNow(why ...string) {
-	why = slices.Concat(r.embeds.reasons(), why)
+	r.restart(slices.Concat(r.embeds.reasons(), why))
+}
+
+// restart builds the program and starts it in the place of the one that runs,
+// which goes on until the build is done, and after it if it fails.
+func (r *runner) restart(why []string) {
 	restarting("restarting (state is lost)")
 	for _, w := range why {
 		detail(w)
 	}
 	emit("restarting", restartingEvent{why})
-	if err := r.restart(); err != nil {
+	r.why = why
+	if err := r.start(); err != nil {
 		r.failed(err)
 	}
 }
+
+// moment is how long hgo waits for the end of a program that may just have got
+// a signal.
+var moment = 200 * time.Millisecond
 
 // failed reports why the program could not be started.
 func (r *runner) failed(err error) {
 	var in interrupted
 	if errors.As(err, &in) {
 		r.sigs <- in.sig // the main loop ends hgo
+		return
+	}
+	if err == errEnded {
+		return // so does this
+	}
+	if r.app != nil {
+		// What ended the build may have ended the program too, as Ctrl-C does.
+		select {
+		case <-r.exited():
+			failed(err)
+			return
+		case sig := <-r.sigs:
+			r.sigs <- sig
+			return
+		case <-time.After(moment):
+		}
+		failed(err)
+		idle("the old program goes on, waiting for the next save")
 		return
 	}
 	failed(err)
@@ -558,7 +586,8 @@ type runner struct {
 	goBin, dir, bin string
 	tmp             string // removed on exit: the binary, baselines, patch objects
 	args            []string
-	app             *process // nil while the last build failed
+	app             *process // nil if it could not be started
+	why             []string // the reasons for a restart that is not done: until then app can't be patched, since the rest here is about the new build
 	builder         *build.Builder
 	dev             *devBuild
 	flags           *buildFlags         // the user's
@@ -575,6 +604,14 @@ type runner struct {
 	seen            map[string]string // the state of dirs that was built or patched last
 	sigs            chan os.Signal
 	hook            *hook // -on-patch; nil without it, and until the program first ran
+}
+
+// exited returns a channel that is closed when the program that runs has ended.
+func (r *runner) exited() <-chan struct{} {
+	if r.app == nil {
+		return nil
+	}
+	return r.app.done
 }
 
 // process is a running program.
@@ -678,10 +715,12 @@ func (e interrupted) exitCode() exitCode {
 	return 1
 }
 
-func (r *runner) build() error {
+// build builds the program to the file out. It gives up if the program that runs
+// meanwhile ends.
+func (r *runner) build(out string) error {
 	step("building %s", relDir(r.dir))
 	emit("building", buildingEvent{relDir(r.dir), r.dir})
-	args := slices.Concat([]string{"build", "-gcflags=all=" + r.flags.gcflags(), r.flags.ldflags()}, r.dev.Flags, r.flags.building(!r.built), []string{"-o", r.bin, "."})
+	args := slices.Concat([]string{"build", "-gcflags=all=" + r.flags.gcflags(), r.flags.ldflags()}, r.dev.Flags, r.flags.building(!r.built), []string{"-o", out, "."})
 	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
 	var output bytes.Buffer
@@ -719,6 +758,10 @@ func (r *runner) build() error {
 		_ = b.Process.Kill()
 		<-finished
 		return interrupted{sig}
+	case <-r.exited():
+		_ = b.Process.Kill()
+		<-finished
+		return errEnded
 	}
 }
 
@@ -737,20 +780,29 @@ func removeTemp(dir string) {
 // it does not run the code on disk, and hgo does not know what it runs.
 var errSaved = errors.New("a file was saved meanwhile")
 
+// errEnded means that the old program ended by itself while the new one was
+// built. That ends hgo, as it does at any other time.
+var errEnded = errors.New("the program exited")
+
 // start builds and starts the program, and does it again if a file is saved
 // while it does: patches are only right for a program built from known code.
 func (r *runner) start() error {
-	for {
+	for tries := 1; ; tries++ {
 		if err := r.startOnce(); err != errSaved {
 			return err
+		}
+		if tries == 3 && r.app != nil {
+			// The old program may be what saves, to a folder that it embeds.
+			r.app.stop()
+			r.app = nil
 		}
 	}
 }
 
-// startOnce builds and starts the program, records the baseline objects and
-// waits for the agent.
+// startOnce builds the program, stops the one that runs, if there is one, and
+// starts the new one. Then it records the baseline objects and waits for the
+// agent.
 func (r *runner) startOnce() error {
-	r.app = nil
 	t0 := time.Now()
 	opts := r.flags.devOptions()
 	err := r.readOverlay(&opts.Overlay)
@@ -764,7 +816,13 @@ func (r *runner) startOnce() error {
 		return err
 	}
 	r.dev = dev
-	if err := r.build(); err != nil {
+	out := r.bin
+	if r.app != nil {
+		// It needs its file: Windows can't replace one that runs, and the agent,
+		// a debugger and hgo patch read it.
+		out = filepath.Join(r.tmp, "next", filepath.Base(r.bin))
+	}
+	if err := r.build(out); err != nil {
 		r.watchBroken(t0)
 		return err
 	}
@@ -782,6 +840,18 @@ func (r *runner) startOnce() error {
 	}
 	r.embeds.remember()
 
+	if r.app != nil {
+		select {
+		case <-r.exited():
+			return errEnded
+		default:
+		}
+		r.app.stop() // now, since it can hold a port that the new one needs
+		r.app = nil
+		if err := install(out, r.bin); err != nil {
+			return err
+		}
+	}
 	app, err := startProcess(r.bin, r.args)
 	if err != nil {
 		return err
@@ -809,7 +879,7 @@ func (r *runner) startOnce() error {
 		return err
 	}
 	started = true
-	r.app, r.pending = app, map[string]bool{}
+	r.app, r.why, r.pending = app, nil, map[string]bool{}
 	ready("watching %s · %s · pid %d", relDir(r.dir), plural(len(r.dirs), "package", "packages"), app.cmd.Process.Pid)
 	emit("watching", watchingEvent{relDir(r.dir), r.dir, app.cmd.Process.Pid, len(r.dirs)})
 	r.hook.live(change{restarted: true, pid: app.cmd.Process.Pid})
@@ -1004,14 +1074,34 @@ func (p *process) stop() {
 	p.cleanup()
 }
 
-// restart stops the program and starts a fresh build of it.
-func (r *runner) restart() error {
-	app := r.app
-	r.app = nil
-	if app != nil {
-		app.stop()
+// install moves the file from, a program, to the place of one that has stopped.
+func install(from, to string) error {
+	if runtime.GOOS == "windows" {
+		// A debugger may still have it open: then it can be moved, but not
+		// replaced. go build does the same.
+		_ = os.Remove(to + "~")
+		_ = os.Rename(to, to+"~")
+		defer os.Remove(to + "~")
 	}
-	return r.start()
+	if os.Rename(from, to) == nil {
+		return nil
+	}
+	// -o names another disk. The copy has to be a new file: macOS kills a
+	// program whose file was written over.
+	src, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	if err := os.Remove(to); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	dst, err := os.OpenFile(to, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o777) // as go build
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	return errors.Join(err, dst.Close())
 }
 
 func (r *runner) cleanup() {

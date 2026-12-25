@@ -15,6 +15,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - `hgo run` takes the flags of `go build`: `-mod`, `-modfile`, `-overlay`, `-trimpath`, `-C`, `-o`, `-p`, `-x`, `-work`, `-a` and others, next to `-tags` and `-ldflags`. They hold for the first build and for every patch. `-gcflags='all=-N -l'` is the same as `-debug`. Those that hgo can't do, such as `-race`, it refuses with the reason. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#build-flags)
 - From this release on, there is hgo as a [binary](https://hamdiwanis.github.io/hotgraft/getting-started#binaries) for every platform, with checksums, an SBOM and build provenance. [Releases and support](https://hamdiwanis.github.io/hotgraft/project/releases) says how to check them, and what is supported.
 - `hgo run -debug` builds the program and its patches without optimizations, so that a debugger finds every variable. `hgo patch -debug` patches a program built that way.
+- A restart builds first. The old program runs until the new one is ready, instead of being gone for the whole build. If the build fails, it goes on, and the next save tries again. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#output)
 - A page about [debugging](https://hamdiwanis.github.io/hotgraft/guide/debugging): how to attach, what a debugger sees of a patched program, and what it doesn't.
 
 ### Fixed
