@@ -143,6 +143,7 @@ Without the hardware, Wine runs the Windows tests on Linux, and qemu's user mode
 
 - Neither shows a missing flush of the instruction cache, or what a core sees of another one's writes without it. `TestFlushThunksFirst` checks the order of the steps instead.
 - qemu's user mode has no `ptrace`, so nothing with a debugger runs there. Version 8.2 can hang when a program starts another one; 11.0 did not.
+- A program starts slowly in qemu. `TestCrash` and `TestEmbedOwn` fail there if it writes to its file only after `hgo` looked, and `TestLinkname`, which starts 40 processes, on a busy machine if that takes more than the 5 seconds a request may take.
 - Wine (9.0 and 12.0-rc3) has no Unix-domain sockets, which `hgo` needs to talk to the agent. It takes a copy of Go whose `net` package sends them over TCP. Wine 9.0 also reports symbolic links as made that are not there, which fails `TestVendorWorkspace` and `TestVendorWorkspaceReload`, and doesn't tell Go 1.28 what it asks before it preempts a goroutine: a program with a goroutine in a tight loop hangs there. Wine 12 does.
 - There is no such thing for macOS. `go vet` with `GOOS=darwin` checks the types, and needs a C compiler for macOS with cgo on.
 
