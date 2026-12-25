@@ -54,7 +54,8 @@ Restart reasons:
 
 | Reason | Meaning |
 |---|---|
-| `signature changed: F` | A function's or method's parameter, result or receiver types changed, or a constant or alias in them did (the `n` of `[n]int`). |
+| `signature changed: F, ...` | A function's or method's parameter, result or receiver types changed, and the rest of the line says how something could still call the old version. See [Signatures](what-patches-live.md#signatures). |
+| `signature changed: F` | A constant in the signature changed (the `n` of `[n]int`). |
 | `type changed: T` | A type's layout changed, or fields were reordered. |
 | `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
 | `global changed type: V` | A package-level variable has another type. |
@@ -184,7 +185,7 @@ Unless `PKG` is the main package, hgo patch doesn't know what else is in the pro
 
 A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup) is told about these patches too.
 
-Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`.
+Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`. Without `-funcs`, it refuses a [changed signature](what-patches-live.md#signatures), also if all callers were updated: it doesn't know all the code that the program ran before.
 
 ## `hgo version`
 

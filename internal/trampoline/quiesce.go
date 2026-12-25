@@ -116,17 +116,24 @@ const (
 	gScan      = 0x1000
 )
 
-var scanG = func(gp unsafe.Pointer) {
+// hasStack reports whether gp is a goroutine other than this one with a stack
+// that can be walked while the world is stopped.
+func hasStack(gp unsafe.Pointer) bool {
 	switch readgstatus(gp) &^ gScan {
 	case gIdle, gDead, gDeadExtra:
-		return
+		return false
 	}
 	// Skip this goroutine, the only one running: its saved state is stale.
 	// A g starts with its stack bounds (runtime.g.stack), and this
 	// function's own frame is on that stack.
 	var here byte
 	sp := uintptr(unsafe.Pointer(&here))
-	if bounds := (*[2]uintptr)(gp); bounds[0] <= sp && sp < bounds[1] {
+	bounds := (*[2]uintptr)(gp)
+	return sp < bounds[0] || bounds[1] <= sp
+}
+
+var scanG = func(gp unsafe.Pointer) {
+	if !hasStack(gp) {
 		return
 	}
 	n := gcallers(gp, 0, scan.pcs[:])

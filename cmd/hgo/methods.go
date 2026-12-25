@@ -132,9 +132,10 @@ func (m *methodSets) check(k known) error {
 // dynamicCode is what the program can find methods by at run time.
 type dynamicCode struct {
 	interfaces map[string]diff.Methods
-	byName     []string // functions that look up methods by any name
-	named      []string // the methods looked up by a fixed name
-	all        bool     // as in known
+	byName     []string            // functions that look up methods by any name
+	named      []string            // the methods looked up by a fixed name
+	refers     map[string][]string // what packages name without importing it, with these
+	all        bool                // as in known
 }
 
 // implements tells which interfaces a type implements that has the methods
@@ -251,7 +252,7 @@ func (m *methodSets) read(k known) (*dynamicCode, error) {
 	if m.dynamic == nil {
 		m.dynamic = map[string]*diff.Dynamic{}
 	}
-	c := &dynamicCode{interfaces: map[string]diff.Methods{}, all: k.all}
+	c := &dynamicCode{interfaces: map[string]diff.Methods{}, refers: map[string][]string{}, all: k.all}
 	var linked []string
 	for _, f := range files {
 		if f.err != nil {
@@ -262,6 +263,9 @@ func (m *methodSets) read(k known) (*dynamicCode, error) {
 		}
 		maps.Copy(c.interfaces, f.d.Interfaces)
 		c.named = append(c.named, f.d.Named...)
+		for _, name := range f.d.Refers {
+			c.refers[name] = append(c.refers[name], f.pkg)
+		}
 		if f.own || !k.linked(f.pkg) {
 			c.byName = append(c.byName, f.d.ByName...)
 		} else if f.pkg != "reflect" && !strings.HasPrefix(f.pkg, loaderPkg) {

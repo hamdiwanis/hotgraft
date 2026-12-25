@@ -1,0 +1,149 @@
+package trampoline
+
+import (
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+//go:noinline
+func stay(ch chan bool) { ch <- true; <-ch }
+
+//go:noinline
+func holds(ch chan bool) { stay(ch); work() }
+
+//go:noinline
+func deep(n int, ch chan bool) {
+	if n > 0 {
+		deep(n-1, ch)
+		return
+	}
+	stay(ch)
+}
+
+//go:noinline
+func holdsDeep(ch chan bool) { deep(500, ch); work() }
+
+//go:noinline
+func given(a *state, b int, ch chan bool) { ch <- a != nil && b == 1 }
+
+//go:noinline
+func starts(a *state, ch chan bool) { go given(a, 1, ch) }
+
+//go:noinline
+func defers(ch chan bool) {
+	defer given(nil, 1, ch)
+	panic("x")
+}
+
+// goStatement returns the entry of the function the compiler made for the go
+// statement in starts. The linker puts it near.
+func goStatement(t *testing.T) uintptr {
+	for f := funcAddr(starts); ; {
+		f = end(f)
+		for i := uintptr(0); runtime.FuncForPC(f+i) == nil; i++ {
+			if i == 1000 {
+				t.Fatal("starts.gowrap1 not found")
+			}
+		}
+		if strings.HasSuffix(runtime.FuncForPC(f).Name(), ".starts.gowrap1") {
+			return f
+		}
+	}
+}
+
+func TestWaitLeft(t *testing.T) {
+	const short = 20 * time.Millisecond
+	in := []uintptr{funcAddr(target), funcAddr(holds), funcAddr(holdsDeep), funcAddr(leaf)}
+	if f := WaitLeft(in, short); f != 0 {
+		t.Fatalf("in %s, want none", runtime.FuncForPC(f).Name())
+	}
+	if f := WaitLeft(nil, short); f != 0 {
+		t.Fatal("nothing to leave, but not left")
+	}
+	for name, fn := range map[string]func(chan bool){"a function that called another": holds, "one far up the stack": holdsDeep} {
+		ch := make(chan bool)
+		go fn(ch)
+		<-ch
+		t0 := time.Now()
+		if f := WaitLeft(in, short); f != funcAddr(fn) {
+			t.Errorf("%s: in %#x, want %#x", name, f, funcAddr(fn))
+		}
+		if d := time.Since(t0); d < short {
+			t.Errorf("%s: gave up after %v", name, d)
+		}
+		time.AfterFunc(short, func() { ch <- true })
+		if f := WaitLeft(in, time.Minute); f != 0 {
+			t.Errorf("%s: in %#x after it returned", name, f)
+		}
+	}
+}
+
+// TestWaitLeftNotStarted looks at goroutines that have not run yet: the only
+// thing on their stack is the function made for the go statement.
+func TestWaitLeftNotStarted(t *testing.T) {
+	wrapper := goStatement(t)
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	ch, seen := make(chan bool, 1000), 0
+	for range 200 {
+		starts(new(state), ch)
+		if WaitLeft([]uintptr{wrapper}, 0) == wrapper {
+			seen++
+		}
+		<-ch
+	}
+	t.Logf("seen before it ran: %d of 200", seen)
+	if seen == 0 {
+		t.Error("a goroutine that has not run yet was never seen")
+	}
+}
+
+// TestWaitLeftBusy does it while goroutines start others, panic and block in
+// all kinds of ways: every stack has to be walked to its end.
+func TestWaitLeftBusy(t *testing.T) {
+	stop := make(chan bool)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ch := make(chan bool, 1)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				func() {
+					defer func() { _ = recover() }()
+					defers(ch)
+				}()
+				<-ch
+				starts(new(state), ch)
+				<-ch
+				time.Sleep(time.Microsecond)
+				deep(100, func() chan bool { c := make(chan bool); go func() { <-c; c <- true }(); return c }())
+			}
+		}()
+	}
+	n := 0
+	for t0 := time.Now(); time.Since(t0) < 2*time.Second; n++ {
+		if f := WaitLeft([]uintptr{funcAddr(target)}, 0); f != 0 {
+			t.Fatalf("round %d: a stack that was not walked to its end", n)
+		}
+	}
+	close(stop)
+	wg.Wait()
+	t.Logf("%d rounds", n)
+}
+
+func TestEnd(t *testing.T) {
+	for _, f := range []uintptr{funcAddr(target), funcAddr(holds), funcAddr(TestWaitLeftBusy)} {
+		e := end(f)
+		if !inFunc(f, e-1) || inFunc(f, e) {
+			t.Errorf("%s: end %#x is not that of %#x", runtime.FuncForPC(f).Name(), e, f)
+		}
+	}
+}

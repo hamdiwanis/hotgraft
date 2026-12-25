@@ -28,7 +28,8 @@ type Object struct {
 	// Captures returns what its closures capture (ParseCaptures), nil if
 	// that is unknown. It is called only if closures may have changed.
 	Captures func() Captures
-	Gone     Gone // for the old object: what the process has besides it
+	Gone     Gone      // for the old object: what the process has besides it
+	Replaced *Replaced // for the new one: what Replace returned, if signatures changed
 }
 
 // Gone describes, by symbol, what earlier compilations declared and later ones
@@ -113,6 +114,14 @@ type Result struct {
 	Kept []string
 	// Gone is for the next comparison, when the new object is the old one.
 	Gone Gone
+	// Past is what the replaced code refers to, for later calls of Replace.
+	Past *Past
+	// Leave are the functions of the old code that call one that is replaced
+	// by another (Object.Replaced), with what that one is there for: no
+	// goroutine may be left in their old code. Refused is why that would not
+	// be enough.
+	Leave   map[string]string
+	Refused []Refusal
 }
 
 // Objects compares two objects of package pkgPath ("main" for a main package).
@@ -129,6 +138,8 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	// dot in its last element, for one).
 	prefix := obj.PathToPrefix(pkgPath)
 	oldHash, newHash := newHasher(oldSyms, prefix), newHasher(newSyms, prefix)
+	replaced := newObj.Replaced
+	newHash.replaced = replaced // so that whoever calls one has changed
 	oldFP := fingerprints(oldHash, prefix)
 	newFP := fingerprints(newHash, prefix)
 	o := &side{oldSyms, oldFP, oldObj.Captures, closures(oldFP, prefix)}
@@ -147,6 +158,9 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	res := &Result{Closures: map[string]string{}, Gone: Gone{}}
 	for name, d := range oldObj.Gone {
 		if _, ok := newSyms[name]; !ok {
+			if replaced.has(name) {
+				d.Content = "" // it calls what is no longer there
+			}
 			res.Gone[name] = d
 		}
 	}
@@ -163,7 +177,9 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			if _, own := oldFP[name]; !own || o.tree.root(name) != name {
 				continue
 			}
-			d.Content = o.code(name)
+			if !replaced.has(name) {
+				d.Content = o.code(name)
+			}
 		}
 		res.Gone[name] = d
 	}
@@ -175,6 +191,10 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		}
 	}
 	for name, fp := range newFP {
+		if replaced.has(name) {
+			changed[name] = true
+			continue
+		}
 		root := n.tree.root(name)
 		_, rootExists := newFP[root]
 		if _, existed := oldFP[root]; !existed && rootExists {
@@ -208,6 +228,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	// it is redirected too. The closure of an init function (a handler
 	// registered there) has no other way to change: init never runs again.
 	kept := map[string]bool{}
+	pairs := map[string]string{} // all of matchClosures
 	for root := range o.tree.children {
 		if _, ok := o.tree.parent[root]; ok {
 			continue
@@ -216,6 +237,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			continue
 		}
 		matchClosures(o, n, root, root, func(a, b string) {
+			pairs[a] = b
 			if a != b {
 				res.Closures[a] = b
 			}
@@ -235,6 +257,8 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		}
 	}
 	slices.Sort(res.Kept)
+	replaced.leave(o, n, prefix, pairs, res, changed)
+	res.Past = past(o, n, pairs)
 	for name := range changed {
 		res.Changed = append(res.Changed, name)
 	}
@@ -244,8 +268,11 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	res.Methods = methodSets(oldSyms, newSyms, func(name string) bool { return strings.HasPrefix(name, "type:"+prefix+".") })
 	for typ, sets := range res.Methods {
 		for name, t := range sets.Old {
-			if now, ok := sets.New[name]; ok && now != t {
-				res.Warnings = append(res.Warnings, "signature changed (a type or constant in it did): "+methodSymbol(typ, name))
+			if elem, ok := strings.CutPrefix(typ, "*"); ok && res.Methods[elem].Old[name] != "" {
+				continue // the pointer type has it from the type itself
+			}
+			if now, ok := sets.New[name]; ok && now != t && !replaced.method(typ, name) {
+				res.Warnings = append(res.Warnings, "signature changed (a type or constant in it did): "+MethodSymbol(typ, name))
 			}
 		}
 	}
@@ -386,6 +413,9 @@ type hasher struct {
 	syms  map[string]*obj.ObjSymbol
 	local string              // prefix of the package's compiler-made symbols
 	data  map[string]*content // what was followed so far
+	// replaced says which names stand for something else than in the code that
+	// this is compared with.
+	replaced *Replaced
 }
 
 // content is the hash of a symbol that is followed.
@@ -396,7 +426,7 @@ type content struct {
 }
 
 func newHasher(syms map[string]*obj.ObjSymbol, prefix string) *hasher {
-	return &hasher{syms, prefix + "..", map[string]*content{}}
+	return &hasher{syms: syms, local: prefix + "..", data: map[string]*content{}}
 }
 
 // symbol hashes s.
@@ -428,6 +458,9 @@ func (x *hasher) write(h hash.Hash, s *obj.ObjSymbol, follow func(name string)) 
 			follow(r.SymName)
 		} else {
 			h.Write([]byte(r.SymName))
+			if x.replaced.has(r.SymName) {
+				h.Write([]byte{1})
+			}
 		}
 		h.Write([]byte{0})
 	}

@@ -104,6 +104,7 @@ type session struct {
 	base       string // object matching the code now running; "" if unknown
 	cgo        bool   // the package uses cgo: changes restart instead of patching
 	importPath string
+	pkgPath    string                    // as in build.Result: main for the main package
 	imports    []string                  // import paths, from the last compilation
 	sigs       map[string]string         // signatures of the functions the process has
 	locals     map[string]diff.LocalType // and of its types declared inside functions, the numbers
@@ -184,6 +185,8 @@ type compiled struct {
 	init []string
 	// blank are the imports as _ with something to do at startup.
 	blank []string
+	// replaced is what the save replaces, over all packages; nil for hgo patch.
+	replaced *diff.Replaced
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
@@ -260,7 +263,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	if err := copyFile(c.res.Object, s.base); err != nil {
 		return err
 	}
-	s.importPath, s.imports, s.api, s.captures = c.res.ImportPath, c.res.Imports, c.api, c.res.Captures
+	s.importPath, s.pkgPath, s.imports, s.api, s.captures = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api, c.res.Captures
 	s.asm, s.added, s.blank = c.res.Asm, false, c.blank
 	if s.sigs == nil {
 		s.sigs = map[string]string{}
@@ -330,9 +333,9 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	for _, f := range diff.SignatureChanges(s.sigs, c.sigs) {
 		if alias, ok := strings.CutPrefix(f, "type "); ok {
 			why = append(why, "type changed: "+shortName(c.res.PkgPath+"."+alias))
-			continue
+		} else if c.replaced == nil {
+			why = append(why, "signature changed: "+shortName(c.res.PkgPath+"."+f))
 		}
-		why = append(why, "signature changed: "+shortName(c.res.PkgPath+"."+f))
 	}
 	for _, pkg := range s.blank {
 		// What its init did (register a driver, ...) can't be undone.
@@ -346,12 +349,24 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		}
 		why = append(why, "types declared inside functions got other numbers: "+names(types))
 	}
-	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Gone: s.gone}, diff.Object{File: c.res.Object, Captures: c.res.Captures}, c.res.PkgPath)
+	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Gone: s.gone}, diff.Object{File: c.res.Object, Captures: c.res.Captures, Replaced: c.replaced}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
+	refused := d.Refused
+	if c.replaced != nil {
+		for _, r := range c.replaced.Refused {
+			if c.declares(r.Func) {
+				refused = append(refused, r)
+			}
+		}
+	}
+	why = append(why, refusals(refused)...)
 	for _, w := range d.Warnings {
-		why = append(why, reason(w))
+		// The refusal says more.
+		if w := reason(w); !slices.ContainsFunc(why, func(s string) bool { return strings.HasPrefix(s, w+", ") }) {
+			why = append(why, w)
+		}
 	}
 	if len(why) > 0 {
 		return nil, needsRestart(why...)
@@ -405,6 +420,7 @@ func apply(edits []edit, affected []string) ([]string, error) {
 				req.Patched = append(req.Patched, e.c.names(e.d)...)
 			}
 		}
+		replace(edits, &req)
 		req.Patched = fullNames(sortedOnce(req.Patched))
 		if len(req.Packages) == 1 { // the form that older agents know (hgo patch)
 			p := req.Packages[0]
@@ -489,6 +505,8 @@ func (s *session) send(req proto.Request, importcfgs []string) (*proto.Response,
 				details("loaded code from %s", strings.Join(pkgs, ", "))
 			}
 			return resp, nil
+		case resp.Running != "":
+			return nil, needsRestart(stillRunning(req, resp))
 		case resp.NeedsRestart:
 			return nil, needsRestart(resp.Error)
 		case len(resp.Unresolved) == 0 || round == 10:

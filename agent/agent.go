@@ -52,7 +52,8 @@ var (
 	loadedFuncs = map[string][]uintptr{}
 	// moved are functions of the binary that have another name in the newest
 	// code: their entries are in loadedFuncs, under that name, unless no
-	// function there may take over from them.
+	// function there may take over from them. Those whose signature changed are
+	// here too (signatures.go).
 	moved = map[string]bool{}
 	// initedPkgs are packages whose init ran in a loaded module.
 	initedPkgs = map[string]bool{}
@@ -219,7 +220,21 @@ func Apply(req proto.Request) (resp proto.Response) {
 
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
+	callers := copiesOf(req.Leave)
 	loaded, away := renumber(closures)
+	live := func() proto.Response {
+		loadedFuncs, moved = loaded, away
+		if f := left(callers); f != "" {
+			resp = fail(fmt.Errorf("%s is still running, and calls the version of %s from before the patch", f, req.Leave[f]))
+			resp.NeedsRestart, resp.Running = true, f
+			return resp
+		}
+		if len(callers) > 0 {
+			step("no goroutine is left in %d function(s) that called one with another signature", len(callers))
+		}
+		resp.OK = true
+		return resp
+	}
 	// Where a function runs now: its entry in the binary, if it has one, and
 	// every copy an earlier patch loaded.
 	targets := map[string][]uintptr{}
@@ -241,9 +256,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return resp
 	}
 	if len(funcs) == 0 && len(init) == 0 {
-		loadedFuncs, moved = loaded, away
-		resp.OK = true
-		return resp
+		return live()
 	}
 
 	// Nothing calls the others: the linker left them out, or no patch used
@@ -255,9 +268,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	if len(funcs) == 0 && len(init) == 0 {
-		loadedFuncs, moved = loaded, away
-		resp.OK = true
-		return resp
+		return live()
 	}
 
 	var extra [][2]string // the other objects to take code from
@@ -272,6 +283,9 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 
 	symPtr := maps.Clone(hostSyms)
+	for name := range away {
+		delete(symPtr, name)
+	}
 	maps.Copy(symPtr, shared)
 	// Functions earlier patches added (the binary has no copy): a patch of
 	// another package may call them. Any copy will do, since patching one
@@ -324,9 +338,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	step("read %d object(s) and %d archive(s)", len(pkgs), len(req.Archives))
 	if len(funcs) == 0 && len(needInit) == 0 {
-		loadedFuncs, moved = loaded, away
-		resp.OK = true
-		return resp
+		return live()
 	}
 	if os.Getenv("HOTGRAFT_DEBUG") != "" {
 		for name, sym := range linker.SymMap {
@@ -423,14 +435,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	record(mod.Globals)
 	record(mod.Types)
-	loadedFuncs, moved = loaded, away
 	for _, f := range funcs {
 		n := len(targets[f])
 		step("%s: %s (first of %d)", f, patches[0].Info(), n)
 		patches = patches[n:]
 	}
-	resp.OK = true
-	return resp
+	return live()
 }
 
 // oldCode returns which of the symbols, all of the running program's, are

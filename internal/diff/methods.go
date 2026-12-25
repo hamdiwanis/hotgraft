@@ -65,9 +65,14 @@ func methodSets(oldSyms, newSyms map[string]*obj.ObjSymbol, own func(name string
 	return out
 }
 
-// methodSymbol returns the symbol of a method: "*lib/a.T" and "M" give
-// "lib/a.(*T).M".
-func methodSymbol(typ, name string) string {
+// SymbolPrefix returns what the symbols of a package begin with, before a dot.
+func SymbolPrefix(pkgPath string) string { return obj.PathToPrefix(pkgPath) }
+
+// MethodSymbol returns the symbol of a method: "*lib/a.T" and "M" give
+// "lib/a.(*T).M". The name can be a key of Methods, which has a package if it is
+// not exported.
+func MethodSymbol(typ, name string) string {
+	name = name[strings.LastIndexByte(name, '.')+1:]
 	t, pointer := strings.CutPrefix(typ, "*")
 	if !pointer || strings.HasPrefix(t, "struct {") {
 		return typ + "." + name
@@ -148,6 +153,7 @@ type Dynamic struct {
 	Interfaces map[string]Methods // the interface types it refers to, by name
 	ByName     []string           // its functions that look methods up by any name
 	Named      []string           // the methods it looks up by a fixed name
+	Refers     []string           // what it names in packages it does not import (go:linkname)
 }
 
 // ReadDynamic reads that from the package's object or archive.
@@ -156,7 +162,7 @@ func ReadDynamic(file string) (*Dynamic, error) {
 	if err != nil {
 		return nil, fmt.Errorf("diff: read %s: %w", file, err)
 	}
-	d := &Dynamic{Interfaces: map[string]Methods{}, ByName: o.ByName, Named: o.Named}
+	d := &Dynamic{Interfaces: map[string]Methods{}, ByName: o.ByName, Named: o.Named, Refers: o.Refers}
 	for name, s := range o.Interfaces {
 		if m := methods(s, o.Names); len(m) > 0 {
 			d.Interfaces[strings.TrimPrefix(name, "type:")] = m

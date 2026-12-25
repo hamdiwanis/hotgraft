@@ -97,8 +97,9 @@ hgo run ./examples/life
 |---|---|
 | Function and method bodies, closures, generics, constants (and their users in other packages) | ✅ live |
 | New functions, new imports (including packages with `init`), new globals with a constant value | ✅ live |
+| Function signatures, with all callers updated in the same save | ✅ live, unless something could still call the old one |
 | Code in any package of your module or workspace | ✅ live |
-| New or changed struct fields, signature changes, globals' types and initial values, `init` code, embedded files, assembly, cgo packages | 🔄 automatic restart |
+| New or changed struct fields, globals' types and initial values, `init` code, embedded files, assembly, cgo packages | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).

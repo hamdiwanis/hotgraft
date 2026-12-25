@@ -99,7 +99,7 @@ func TestPackages(t *testing.T) {
 			Saves: []Replace{
 				r("store/store.go", "func Name() string", "func Name(n int) string"),
 				r("main.go", "store.Name()", "store.Name(1)")},
-			Want: Restart, Check: func() bool { return s.Body("/a") == "store-v1 lib-v1" }},
+			Want: Patched, Check: func() bool { return s.Body("/a") == "store-v1 lib-v1" }},
 	})
 
 	// A function added by a patch can be patched again.

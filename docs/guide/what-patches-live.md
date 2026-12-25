@@ -15,6 +15,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Editing a function an earlier patch added | <span class="chip live">live</span> |
 | Using a type in a new way: printing it, passing it as an interface, calling a method that nothing called before | <span class="chip live">live</span> |
 | New methods with a pointer receiver, unless [something looks for them](#methods-and-interfaces) | <span class="chip live">live</span> |
+| A function's or method's signature, with every caller updated in the same save, unless [something else could call the old one](#signatures) | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
@@ -22,7 +23,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Functions that call assembly functions | <span class="chip live">live</span> |
 | Functions deleted and put back, changed or not | <span class="chip live">live</span> |
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
-| A function's or method's signature (parameter, result or receiver types, or the size of an array in it), even with every caller updated | <span class="chip restart">restart</span> |
+| The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface or has a value receiver | <span class="chip restart">restart</span> |
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
 | A method with a pointer receiver that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | New methods with a value receiver (they change the type's method set) | <span class="chip restart">restart</span> |
@@ -143,9 +144,28 @@ Code that calls a new method directly finds it. Code that asks a value for its m
 
 A method that none of this applies to is live, and so is any method of a type whose values never get into an interface.
 
-## Signatures and packages
+## Signatures
 
-Code compiled against one signature can't call a body built for another, so changing a function's or method's parameter, result or receiver types restarts the program, even when the same save updates every caller. If a caller isn't updated, it is a compile error, and the program keeps running.
+Adding a parameter or a result patches live if the same save updates all callers. Calls that are under way finish in the old code, and all later ones go to the new.
+
+```go
+func price(n int) int { ... }               // before
+func price(n int, tax rate) (int, error)    // after: live, with its callers
+```
+
+Code compiled against one signature can't call a body built for another. So this is only right if nothing can call the old function any more, and hgo restarts if it can't be sure of that. The reason says what is in the way:
+
+- The function is used as a value: `http.HandleFunc("/", handle)`, `hooks["x"] = f`, a method value like `s.handle`. The value still points to the old function. It is enough that an earlier version of the code did this since the program started.
+- A function that calls it doesn't return: `main`, or a goroutine with a loop. hgo waits half a second for the callers to return. A loop that calls it through another function is no problem.
+- `init` or the initial value of a global calls it. That only runs at startup.
+- It is a method that belongs to an interface which any package of the program knows (`Close() error` and `io.Closer`), or an exported one in a program that looks methods up by name, as templates do.
+- It is a method with a value receiver, or one that a struct type gets by embedding a pointer (`struct{ *T }`).
+- It is a generic function, or a method of a generic type.
+- It made closures that exist, and the new ones [capture something else](#closures).
+
+If a caller isn't updated, it is a compile error, and the program keeps running. [How hgo makes sure](../internals/signatures.md) has the details. `hgo patch` never patches a changed signature.
+
+## Several packages
 
 When a package's API changes (constants, types, the types of variables, signatures, the bodies of generic functions), hgo recompiles the program's packages that import it and patches them too. A save that touches several packages is applied all together or not at all: every changed package compiles first. If one doesn't compile, nothing is patched, and the packages of that save are tried again with the next one.
 

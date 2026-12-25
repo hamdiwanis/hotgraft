@@ -26,8 +26,13 @@ type Request struct {
 	// Closures maps the closures of the code now running to their names in
 	// Object, for those that have another one: the compiler numbers them by
 	// position. "" means that nothing in Object may take over from it. Funcs
-	// has the new names.
+	// has the new names. A function whose signature changed is here too, with
+	// "", and in Funcs: that one is another function of the same name.
 	Closures map[string]string `json:"closures,omitempty"`
+	// Leave are functions of the running code that call one replaced by such a
+	// function, with that one. The patch is only good once no goroutine is in
+	// an old version of theirs. If one stays, Response.Running names it.
+	Leave map[string]string `json:"leave,omitempty"`
 	// Init lists packages that Object imports and the program may not have.
 	// Those that are new to it are loaded and initialized even if no function
 	// needs them: import _ "x" is there for what the init of x does.
@@ -103,7 +108,8 @@ type Response struct {
 	// NeedsRestart means the patch can never be applied to this process, for
 	// example because it needs a package whose initialization never ran.
 	NeedsRestart bool     `json:"needs_restart,omitempty"`
-	Inited       []string `json:"inited,omitempty"` // packages this patch initialized
+	Running      string   `json:"running,omitempty"` // see Request.Leave
+	Inited       []string `json:"inited,omitempty"`  // packages this patch initialized
 	Steps        []string `json:"steps,omitempty"`
 	Micros       int64    `json:"micros"`
 	// Found answers Request.Find. For a type ("type:*main.T") it has the names

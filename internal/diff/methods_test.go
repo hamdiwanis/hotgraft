@@ -106,9 +106,12 @@ func TestMethodSymbol(t *testing.T) {
 		"example.com/app/lib.Box[string]": "example.com/app/lib.Box[string].M",
 		"struct { *example.com/x.T }":     "struct { *example.com/x.T }.M",
 	} {
-		if got := methodSymbol(typ, "M"); got != want {
-			t.Errorf("methodSymbol(%q) = %q, want %q", typ, got, want)
+		if got := MethodSymbol(typ, "M"); got != want {
+			t.Errorf("MethodSymbol(%q) = %q, want %q", typ, got, want)
 		}
+	}
+	if got := MethodSymbol("*main.T", "example.com/a.b/c.m"); got != "main.(*T).m" {
+		t.Errorf("MethodSymbol of a method that is not exported = %q", got)
 	}
 }
 

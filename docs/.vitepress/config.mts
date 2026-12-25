@@ -63,6 +63,7 @@ export default defineConfig({
           text: 'Internals',
           items: [
             { text: 'How it works', link: '/internals/how-it-works' },
+            { text: 'Changed signatures', link: '/internals/signatures' },
             { text: 'Memory and safety', link: '/internals/memory-and-safety' },
             { text: 'Platforms', link: '/internals/platforms' },
             { text: 'Go versions', link: '/internals/go-versions' },

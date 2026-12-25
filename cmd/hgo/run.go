@@ -299,6 +299,11 @@ func (r *runner) patch(dirs []string) {
 		return
 	}
 
+	replaced, err := r.signatures.replace(r.sessions, all)
+	if err != nil {
+		failed(err)
+		return
+	}
 	edits := make([]edit, len(all))
 	renamed := map[string]bool{}
 	for i, c := range all {
@@ -323,7 +328,11 @@ func (r *runner) patch(dirs []string) {
 	for _, e := range edits {
 		r.methods.add(e.d.Methods)
 	}
-	if err := r.methods.check(known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: overrides, linked: r.builder.Linked, all: true, interrupts: r.sigs}); err != nil {
+	k := known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: overrides, linked: r.builder.Linked, all: true, interrupts: r.sigs}
+	if err = r.methods.check(k); err == nil {
+		err = r.signatures.check(replaced, &r.methods, k, all)
+	}
+	if err != nil {
 		r.refused(err)
 		return
 	}
@@ -336,6 +345,7 @@ func (r *runner) patch(dirs []string) {
 	for _, e := range edits {
 		old = append(old, e.d.Kept...)
 	}
+	r.signatures.patched(replaced, edits)
 	// An instance of a generic function is in every package using it.
 	old = sortedOnce(old)
 	clear(r.pending)
@@ -578,9 +588,10 @@ type runner struct {
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
 	methods         methodSets          // changed since the program started
-	pending         map[string]bool     // changed packages not patched yet
-	added           int                 // how many packages add added
-	agent           map[string]bool     // the agent's packages, if the go command counts them as the program's
+	signatures      signatures
+	pending         map[string]bool // changed packages not patched yet
+	added           int             // how many packages add added
+	agent           map[string]bool // the agent's packages, if the go command counts them as the program's
 	watch           watcher
 	embeds          embeds
 	seen            map[string]string // the state of dirs that was built or patched last
@@ -897,7 +908,7 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 	defer os.RemoveAll(out)
 	r.cleanup()
 	dirs := r.dirs
-	r.sessions, r.methods = map[string]*session{}, methodSets{dynamic: r.methods.dynamic}
+	r.sessions, r.methods, r.signatures = map[string]*session{}, methodSets{dynamic: r.methods.dynamic}, signatures{}
 	for i, d := range dirs {
 		imports, err := r.builder.Imports(d)
 		if err != nil {

@@ -202,6 +202,23 @@ func leaf() int { return step() }
 
 func step() int { return 1 }
 
+// price gets other parameters. Total and Stay call it, and Stay can be made to
+// be in the middle of two calls. Tell starts a goroutine for one.
+func price(n int) int { return n * 10 }
+
+func Total(n int) int { return price(n) }
+
+func Stay(n int, in, on chan bool) int {
+	a := price(n)
+	in <- true
+	<-on
+	return a + price(n)
+}
+
+func Tell(n int, res chan int) { go tell(n, res) }
+
+func tell(n int, res chan int) { res <- price(n) }
+
 // Nothing here converts a Money to an interface or calls a method through
 // one, so the linker leaves the methods out.
 type Money struct{ Cents int }

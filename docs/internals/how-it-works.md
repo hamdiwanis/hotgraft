@@ -41,7 +41,8 @@ The compiler reports captures with `-d=closure=1`, but then generates code on on
 
 The diff also decides when **not** to patch:
 
-- a changed function or method signature, compared on the source, with the names of packages replaced by their import paths, since code compiled for the old one can't call the new body; also a type alias that stands for something else now;
+- a changed function or method signature, if something could still call the old version. Signatures are compared on the source, with the names of packages replaced by their import paths. See [Changed signatures](signatures.md);
+- a type alias that stands for something else now;
 - a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts;
 - types declared inside functions whose number changed: their symbols are named by it (`main.row·2`), and hashes of the names are compiled into type switches;
 - a global whose type or initial value changed, or a new global set by init code;
@@ -65,6 +66,7 @@ A save is one request, however many packages it changes. For each package it nam
 - **The packages of a save see each other's new code.** They are linked together, so a changed function can call what is new in another package of the save, whichever comes first, and what several of them bring (a type, an instance of a generic function, a new package) is there once. What the compiler numbers in a package, such as `store..stmp_3` for a literal, always comes from the object that the code comes from: another compilation gives the number to something else.
 - **New code is registered with the runtime** as an extra module, with its function table, stack maps and GC data. Stack traces, panics and `recover`, profilers and the garbage collector all work in patched code.
 - **What a patch adds is remembered.** A global, type descriptor or itab created by a patch keeps one copy; later patches link to it instead of creating it again, so state carries on and a type stays one type to the runtime. A function a patch added can be patched again, and later patches of other packages can call it.
+- **A changed signature makes another function.** It takes over the name, and the old one is not redirected. The agent waits until no goroutine is in old code that calls it. See [Changed signatures](signatures.md).
 - **All or nothing.** Until the redirect, nothing that runs knows of the new code, and the agent keeps no record of it. Whatever fails before, in any of the packages, leaves the program as it was. A loader panic is caught and reported, and the agent asks for a restart.
 - **One thing does run before the redirect:** the `init` of packages that are new to the program. Its calls into the patched functions get the new ones, since they are linked together. But a function that isn't patched itself runs in its only copy, which calls the old ones until the redirect. So the agent follows the references from the `init` code. If it gets to a function of the program in a package that the save changes, or in one that imports such a package, or to a type with a patched method, it asks for a restart instead. If the redirect fails after an `init` ran, it does so too.
 

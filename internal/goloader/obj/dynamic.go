@@ -21,6 +21,9 @@ type Dynamic struct {
 	// ByName are the package's functions that look up methods by a name (or
 	// number) known at run time only. Named has the names known already.
 	ByName, Named []string
+	// Refers are functions and variables of other packages that it names,
+	// as go:linkname makes it do, instead of importing them.
+	Refers []string
 }
 
 // kindOffset is where a type descriptor has its kind (internal/abi.Type.Kind_).
@@ -75,6 +78,11 @@ func (d *Dynamic) read(r *goobj.Reader) {
 			s.Reloc = append(s.Reloc, Reloc{Offset: int(rel.Off()), Size: int(rel.Siz()), Type: int(rel.Type()), Add: int(rel.Add()), SymName: name})
 		}
 		return s
+	}
+	for i := range uint32(r.NNonpkgref()) {
+		if name := r.Sym(defs + i).Name(r); !strings.ContainsAny(name, ":[") && !strings.HasPrefix(name, "runtime.") {
+			d.Refers = append(d.Refers, name)
+		}
 	}
 	for i := range defs {
 		o := r.Sym(i)
