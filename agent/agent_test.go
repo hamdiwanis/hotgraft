@@ -446,6 +446,26 @@ func TestApplyStops(t *testing.T) {
 	}
 }
 
+// A patch meant for another program with this process id, the one before an
+// exec, is refused.
+func TestInstance(t *testing.T) {
+	req := request(t, "Greet", `"hello "`, `"goodbye "`)
+	req.Instance = "another"
+	resp := Apply(req)
+	if resp.OK || !resp.NeedsRestart || !strings.Contains(resp.Error, "exec") || resp.Instance == "" || resp.Instance == req.Instance {
+		t.Errorf("a patch for another program: %+v", resp)
+	}
+	if got := testprog.Greet("x"); got != "hello x" {
+		t.Errorf("it was applied: %q", got)
+	}
+	req.Instance = resp.Instance
+	apply(t, req)
+	t.Cleanup(func() { apply(t, request(t, "Greet")) })
+	if got := testprog.Greet("x"); got != "goodbye x" {
+		t.Errorf("a patch for this one: %q", got)
+	}
+}
+
 // flakyListener fails to accept a few times, as when the program has no free
 // file descriptors.
 type flakyListener struct {

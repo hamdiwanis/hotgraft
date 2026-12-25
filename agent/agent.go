@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,8 @@ var (
 	moved = map[string]bool{}
 	// initedPkgs are packages whose init ran in a loaded module.
 	initedPkgs = map[string]bool{}
+	// instance is this program's proto.Response.Instance.
+	instance = strconv.FormatInt(time.Now().UnixNano(), 36)
 )
 
 func init() {
@@ -126,13 +129,16 @@ func serve(ln net.Listener) {
 func Apply(req proto.Request) (resp proto.Response) {
 	t0 := time.Now()
 	defer func() {
-		resp.Micros = time.Since(t0).Microseconds()
+		resp.Micros, resp.Instance = time.Since(t0).Microseconds(), instance
 		if resp.OK && len(req.Patched) > 0 {
 			patched(req.Patched)
 		}
 	}()
 	mu.Lock()
 	defer mu.Unlock()
+	if req.Instance != "" && req.Instance != instance {
+		return proto.Response{Error: "the program replaced itself (exec) and runs without the earlier patches", NeedsRestart: true}
+	}
 	// The loader works on the runtime's own tables; if it panics, report
 	// it instead of taking the program down, and ask for a restart since
 	// the process may hold a half-registered module.

@@ -67,6 +67,7 @@ Restart reasons:
 | `new global set by init: V` | A new global whose value is computed at startup. |
 | `... uses cgo, which cannot be patched` | The package uses cgo. |
 | `... code pool full ...` | The pool for patched code is full; a restart empties it. |
+| `the program replaced itself (exec) ...` | The program called `exec` on itself, as some do to load their configuration again. It then runs the code it was built from, so hgo builds it anew. |
 | `needs code the running program does not have: ...` | The patch uses code hgo couldn't find to load. |
 
 The agent can also refuse a patch and ask for a restart, for example when the program file on disk is no longer the running program. If the build for a restart fails, hgo prints the error and waits for the next save.
@@ -170,7 +171,7 @@ Patches a running program once. The program must import `github.com/hamdiwanis/h
 
 A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup) is told about these patches too.
 
-Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`.
+Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`.
 
 ## `hgo version`
 

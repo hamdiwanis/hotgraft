@@ -34,6 +34,9 @@ type Request struct {
 	// one is applied, the agent calls what the program registered with
 	// reload.OnPatch.
 	Patched []string `json:"patched,omitempty"`
+	// Instance is Response.Instance of the earlier patches, if there were
+	// any. A program that is another one by now refuses the request.
+	Instance string `json:"instance,omitempty"`
 }
 
 // Archive is a compiled package archive (a build-cache .a file).
@@ -44,6 +47,10 @@ type Archive struct {
 
 // Response reports the result. Steps holds per-function details and timings.
 type Response struct {
+	// Instance tells programs with the same process id apart: one that
+	// replaces itself with exec keeps the id, and loses its patches.
+	Instance string `json:"instance,omitempty"`
+
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 	// Unresolved lists symbols neither the program nor the request provides;

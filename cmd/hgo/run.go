@@ -129,6 +129,10 @@ func runCmd(args []string) error {
 			continue
 		case <-time.After(r.watch.interval(*poll)):
 		}
+		if r.app != nil && r.app.replaced() {
+			r.restartNow("the program replaced itself (exec) and runs without the earlier patches")
+			continue
+		}
 		cur := r.watch.snapshot(r.dirs)
 		if !r.lookAtEmbeds(*poll) && maps.Equal(cur, r.seen) {
 			continue
@@ -416,7 +420,7 @@ func (r *runner) add(own map[string]string) {
 			continue
 		}
 		r.added++
-		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, dir: d, builder: r.builder, importPath: pkg, added: true,
+		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, instance: &r.app.instance, dir: d, builder: r.builder, importPath: pkg, added: true,
 			base: filepath.Join(r.tmp, fmt.Sprintf("added-%d.o", r.added))}
 		r.pending[d] = true
 		r.dirs = append(r.dirs, d)
@@ -537,6 +541,9 @@ type process struct {
 	cmd  *exec.Cmd
 	done chan struct{} // closed when the program has exited
 	err  error         // its exit status, once done is closed
+
+	instance string      // proto.Response.Instance, once it has a patch
+	socket   os.FileInfo // its agent's socket when hgo last looked (replaced)
 }
 
 func startProcess(bin string, args []string) (*process, error) {
@@ -734,7 +741,7 @@ func (r *runner) startOnce() error {
 		}
 	}()
 
-	if err := r.baselines(own, app.cmd.Process.Pid); err != nil {
+	if err := r.baselines(own, app); err != nil {
 		if r.saved() {
 			return errSaved // half of an edit, maybe
 		}
@@ -822,7 +829,7 @@ func (r *runner) imported(dir string) (own map[string]string, patterns map[strin
 
 // baselines compiles every package of the program as it was built, each
 // after the packages it imports, so all are compiled against the same code.
-func (r *runner) baselines(own map[string]string, pid int) error {
+func (r *runner) baselines(own map[string]string, app *process) error {
 	out, err := os.MkdirTemp(r.tmp, "base-")
 	if err != nil {
 		return err
@@ -836,7 +843,7 @@ func (r *runner) baselines(own map[string]string, pid int) error {
 		if err != nil {
 			return err
 		}
-		r.sessions[d] = &session{pid: pid, dir: d, builder: r.builder, importPath: own[d], imports: imports,
+		r.sessions[d] = &session{pid: app.cmd.Process.Pid, instance: &app.instance, dir: d, builder: r.builder, importPath: own[d], imports: imports,
 			base: filepath.Join(r.tmp, fmt.Sprintf("base-%d.o", i))}
 	}
 	// Compile level by level: a package's dependencies are done first, and
@@ -963,7 +970,8 @@ func (r *runner) waitForAgent(p *process) error {
 	t0 := time.Now()
 	slow := false
 	for {
-		if _, err := os.Lstat(proto.SocketPath(pid)); err == nil { // Lstat: Windows can't Stat a socket
+		if fi, err := os.Lstat(proto.SocketPath(pid)); err == nil { // Lstat: Windows can't Stat a socket
+			p.socket = fi
 			return nil
 		}
 		if why, err := os.ReadFile(proto.FailurePath(pid)); err == nil {

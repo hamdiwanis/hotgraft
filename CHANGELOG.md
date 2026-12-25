@@ -21,6 +21,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - A patched function without parameters that recovers a panic no longer ends the program with `fatal error: no deferreturn` if it defers in a loop or has many returns.
 - Patching the same functions again and again no longer gets slower. Every copy that an earlier patch loaded was redirected with a stop of the program of its own; now all are in one. After 1,000 patches of one function that goroutines were calling, this step took 2.9 s; it takes 26 ms now.
 - A patch that arrives while the program has no free file descriptors is applied once it has some again. The agent used to stop listening for good, and hgo restarted the program a minute later.
+- A program that replaces itself with `exec` is restarted if it had patches. It went back to the code it was built from, while hgo reported further patches as if the earlier ones were still there. `hgo patch` no longer compares with what it patched into an earlier process that had the same id.
 
 ## v0.5.0 — 2026-12-23
 

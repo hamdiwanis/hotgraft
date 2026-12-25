@@ -46,6 +46,7 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
 | `TestRecover` | Panics recovered in patched functions, with each kind of `defer`. |
 | `TestNoFiles` | A save while the program is out of file descriptors patches once it has some again. |
+| `TestExec` | A program that replaces itself with `exec` after a patch is restarted with the code on disk; before the first patch it carries on. |
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |

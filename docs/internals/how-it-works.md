@@ -14,7 +14,7 @@ hotgraft has two halves: **`hgo`**, the command you run, and the **agent**, a sm
 
 The binary, and every object hgo compiles while it runs, go in a temporary folder of that run, removed when hgo exits.
 
-When the program starts, the agent's `init` opens a Unix socket in a private per-user folder and waits for requests.
+When the program starts, the agent's `init` opens a Unix socket in a private per-user folder and waits for requests. Every agent has an id, which hgo gets with the first patch and sends with the later ones: a program that replaces itself with `exec` keeps its process id and its socket's path, but starts again without the patches. Its new agent refuses a patch meant for the program before, and hgo, which also notices that the socket is a new one, rebuilds and restarts the program.
 
 ## 2. Compile on save
 

@@ -39,16 +39,16 @@ func patchCmd(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	s := &session{pid: *pid, builder: &build.Builder{Go: *goBin}, dir: dir}
+	s := &session{pid: *pid, instance: new(string), builder: &build.Builder{Go: *goBin}, dir: dir}
 	if s.base, err = s.cachedBasePath(); err != nil {
 		return err
 	}
+	s.load()
 	if *funcs == "" {
 		if _, err := os.Stat(s.base); err != nil {
 			return errors.New("no baseline for this process (an earlier hgo patch of it records one): pass -funcs")
 		}
 	}
-	s.load()
 	c, err := s.compile(tmp, nil, true)
 	if err != nil {
 		return err
@@ -79,6 +79,7 @@ func patchCmd(args []string) error {
 // object it patched (or the baseline) to find changed functions.
 type session struct {
 	pid        int
+	instance   *string // proto.Response.Instance of the program, once it has a patch; shared by its sessions
 	dir        string
 	builder    *build.Builder
 	base       string // object matching the code now running; "" if unknown
@@ -110,6 +111,7 @@ type saved struct {
 	Captures diff.Captures
 	Gone     diff.Gone
 	Asm      string
+	Instance string
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -118,17 +120,26 @@ func (s *session) save() error {
 	if s.captures != nil {
 		caps = s.captures()
 	}
-	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm})
+	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm, *s.instance})
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(s.base+".json", data, 0o600)
 }
 
-// load reads what save recorded, if anything.
+// load reads what save recorded, if anything. If it was for another program,
+// which had the same process id, it is removed.
 func (s *session) load() {
 	var v saved
 	if data, err := os.ReadFile(s.base + ".json"); err == nil && json.Unmarshal(data, &v) == nil {
+		if v.Instance != "" {
+			if now, err := instanceOf(s.pid); err == nil && now != v.Instance {
+				_ = os.Remove(s.base)
+				_ = os.Remove(s.base + ".json")
+				return
+			}
+		}
+		*s.instance = v.Instance
 		s.sigs, s.gone, s.asm = v.Sigs, v.Gone, v.Asm
 		s.captures = func() diff.Captures { return v.Captures }
 	}
@@ -296,6 +307,7 @@ func (s *session) apply(c *compiled, d *diff.Result, patched []string) error {
 func (s *session) send(req proto.Request, importcfg string) (*proto.Response, error) {
 	var files map[string]string
 	added := map[string]bool{}
+	req.Instance = *s.instance
 	for round := 0; ; round++ {
 		resp, err := send(s.pid, req)
 		if err != nil {
@@ -308,6 +320,7 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 		}
 		switch {
 		case resp.OK:
+			*s.instance = resp.Instance
 			if len(req.Archives) > 0 {
 				var pkgs []string
 				for _, a := range req.Archives {

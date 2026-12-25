@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"testing"
+	"time"
 )
 
 // TestNoFiles saves while the program has no free file descriptors. The agent
@@ -56,4 +57,57 @@ func init() {
 	if got := s.Body("/"); got != "v2\n" {
 		t.Errorf("got %q, want v2", got)
 	}
+}
+
+// TestExec: a program that replaces itself with exec keeps its process id but
+// not its patches. hgo restarts it, and patches go on. Before the first patch
+// there is nothing to lose.
+func TestExec(t *testing.T) {
+	const decls = `
+func init() {
+	http.HandleFunc("/exec", func(w http.ResponseWriter, r *http.Request) {
+		exe, err := os.Executable()
+		if err == nil {
+			err = syscall.Exec(exe, os.Args, append(os.Environ(), "AGAIN="+again+"+"))
+		}
+		fmt.Fprint(w, err)
+	})
+}
+
+var again = os.Getenv("AGAIN")
+`
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":  "module example.com/app\n\ngo 1.25\n",
+		"main.go": serve("\t\"syscall\"", `"v1" + again`, decls),
+	})
+	addr := freeAddr(t)
+	s := Start(t, dir, ".", addr, addr)
+	reexec := func(want string) {
+		t.Helper()
+		s.Get("/exec")
+		for deadline := time.Now().Add(30 * time.Second); s.Body("/") != want; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("after exec: %q, want %q", s.Body("/"), want)
+			}
+		}
+	}
+	edit := func(old, new string, want Verdict, page string) {
+		t.Helper()
+		s.Save([]Replace{{"main.go", old, new}}, false)
+		if v, d := s.Verdict(); v != want || s.Body("/") != page {
+			t.Fatalf("%s to %s: %s %s, %q; want %s and %q", old, new, v, d, s.Body("/"), want, page)
+		}
+	}
+	reexec("v1+\n")
+	edit(`"v1"`, `"v2"`, Patched, "v2+\n")
+
+	s.Get("/exec")
+	if v, d := s.Verdict(); v != Restart {
+		t.Fatalf("exec after a patch: %s %s, want %s", v, d, Restart)
+	}
+	if got := s.Body("/"); got != "v2\n" {
+		t.Errorf("after the restart: %q, want v2", got)
+	}
+	edit(`"v2"`, `"v3"`, Patched, "v3\n")
 }

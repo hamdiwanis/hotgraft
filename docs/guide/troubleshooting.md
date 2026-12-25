@@ -60,6 +60,7 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `new global set by init`: a global is initialized by a function call. Initialize it lazily ([example](what-patches-live.md#globals-and-state)).
 - `uses cgo`: the package uses cgo. Move cgo code into a small package of its own.
 - `code pool full`: the pool for patched code is full after about 3,000 patches. The restart empties it.
+- `the program replaced itself (exec)`: the program started itself again in the same process, which undoes the patches. hgo restarts it with the code on disk. A program that has no patches yet can do so without a restart.
 
 If the build for a restart fails, hgo shows the error and waits for your next save, with no program running.
 
