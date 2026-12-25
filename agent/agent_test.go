@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -270,7 +271,7 @@ func TestWeakTypeInTwoPackages(t *testing.T) {
 	}
 	app := compile("app", "package app\n\nimport \"dep\"\n\nvar S []int16\n\nfunc F(n int16) bool { S = []int16{n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; return dep.F(n) }\n", "-importcfg", cfg)
 	for range 50 { // the packages are read in random order
-		linker, _, err := goloader.ReadObjFuncs(app, "app", []string{"app.F"}, map[string]uintptr{}, [][2]string{{dep, "dep"}}, nil, false)
+		linker, _, err := goloader.ReadObjFuncs(app, "app", []string{"app.F"}, map[string]uintptr{}, [][2]string{{dep, "dep"}}, nil, nil, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -302,6 +303,55 @@ func TestApplyNewPackage(t *testing.T) {
 	t.Cleanup(func() { apply(t, request(t, "Encode")) })
 	if got := testprog.Encode("hi"); got != "NBUQ====" {
 		t.Errorf("got %q, want NBUQ====", got)
+	}
+}
+
+// A package imported as _ is there for what its init does. Nothing in the
+// patch refers to it, and here the patch has no functions at all.
+func TestApplyInit(t *testing.T) {
+	const env = "HOTGRAFT_TEST_INIT"
+	t.Setenv(env, "")
+	as, err := exports()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	var cfg strings.Builder
+	for _, a := range as {
+		fmt.Fprintf(&cfg, "packagefile %s=%s\n", a.PkgPath, a.Path)
+	}
+	// plugin imports driver, and both add to a variable of the program's.
+	for _, name := range []string{"driver", "plugin"} {
+		src := "package " + name + "\n\nimport \"os\"\n\nfunc init() { os.Setenv(\"" + env + "\", os.Getenv(\"" + env + "\")+\" " + name + "\") }\n"
+		if name == "plugin" {
+			src = strings.Replace(src, "import \"os\"", "import (\n\t\"os\"\n\n\t_ \"example.com/a.b/driver\"\n)", 1)
+		}
+		pkg, file, cfgFile := "example.com/a.b/"+name, filepath.Join(dir, name+".go"), filepath.Join(dir, name+".cfg")
+		archive := proto.Archive{Path: filepath.Join(dir, name+".a"), PkgPath: pkg}
+		if err := errors.Join(os.WriteFile(file, []byte(src), 0o600), os.WriteFile(cfgFile, []byte(cfg.String()), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("go", "tool", "compile", "-l", "-p", pkg, "-importcfg", cfgFile, "-o", archive.Path, file).CombinedOutput(); err != nil {
+			t.Fatalf("compile: %v\n%s", err, out)
+		}
+		fmt.Fprintf(&cfg, "packagefile %s=%s\n", pkg, archive.Path)
+		as = append(as, archive)
+	}
+
+	req := request(t, "")
+	req.Init = []string{"os", "example.com/a.b/plugin"} // the program has os
+	if resp := Apply(req); resp.OK || !slices.Equal(resp.Unresolved, []string{"example.com/a.b/plugin..inittask"}) {
+		t.Fatalf("without the archive: %+v", resp)
+	}
+	req.Archives = as
+	for _, want := range []int{2, 0} { // once only
+		resp := Apply(req)
+		if !resp.OK || len(resp.Inited) != want {
+			t.Fatalf("initialized %v, want %d packages: %s\n%s", resp.Inited, want, resp.Error, strings.Join(resp.Steps, "\n"))
+		}
+		if got := os.Getenv(env); got != " driver plugin" {
+			t.Fatalf("the packages' init left %q, want \" driver plugin\"", got)
+		}
 	}
 }
 

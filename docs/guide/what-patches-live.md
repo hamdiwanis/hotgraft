@@ -15,7 +15,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Editing a function an earlier patch added | <span class="chip live">live</span> |
 | New methods with a pointer receiver | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
-| New imports, including packages with `init` code (it runs once, as at startup) | <span class="chip live">live</span> |
+| New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
 | Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
 | Functions that call assembly functions | <span class="chip live">live</span> |
@@ -30,6 +30,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | A function that becomes a variable, or the other way round | <span class="chip restart">restart</span> |
 | A generic function that uses its type parameters in a new way (a `map[string]T` it did not have before) | <span class="chip restart">restart</span> |
 | `init` functions and other package initialization code, including the entries of a global's map literal | <span class="chip restart">restart</span> |
+| Removing `import _ "x"`: what the `init` of `x` registered can't be taken back | <span class="chip restart">restart</span> |
 | Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files) | <span class="chip restart">restart</span> |
 | Assembly (`.s` files) | <span class="chip restart">restart</span> |
 | Any change in a package that uses cgo | <span class="chip restart">restart</span> |
@@ -58,6 +59,12 @@ for {
 ```
 
 Put the work of a long-running loop in a function, and edit that function.
+
+## New imports
+
+A package that a save imports for the first time is loaded, and its `init` runs at that moment, while the program is running. What it registers is there from then on: the next `sql.Open` or `image.Decode` finds the driver or format. Code that has run already doesn't run again, so a list of plugins that `main` made at startup stays as it was.
+
+The `init` of a package doesn't run backwards. Removing `import _ "x"` restarts the program. Removing a named import doesn't, although a package can register something as well: restart by hand if that matters.
 
 ## Globals and state
 

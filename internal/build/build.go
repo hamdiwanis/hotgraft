@@ -30,6 +30,7 @@ import (
 
 	"github.com/hamdiwanis/hotgraft/internal/archives"
 	"github.com/hamdiwanis/hotgraft/internal/diff"
+	"github.com/hamdiwanis/hotgraft/internal/goloader"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
@@ -43,6 +44,7 @@ type Result struct {
 	ImportCfg  string        // importcfg: the archive of every dependency
 	Files      []string      // the Go files compiled (absolute paths)
 	Imports    []string      // import paths of the package's imports, sorted
+	Blank      []string      // those only imported as _
 	// Captures returns what the package's closures capture. It may have to
 	// wait for the compiler, which uses files in outDir until then.
 	Captures func() diff.Captures
@@ -57,6 +59,7 @@ type pkgInfo struct {
 	dir        string
 	goFiles    []string
 	imports    []string
+	blank      []string          // the imports that are only there as _
 	archives   map[string]string // the compiled packages it is built with, by import path
 	own        map[string]string // those of the program's own module, and itself: directory -> import path
 	embedCfg   []byte            // for //go:embed, as go build writes it
@@ -185,6 +188,33 @@ func (b *Builder) Deps(pkg string) map[string]bool {
 	return out
 }
 
+// Linked reports whether the program was linked with pkg, going by Load.
+func (b *Builder) Linked(pkg string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.linked[pkg]
+	return ok
+}
+
+// Imported reports whether one of the program's own packages imports pkg now.
+func (b *Builder) Imported(pkg string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, imports := range b.imports {
+		if slices.Contains(imports, pkg) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasInit reports whether the compiled package pkg in file, or one it
+// imports, has anything to do at startup.
+func HasInit(file, pkg string) (bool, error) {
+	data, err := os.ReadFile(file)
+	return bytes.Contains(data, []byte(goloader.PathToPrefix(pkg)+"..inittask")), err
+}
+
 // Compile compiles the package in dir into outDir. overrides maps import
 // paths to compiled objects to use instead of the archives go list reported
 // for them: the latest compilation of the program's own packages, whose
@@ -254,7 +284,7 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if info.cgo {
 		return nil, nil, fmt.Errorf("%w: %s", ErrCgo, info.importPath)
 	}
-	res := &Result{Listed: listed, ImportPath: info.importPath, Imports: info.imports, PkgPath: info.importPath}
+	res := &Result{Listed: listed, ImportPath: info.importPath, Imports: info.imports, Blank: info.blank, PkgPath: info.importPath}
 	if info.name == "main" {
 		res.PkgPath = "main"
 	}
@@ -603,7 +633,7 @@ func (b *Builder) newInfo(p listed) (*pkgInfo, error) {
 	info := &pkgInfo{importPath: p.ImportPath, name: p.Name, dir: p.Dir, goFiles: goFiles, sFiles: p.SFiles,
 		lang: langVersion(p.Module.GoVersion), cgo: len(p.CgoFiles) > 0}
 	var err error
-	if info.imports, err = parseImports(p.Dir, append(slices.Clone(goFiles), p.CgoFiles...)); err != nil {
+	if info.imports, info.blank, err = parseImports(p.Dir, append(slices.Clone(goFiles), p.CgoFiles...)); err != nil {
 		return nil, err
 	}
 	if info.stamp, err = sourceStamp(p.Dir); err != nil {
@@ -750,25 +780,35 @@ func embedPatterns(args string) []string {
 	return out
 }
 
-// parseImports returns the sorted, de-duplicated import paths of files.
-func parseImports(dir string, files []string) ([]string, error) {
+// parseImports returns the sorted, de-duplicated import paths of files, and
+// those that all files import as _.
+func parseImports(dir string, files []string) (imports, blank []string, err error) {
 	fset := token.NewFileSet()
-	var imports []string
+	named := map[string]bool{}
 	for _, f := range files {
 		af, err := parser.ParseFile(fset, filepath.Join(dir, f), nil, parser.ImportsOnly)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, imp := range af.Imports {
 			path, err := strconv.Unquote(imp.Path.Value) // "path" or `path`
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			imports = append(imports, path)
+			if imp.Name == nil || imp.Name.Name != "_" {
+				named[path] = true
+			}
 		}
 	}
 	slices.Sort(imports)
-	return slices.Compact(imports), nil
+	imports = slices.Compact(imports)
+	for _, path := range imports {
+		if !named[path] {
+			blank = append(blank, path)
+		}
+	}
+	return imports, blank, nil
 }
 
 func runEnv(dir string, env []string, name string, args ...string) (string, error) {

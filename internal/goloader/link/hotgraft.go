@@ -30,8 +30,9 @@ import (
 // inited lists packages earlier patches loaded and initialized. When
 // runInit is true, the init tasks of the needInit packages are loaded too,
 // and Load runs them (dependencies first), as the program would have at
-// startup; the patched package's own init never runs.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, runInit bool) (linker *Linker, needInit []string, err error) {
+// startup; the patched package's own init never runs. The packages in imports
+// count as needed even if no code was loaded from them.
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool) (linker *Linker, needInit []string, err error) {
 	linker = initLinker()
 	if err := linker.readObj(file, pkgPath); err != nil {
 		return nil, nil, err
@@ -67,9 +68,18 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 		_, has := linker.ObjSymbolMap[obj.PathToPrefix(pkg)+"..inittask"]
 		return has && !inited[pkg] && !hostHasPackage(symPtr, pkg)
 	}
+	for _, pkg := range imports {
+		if inited[pkg] || slices.Contains(needInit, pkg) || hostHasPackage(symPtr, pkg) {
+			continue
+		}
+		if uninitialized(pkg) || !slices.ContainsFunc(extra, func(e [2]string) bool { return e[1] == pkg }) {
+			// Without its archive, the init task is reported as missing.
+			needInit = append(needInit, pkg)
+		}
+	}
 	for _, e := range extra {
 		pkg := e[1]
-		if !uninitialized(pkg) {
+		if !uninitialized(pkg) || slices.Contains(needInit, pkg) {
 			continue
 		}
 		prefix := obj.PathToPrefix(pkg) + "."
@@ -82,7 +92,12 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	}
 	if runInit {
 		for _, pkg := range needInit {
-			if _, err := linker.addSymbol(obj.PathToPrefix(pkg)+"..inittask", symPtr); err != nil {
+			task := obj.PathToPrefix(pkg) + "..inittask"
+			if _, ok := linker.ObjSymbolMap[task]; !ok {
+				linker.SymMap[task] = &obj.Sym{Name: task, Offset: constants.InvalidOffset}
+				continue
+			}
+			if _, err := linker.addSymbol(task, symPtr); err != nil {
 				return nil, nil, fmt.Errorf("%s: init: %w", pkg, err)
 			}
 		}
@@ -153,6 +168,9 @@ func ReadObjSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
 // hostHasPackage reports whether the host binary contains any symbol of pkg.
 func hostHasPackage(symPtr map[string]uintptr, pkg string) bool {
 	prefix := obj.PathToPrefix(pkg) + "."
+	if _, ok := symPtr[prefix+".inittask"]; ok {
+		return true
+	}
 	for name := range symPtr {
 		if strings.HasPrefix(name, prefix) {
 			return true

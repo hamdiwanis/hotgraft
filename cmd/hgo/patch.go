@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,18 +60,22 @@ func patchCmd(args []string) error {
 		if d, err = s.check(c); err != nil {
 			return err
 		}
-		if len(d.Changed) == 0 {
+		if len(d.Changed) == 0 && len(c.init) == 0 {
 			return errors.New("no function bodies changed")
 		}
 	}
 	t0 := time.Now()
-	if err := s.apply(c, d, fullNames(d.Changed)); err != nil {
+	patched, err := s.apply(c, d, fullNames(c.names(d)))
+	if err != nil {
 		return err
 	}
 	if err := s.save(); err != nil {
 		return err
 	}
-	done("patched %s · %s", names(d.Changed), ms(time.Since(t0)+c.res.Compile))
+	if len(patched) == 0 {
+		return errors.New("no function bodies changed")
+	}
+	done("patched %s · %s", names(patched), ms(time.Since(t0)+c.res.Compile))
 	kept(d.Kept)
 	return nil
 }
@@ -92,6 +97,7 @@ type session struct {
 	captures   func() diff.Captures // what the closures of the running code capture; nil if unknown
 	asm        string               // build.Result.Asm of the running code
 	added      bool                 // new to the program: there is no running code yet
+	blank      []string             // packages the running code imports as _ for what their init does
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -112,6 +118,7 @@ type saved struct {
 	Gone     diff.Gone
 	Asm      string
 	Instance string
+	Blank    []string
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -120,7 +127,7 @@ func (s *session) save() error {
 	if s.captures != nil {
 		caps = s.captures()
 	}
-	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm, *s.instance})
+	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm, *s.instance, s.blank})
 	if err != nil {
 		return err
 	}
@@ -140,7 +147,7 @@ func (s *session) load() {
 			}
 		}
 		*s.instance = v.Instance
-		s.sigs, s.gone, s.asm = v.Sigs, v.Gone, v.Asm
+		s.sigs, s.gone, s.asm, s.blank = v.Sigs, v.Gone, v.Asm, v.Blank
 		s.captures = func() diff.Captures { return v.Captures }
 	}
 }
@@ -152,6 +159,11 @@ type compiled struct {
 	res  *build.Result
 	sigs map[string]string
 	api  string
+	// init lists the imports with something to do at startup that the program
+	// was not linked with, or may not have been (see build.Builder.Linked).
+	init []string
+	// blank are the imports as _ with something to do at startup.
+	blank []string
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
@@ -166,11 +178,44 @@ func (s *session) compile(outDir string, overrides map[string]string, quick bool
 	if c.sigs, err = diff.Signatures(res.Files); err == nil {
 		c.api, err = diff.API(res.Files)
 	}
+	if err == nil {
+		err = c.findInit()
+	}
 	if err != nil {
 		res.Captures() // uses outDir until it is done, and the caller removes that
 		return nil, err
 	}
 	return c, nil
+}
+
+// findInit sets c.init and c.blank.
+func (c *compiled) findInit() error {
+	new := slices.DeleteFunc(slices.Clone(c.res.Imports), c.s.builder.Linked)
+	if len(new) == 0 && len(c.res.Blank) == 0 {
+		return nil
+	}
+	files, err := build.PackageFiles(c.res.ImportCfg)
+	if err != nil {
+		return err
+	}
+	for _, pkg := range slices.Compact(slices.Sorted(slices.Values(append(new, c.res.Blank...)))) {
+		file, ok := files[pkg]
+		if !ok {
+			continue // unsafe
+		}
+		if has, err := build.HasInit(file, pkg); err != nil {
+			return err
+		} else if !has {
+			continue
+		}
+		if !c.s.builder.Linked(pkg) {
+			c.init = append(c.init, pkg)
+		}
+		if slices.Contains(c.res.Blank, pkg) {
+			c.blank = append(c.blank, pkg)
+		}
+	}
+	return nil
 }
 
 // baseline compiles the package as it is now and records it as running code.
@@ -193,7 +238,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 		return err
 	}
 	s.importPath, s.imports, s.api, s.captures = c.res.ImportPath, c.res.Imports, c.api, c.res.Captures
-	s.asm, s.added = c.res.Asm, false
+	s.asm, s.added, s.blank = c.res.Asm, false, c.blank
 	if s.sigs == nil {
 		s.sigs = map[string]string{}
 	}
@@ -248,6 +293,7 @@ func reason(w string) string {
 // check compares c with the running code and returns what to patch.
 func (s *session) check(c *compiled) (*diff.Result, error) {
 	if s.added {
+		c.init = nil // comes with the package itself, when that is loaded
 		return &diff.Result{}, nil
 	}
 	var why []string
@@ -256,6 +302,12 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	}
 	for _, f := range diff.SignatureChanges(s.sigs, c.sigs) {
 		why = append(why, "signature changed: "+shortName(c.res.PkgPath+"."+f))
+	}
+	for _, pkg := range s.blank {
+		// What its init did (register a driver, ...) can't be undone.
+		if !slices.Contains(c.res.Imports, pkg) && !s.builder.Imported(pkg) {
+			why = append(why, "import removed: "+pkg)
+		}
 	}
 	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Gone: s.gone}, diff.Object{File: c.res.Object, Captures: c.res.Captures}, c.res.PkgPath)
 	if err != nil {
@@ -281,15 +333,16 @@ func kept(funcs []string) {
 }
 
 // apply patches what d lists from c into the process and records c as
-// running. patched is as in proto.Request.
-func (s *session) apply(c *compiled, d *diff.Result, patched []string) error {
+// running. patched is as in proto.Request. It returns the functions patched,
+// or if there are none, the packages whose init ran, as names does.
+func (s *session) apply(c *compiled, d *diff.Result, patched []string) ([]string, error) {
 	t0 := time.Now()
-	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures, Patched: patched}, c.res.ImportCfg)
+	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures, Init: c.init, Patched: patched}, c.res.ImportCfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.accept(c, d); err != nil {
-		return err
+		return nil, err
 	}
 	listed := ""
 	if c.res.Listed > 0 {
@@ -297,7 +350,22 @@ func (s *session) apply(c *compiled, d *diff.Result, patched []string) error {
 	}
 	details("%s: compile %s%s, apply %s, total %s, code pool %d KiB", path.Base(c.res.PkgPath), ms(c.res.Compile), listed,
 		ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
-	return nil
+	// Another patch may have initialized some of them before.
+	c.init = slices.DeleteFunc(c.init, func(pkg string) bool { return !slices.Contains(resp.Inited, pkg) })
+	return c.names(d), nil
+}
+
+// names returns the functions that d patches. If there are none, but the new
+// code imports packages for their init, that is what counts.
+func (c *compiled) names(d *diff.Result) []string {
+	if len(d.Changed) > 0 {
+		return d.Changed
+	}
+	var names []string
+	for _, pkg := range c.init {
+		names = append(names, pkg+".init")
+	}
+	return names
 }
 
 // send sends req to the agent. When the patch uses code the program never

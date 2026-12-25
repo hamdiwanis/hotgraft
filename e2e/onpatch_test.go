@@ -467,6 +467,15 @@ func init() {
 		})
 		mustPatch(t, s, prog("v5", store))
 		waitPage(t, s, "v5[main.again main.render]")
+		// A package that is new to the program: its init is all that runs.
+		files := prog("v5", store)
+		files["main.go"] = strings.Replace(files["main.go"], "/reload\"", "/reload\"\n\t_ \"example.com/app/plug\"", 1)
+		files["plug/plug.go"] = "package plug\n\nvar done bool\n\nfunc init() { done = true }\n"
+		save(t, s, files)
+		if v, detail := s.Verdict(); v != Patched {
+			t.Fatalf("import _: %s %s", v, detail)
+		}
+		waitPage(t, s, "v5[example.com/app/plug.init]")
 		if after, _ := os.ReadFile(filepath.Join(dir, "go.mod")); string(after) != string(before) {
 			t.Errorf("go.mod was changed:\n%s", after)
 		}

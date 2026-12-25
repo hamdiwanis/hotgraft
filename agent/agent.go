@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,8 +131,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 	t0 := time.Now()
 	defer func() {
 		resp.Micros, resp.Instance = time.Since(t0).Microseconds(), instance
-		if resp.OK && len(req.Patched) > 0 {
-			patched(req.Patched)
+		if resp.OK {
+			patched(slices.DeleteFunc(req.Patched, func(f string) bool {
+				// hgo can't tell whether an earlier patch had the package.
+				pkg, ok := strings.CutSuffix(f, ".init")
+				return ok && slices.Contains(req.Init, pkg) && !slices.Contains(resp.Inited, pkg)
+			}))
 		}
 	}()
 	mu.Lock()
@@ -169,7 +174,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
 	funcs, away := renumber(req.Closures)
-	if len(req.Funcs) == 0 {
+	if len(req.Funcs) == 0 && len(req.Init) == 0 {
 		loadedFuncs, moved = funcs, away
 		resp.OK = true
 		return resp
@@ -207,16 +212,19 @@ func Apply(req proto.Request) (resp proto.Response) {
 		// Nothing calls any of them: the linker left them out, or no patch
 		// used them yet. One that does will load them as they are then.
 		step("not in the program: %v", req.Funcs)
-		loadedFuncs, moved = funcs, away
-		resp.OK = true
-		return resp
+		if len(req.Init) == 0 {
+			loadedFuncs, moved = funcs, away
+			resp.OK = true
+			return resp
+		}
+		req.Funcs = nil
 	}
 
 	var extra [][2]string
 	for _, a := range req.Archives {
 		extra = append(extra, [2]string{a.Path, a.PkgPath})
 	}
-	linker, needInit, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr, extra, initedPkgs, os.Getenv("HOTGRAFT_NO_INIT") == "")
+	linker, needInit, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr, extra, initedPkgs, req.Init, os.Getenv("HOTGRAFT_NO_INIT") == "")
 	if maps := (*goloader.LeftOutMaps)(nil); errors.As(err, &maps) {
 		resp = fail(err)
 		resp.NeedsRestart = true
@@ -236,6 +244,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return resp
 	}
 	step("read object and %d archive(s)", len(extra))
+	if len(req.Funcs) == 0 && len(needInit) == 0 {
+		loadedFuncs, moved = funcs, away
+		resp.OK = true
+		return resp
+	}
 	if os.Getenv("HOTGRAFT_DEBUG") != "" {
 		for name, sym := range linker.SymMap {
 			if sym.Func != nil {
@@ -274,6 +287,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		initedPkgs[pkg] = true
 		step("initialized %s (new to this process)", pkg)
 	}
+	resp.Inited = needInit
 	used, size := goloader.CodePoolUsage()
 	resp.PoolUsed, resp.PoolSize = int64(used), int64(size)
 	step("loaded and registered (code pool %d KiB of %d MiB)", used>>10, size>>20)

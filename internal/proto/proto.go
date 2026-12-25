@@ -25,6 +25,10 @@ type Request struct {
 	// position. "" means that nothing in Object may take over from it. Funcs
 	// has the new names.
 	Closures map[string]string `json:"closures,omitempty"`
+	// Init lists packages that Object imports and the program may not have.
+	// Those that are new to it are loaded and initialized even if no function
+	// needs them: import _ "x" is there for what the init of x does.
+	Init []string `json:"init,omitempty"`
 	// Archives are compiled packages to take code from when the patch uses
 	// something the running program never linked (a std function it never
 	// called, a package it never imported).
@@ -32,7 +36,8 @@ type Request struct {
 	// Patched is set in the last request of a save: the functions that all of
 	// its requests patch, by full name (without a symbol's escapes). Once this
 	// one is applied, the agent calls what the program registered with
-	// reload.OnPatch.
+	// reload.OnPatch. PKG.init stands for a package of Init, and counts only
+	// if this request initializes it.
 	Patched []string `json:"patched,omitempty"`
 	// Instance is Response.Instance of the earlier patches, if there were
 	// any. A program that is another one by now refuses the request.
@@ -59,6 +64,7 @@ type Response struct {
 	// NeedsRestart means the patch can never be applied to this process, for
 	// example because it needs a package whose initialization never ran.
 	NeedsRestart bool     `json:"needs_restart,omitempty"`
+	Inited       []string `json:"inited,omitempty"` // packages this patch initialized
 	Steps        []string `json:"steps,omitempty"`
 	Micros       int64    `json:"micros"`
 	PoolUsed     int64    `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch

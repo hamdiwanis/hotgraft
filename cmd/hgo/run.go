@@ -298,15 +298,13 @@ func (r *runner) patch(dirs []string) {
 	var patched, old []string
 	last := -1 // of the packages to patch
 	for i, d := range changes {
-		if len(d.Changed) > 0 || len(d.Closures) > 0 {
-			patched, old, last = append(patched, d.Changed...), append(old, d.Kept...), i
+		if len(d.Changed) > 0 || len(d.Closures) > 0 || len(all[i].init) > 0 {
+			last = i
 		}
 	}
-	// An instance of a generic function is in every package using it.
-	patched, old = sortedOnce(patched), sortedOnce(old)
 	for i, c := range all {
 		d := changes[i]
-		if len(d.Changed) == 0 && len(d.Closures) == 0 {
+		if len(d.Changed) == 0 && len(d.Closures) == 0 && len(c.init) == 0 {
 			if err := c.s.accept(c, d); err != nil {
 				failed(err)
 				return
@@ -315,9 +313,11 @@ func (r *runner) patch(dirs []string) {
 		}
 		var save []string
 		if i == last {
-			save = fullNames(patched) // now all of the save is live
+			// Now all of the save is live.
+			save = fullNames(slices.Concat(patched, c.names(d)))
 		}
-		if err := c.s.apply(c, d, save); err != nil {
+		funcs, err := c.s.apply(c, d, save)
+		if err != nil {
 			why := reasons(err)
 			if why == nil {
 				why = []string{err.Error()}
@@ -327,7 +327,10 @@ func (r *runner) patch(dirs []string) {
 			r.restartNow(why...)
 			return
 		}
+		patched, old = append(patched, funcs...), append(old, d.Kept...)
 	}
+	// An instance of a generic function is in every package using it.
+	patched, old = sortedOnce(patched), sortedOnce(old)
 	clear(r.pending)
 	for _, c := range all {
 		r.embeds.patched(c.s.dir, r.builder.Embeds(c.s.dir), t0)

@@ -117,3 +117,6 @@ Go 1.28 release candidate.
 - `link/hotgraft.go` `LeftOutMaps`: refuse code that uses a global map which
   the host was linked without (`cmd/link` drops the outlined `map.init`
   functions of unused maps). Its package's init is over, so it would be empty.
+- `link/hotgraft.go` `ReadObjFuncs` takes the packages that the patched one
+  imports: those new to the host are loaded and initialized even if no code
+  refers to them (`import _ "x"`).

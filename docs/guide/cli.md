@@ -64,6 +64,7 @@ Restart reasons:
 | `assembly changed: pkg` | A `.s` file changed. |
 | `dependency changed: P` | A package outside your module isn't the one the program was built with any more, and the save needs it. |
 | `go.mod changed` | The save imports something that `go.mod` gained since the program was built. |
+| `import removed: P` | An `import _` is gone. What the `init` of the package did can't be undone. |
 | `new global set by init: V` | A new global whose value is computed at startup. |
 | `... uses cgo, which cannot be patched` | The package uses cgo. |
 | `... code pool full ...` | The pool for patched code is full; a restart empties it. |

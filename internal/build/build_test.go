@@ -40,6 +40,28 @@ func TestSymbolPackage(t *testing.T) {
 	}
 }
 
+func TestParseImports(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"a.go": "package p\n\nimport (\n\t\"fmt\"\n\t_ \"image/gif\"\n\t_ \"image/png\"\n)\n",
+		"b.go": "package p\n\nimport (\n\t_ `embed`\n\t_ \"fmt\"\n\t. \"image/png\"\n)\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	imports, blank, err := parseImports(dir, []string{"a.go", "b.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"embed", "fmt", "image/gif", "image/png"}; !slices.Equal(imports, want) {
+		t.Errorf("imports = %v, want %v", imports, want)
+	}
+	if want := []string{"embed", "image/gif"}; !slices.Equal(blank, want) {
+		t.Errorf("only imported as _: %v, want %v", blank, want)
+	}
+}
+
 func TestLangVersion(t *testing.T) {
 	for in, want := range map[string]string{"1.21": "go1.21", "1.22.3": "go1.22", "1.27rc1": "go1.27", "": ""} {
 		if got := langVersion(in); got != want {
