@@ -45,7 +45,9 @@ func TestReplaceFunction(t *testing.T) {
 		}
 	}
 	total(30)
-	start := func() []byte { return slices.Clone(unsafe.Slice((*byte)(unsafe.Pointer(hostSyms[price])), 32)) }
+	// Where a redirect would be. On arm64 the function has 12 bytes, and the
+	// next one is patched here.
+	start := func() []byte { return slices.Clone(unsafe.Slice((*byte)(unsafe.Pointer(hostSyms[price])), 8)) }
 	apply(t, request(t, "Total")) // reads the symbols
 	before := start()
 
