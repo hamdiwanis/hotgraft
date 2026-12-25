@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -164,39 +163,87 @@ func TestOneOfTwo(t *testing.T) {
 	}, Patched, "a8c8 a8c8c8")
 }
 
+// slowGo is a go command. Its compilers wait while the file hold is there. If
+// there is a file between, that one is in the place of c.go, with the same size
+// and time, while the compiler runs which makes the object.
+const slowGo = `package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+const goCmd, dir, source = %q, %q, %q
+
+func run() int {
+	c := exec.Command(goCmd, os.Args[1:]...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	_ = c.Run()
+	return c.ProcessState.ExitCode()
+}
+
+func there(name string) bool {
+	_, err := os.Stat(filepath.Join(dir, name))
+	return err == nil
+}
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func put(data []byte, at time.Time) {
+	tmp := filepath.Join(filepath.Dir(source), ".new")
+	check(os.WriteFile(tmp, data, 0o600))
+	check(os.Chtimes(tmp, at, at))
+	err := os.Rename(tmp, source)
+	for i := 0; err != nil && i < 100; i++ { // Windows, while hgo reads it
+		time.Sleep(10 * time.Millisecond)
+		err = os.Rename(tmp, source)
+	}
+	check(err)
+}
+
+func main() {
+	args := strings.Join(os.Args[1:], " ") + " "
+	if !strings.HasPrefix(args, "tool compile ") || !there("hold") {
+		os.Exit(run())
+	}
+	check(os.WriteFile(filepath.Join(dir, "begun"), nil, 0o600))
+	for there("hold") {
+		time.Sleep(20 * time.Millisecond)
+	}
+	report := func(arg string) bool { return strings.HasPrefix(filepath.Base(arg), "report.o") }
+	if !there("between") || !strings.Contains(args, " -p example.com/app/c ") || slices.ContainsFunc(os.Args, report) {
+		os.Exit(run())
+	}
+	first, err := os.ReadFile(source)
+	check(err)
+	fi, err := os.Stat(source)
+	check(err)
+	second, err := os.ReadFile(filepath.Join(dir, "between"))
+	check(err)
+	put(second, fi.ModTime())
+	code := run()
+	put(first, fi.ModTime())
+	os.Exit(code)
+}
+`
+
 // TestSaveWhileCompiling saves files while hgo compiles an earlier save. The
 // compiler reads some of them after that and others not. What it makes of the
 // mix must not reach the program, nor hgo's output.
 func TestSaveWhileCompiling(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs a shell script for the go command")
-	}
-	// Compilers wait while the file hold is there. If there is a file between,
-	// that one is in the place of c.go, with the same size and time, while the
-	// compiler runs which makes the object.
 	dir, mod := t.TempDir(), t.TempDir()
 	hold, between := filepath.Join(dir, "hold"), filepath.Join(dir, "between")
-	goCmd := filepath.Join(dir, "go")
-	if err := os.WriteFile(goCmd, []byte(`#!/bin/sh
-dir=`+dir+` c=`+mod+`/c
-if [ "$1 $2" != "tool compile" ] || ! [ -e $dir/hold ]; then
-	exec `+goBin()+` "$@"
-fi
-: > $dir/begun
-while [ -e $dir/hold ]; do sleep 0.02; done
-case "$*" in
-*/report.o*) exec `+goBin()+` "$@" ;;
-*"-p example.com/app/c "*) [ -e $dir/between ] || exec `+goBin()+` "$@" ;;
-*) exec `+goBin()+` "$@" ;;
-esac
-put() { cp $1 $c/.new && touch -r $c/c.go $c/.new && mv $c/.new $c/c.go; }
-cp $c/c.go $dir/first
-put $dir/between
-`+goBin()+` "$@"
-status=$?
-put $dir/first
-exit $status
-`), 0o755); err != nil {
+	goCmd := filepath.Join(dir, "go"+exe)
+	writeFiles(t, dir, map[string]string{"go.mod": "module example.com/slowgo\n\ngo 1.25\n", "main.go": fmt.Sprintf(slowGo, goBin(), dir, filepath.Join(mod, "c", "c.go"))})
+	if err := run(dir, goBin(), "build", "-o", goCmd, "."); err != nil {
 		t.Fatal(err)
 	}
 	set := func(file, data string) {
@@ -295,8 +342,10 @@ exit $status
 		want, t0 := fmt.Sprintf("c%d", 10+len(names)), time.Now()
 		save(t, s, pkg("c", "", `"`+want+`"`, "\nconst K = 1\n"))
 		for !strings.Contains(s.Body("/"), want) {
-			if time.Since(t0) > time.Minute {
-				t.Errorf("%v change all the time: no patch in a minute:\n%s", names, s.Log())
+			// hgo starts over at most ten times, which takes a slow machine
+			// a while.
+			if time.Since(t0) > 3*time.Minute {
+				t.Errorf("%v change all the time: no patch in 3 minutes:\n%s", names, s.Log())
 				break
 			}
 			time.Sleep(20 * time.Millisecond)

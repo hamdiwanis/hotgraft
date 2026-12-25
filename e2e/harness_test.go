@@ -378,7 +378,13 @@ func writeAtomic(t *testing.T, path, data string) {
 	if err := os.WriteFile(tmp, []byte(data), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	err := os.Rename(tmp, path)
+	// Windows does not replace a file while someone, such as hgo, reads it.
+	for i := 0; err != nil && runtime.GOOS == "windows" && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 }
