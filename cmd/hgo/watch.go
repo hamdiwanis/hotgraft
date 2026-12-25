@@ -119,9 +119,11 @@ func watched(name string) bool {
 }
 
 // interval returns how long to wait before looking again: poll, or longer in
-// a program so large that looking would keep a core more than 5% busy.
+// a program so large that looking would keep a core more than 5% busy. A look
+// also takes long if the computer stops during it, to suspend for example: that
+// is no reason to miss saves for minutes.
 func (w *watcher) interval(poll time.Duration) time.Duration {
-	return max(poll, 20*w.cost)
+	return max(poll, min(20*w.cost, 2*time.Second))
 }
 
 // spare returns how much longer a look may take: until it would make the

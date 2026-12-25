@@ -1,12 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotgraft/internal/build"
 )
 
 func write(t *testing.T, path, data string) {
@@ -105,11 +108,48 @@ func TestInterval(t *testing.T) {
 	w.cost = 50 * time.Millisecond
 	if d := w.interval(100 * time.Millisecond); d != time.Second {
 		t.Errorf("a look that takes 50ms: %v, want 1s", d)
+	} // The computer was suspended during the look.
+	w.cost = 8 * time.Hour
+	if d := w.interval(100 * time.Millisecond); d > 2*time.Second {
+		t.Errorf("after a look of %v the next is in %v", w.cost, d)
 	}
+
 }
 
 // A save is over when the files stay as they are, or after a while: something
 // may write them all the time.
+// Of thousands of embedded files, a look checks only some. When a save of Go
+// code settles, hgo has to know of all that were saved with it.
+func TestSettleEmbeds(t *testing.T) {
+	dir := t.TempDir()
+	emb := build.Embeds{Patterns: []string{"web"}}
+	for i := range 3000 {
+		f := fmt.Sprintf("web/%d.txt", i)
+		write(t, filepath.Join(dir, filepath.FromSlash(f)), "x")
+		emb.Files = append(emb.Files, f)
+	}
+	main := filepath.Join(dir, "main.go")
+	write(t, main, "package main\n")
+	age(t, dir)
+	r := &runner{dirs: []string{dir}, poll: time.Millisecond}
+	r.embeds.add(dir, emb, time.Now())
+	r.embeds.remember()
+	r.embeds.pkgs[dir].sums()
+	r.seen = r.look()
+	for i := range 5 {
+		write(t, main, "package main\n"+strings.Repeat("\n", i+1))
+		write(t, filepath.Join(dir, "web", fmt.Sprint(i*600, ".txt")), "changed")
+		changed, _ := r.settle(r.look(), time.Hour)
+		if !slices.Equal(changed, []string{dir}) {
+			t.Errorf("changed: %v, want %v", changed, []string{dir})
+		}
+		r.embeds.compare()
+		if why := r.embeds.why; len(why) != i+1 {
+			t.Errorf("%d files saved, noticed: %v", i+1, why)
+		}
+	}
+}
+
 func TestSettle(t *testing.T) {
 	a, b := t.TempDir(), t.TempDir()
 	r := &runner{dirs: []string{a, b}, poll: 40 * time.Millisecond}

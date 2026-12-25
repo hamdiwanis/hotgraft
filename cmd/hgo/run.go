@@ -230,7 +230,10 @@ func (r *runner) settle(cur map[string]string, limit time.Duration) (changed []s
 	for t0 := time.Now(); ; {
 		time.Sleep(r.embeds.settle(r.poll))
 		next := r.look()
-		same := !(r.lookAtEmbeds(r.poll) && r.embeds.refresh()) && maps.Equal(next, cur)
+		// All embedded files, however many: one that was saved together with
+		// Go code would be found after the patch.
+		embeds := r.embeds.look(time.Now().Add(time.Minute)) && r.embeds.refresh()
+		same := !embeds && maps.Equal(next, cur)
 		cur = next
 		if same || time.Since(t0) > limit {
 			break
