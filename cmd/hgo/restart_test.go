@@ -23,9 +23,8 @@ func TestRestartEnded(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses sh")
 	}
-	// How long a program takes to crash is up to the system: it may write a core
-	// dump first. hgo knows a moment after.
-	const gone = "while kill -0 $APP 2>/dev/null; do sleep 0.01; done; sleep 0.2; "
+	// hgo knows of the end a moment after it.
+	const crash = "kill -SEGV $APP; while kill -0 $APP 2>/dev/null; do sleep 0.01; done; sleep 0.2; "
 	var written bytes.Buffer
 	events = &eventLog{w: &written}
 	defer func() { events = nil }()
@@ -40,7 +39,7 @@ func TestRestartEnded(t *testing.T) {
 		{"the program ends just after it", "(sleep 0.05; kill -KILL $APP) >/dev/null 2>&1 & exit 1", nil, 20 * time.Second, "build failed", "goes on", "building error"},
 		{"the program ends", "kill -KILL $APP; exec sleep 60", nil, time.Millisecond, "building", "goes on", "building"},
 		{"Ctrl-C", "exit 1", os.Interrupt, 20 * time.Second, "building", "failed", "building"},
-		{"the program crashes", "kill -SEGV $APP; " + gone + "exit 1", nil, time.Millisecond, "program crashed: signal: segmentation fault", "goes on", "building crashed exited error waiting"},
+		{"the program crashes", crash + "exit 1", nil, time.Millisecond, "program crashed: signal: segmentation fault", "goes on", "building crashed exited error waiting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			short(t, &moment, tc.moment)
@@ -54,7 +53,9 @@ func TestRestartEnded(t *testing.T) {
 			if _, err := proto.SocketDir(); err != nil {
 				t.Fatal(err)
 			}
-			app, err := startProcess("sleep", []string{"60"}, true)
+			// Not just sleep: if that is written in Rust, as in Ubuntu 26.04, it
+			// catches SIGSEGV.
+			app, err := startProcess("sh", []string{"-c", "while :; do sleep 0.1; done"}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
