@@ -201,7 +201,7 @@ func TestRestartUnseen(t *testing.T) {
 	s := startCrashing(t, "-json", "-poll", "1h")
 	nextEvent(t, s, "building")
 	nextEvent(t, s, "watching")
-	save(t, s, crashing(`"v2"`, ""))
+	saveCrashing(t, s, `"v2"`, "")
 	hgoRestart(t, s, s.dir, true)
 	for _, e := range []string{"restarting", "building", "watching"} {
 		nextEvent(t, s, e)
@@ -261,7 +261,7 @@ func TestRestartCommand(t *testing.T) {
 
 	// The program goes on if the new one does not build. Then the next save
 	// makes up for it, or the next hgo restart.
-	save(t, s, crashing(`undefined+"v2"`, ""))
+	saveCrashing(t, s, `undefined+"v2"`, "")
 	next("compile_error")
 	if out := restart(s.dir, false); !strings.Contains(out, "build failed") {
 		t.Errorf("of code that does not build:\n%s", out)
@@ -270,13 +270,13 @@ func TestRestartCommand(t *testing.T) {
 	if got := s.Body("/"); got != "v1\n" {
 		t.Errorf("after a build that failed, the page is %q", got)
 	}
-	save(t, s, crashing(`"v2"`, ""))
+	saveCrashing(t, s, `"v2"`, "")
 	next("restarting", "building", "watching")
 
 	// One that is asked for during a build gets the program of that build.
-	save(t, s, crashing(`"v3"`, "var state struct{ A int }\n"))
+	saveCrashing(t, s, `"v3"`, "var state struct{ A int }\n")
 	next("patched")
-	save(t, s, crashing(`"v4"`, "var state struct{ B int }\n"))
+	saveCrashing(t, s, `"v4"`, "var state struct{ B int }\n")
 	next("restarting", "building")
 	again(restart(s.dir, true), next("watching").PID)
 	s.waitServing()

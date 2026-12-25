@@ -45,6 +45,13 @@ func startCrashing(t *testing.T, flags ...string) *Session {
 	return StartFlags(t, dir, ".", addr, flags, addr)
 }
 
+// saveCrashing saves the program's code, and not the file that it embeds, which
+// hgo could see first.
+func saveCrashing(t *testing.T, s *Session, value, decls string) {
+	t.Helper()
+	save(t, s, map[string]string{"main.go": crashing(value, decls)["main.go"]})
+}
+
 // ends waits for the end of hgo and returns its exit code.
 func (s *Session) ends(t *testing.T) int {
 	t.Helper()
@@ -115,7 +122,7 @@ func TestCrash(t *testing.T) {
 	if log := s.Log(); !strings.Contains(log, "\nhgo ✗ program crashed: panic: boom\nhgo · waiting for the next save\n") {
 		t.Errorf("hgo's messages:\n%s", log)
 	}
-	save(t, s, crashing(`"v2"`, ""))
+	saveCrashing(t, s, `"v2"`, "")
 	next("building", "watching")
 	page("v2")
 
@@ -128,31 +135,31 @@ func TestCrash(t *testing.T) {
 		}
 	}
 	page("v2" + again)
-	save(t, s, crashing(`"v3"`, ""))
+	saveCrashing(t, s, `"v3"`, "")
 	next("patched")
 	s.Get("/nil")
 	crashed("panic: runtime error: invalid memory address or nil pointer dereference", "SIGSEGV")
 	quiet()
-	save(t, s, crashing(`undefined+"v4"`, ""))
+	saveCrashing(t, s, `undefined+"v4"`, "")
 	next("building", "compile_error")
 	quiet()
 
 	// It writes to what it embeds, but nobody saves that.
-	save(t, s, crashing(`"v5"`, `
+	saveCrashing(t, s, `"v5"`, `
 func init() {
 	_ = os.WriteFile("log.txt", fmt.Append(nil, os.Getpid()), 0o600)
 	go panic("at once")
 }
-`))
+`)
 	next("building", "watching", "warning")
 	crashed("panic: at once", "")
 	quiet()
-	save(t, s, crashing(`"v6"`, "var state struct{ A int }\n"))
+	saveCrashing(t, s, `"v6"`, "var state struct{ A int }\n")
 	next("building", "watching")
 	page("v6")
 
 	// While the next one is built.
-	save(t, s, crashing(`"v7"`, "var state struct{ B int }\n"))
+	saveCrashing(t, s, `"v7"`, "var state struct{ B int }\n")
 	next("restarting", "building")
 	s.Get("/panic")
 	crashed("panic: boom", "")

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
@@ -98,6 +99,37 @@ func readCrash(err error, file string) *crash {
 		head = "fatal error"
 	}
 	return &crash{signal, strings.TrimSpace(head)}
+}
+
+// ended reports whether the program has ended. The end of one that is crashing
+// can take a while: ended waits for it, but not for long, since a debugger can
+// hold the program. Then hgo goes on as if the program ran.
+func (r *runner) ended() bool {
+	select {
+	case <-r.exited():
+		return true
+	default:
+	}
+	if r.app == nil || !r.app.crashing() {
+		return false
+	}
+	select {
+	case <-r.exited():
+		return true
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+// crashing reports whether the runtime has begun to write down a crash.
+func (p *process) crashing() bool {
+	f, err := os.Open(p.crashFile) // on Windows, Stat can be behind
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	n, _ := f.Read(make([]byte, 1))
+	return n > 0
 }
 
 // crashed reports whether the program, which has ended, crashed and hgo goes on

@@ -91,11 +91,11 @@ func TestCrashWriting(t *testing.T) {
 		t.Fatalf("after the crash: %s", l)
 	case <-time.After(time.Second):
 	}
-	save(t, s, crashing(`"v2"`, ""))
+	saveCrashing(t, s, `"v2"`, "")
 	nextEvent(t, s, "building")
 	nextEvent(t, s, "watching")
 	s.waitServing()
-	crash(func() { save(t, s, crashing(`"v3"`, "")) })
+	crash(func() { saveCrashing(t, s, `"v3"`, "") })
 	nextEvent(t, s, "building")
 	nextEvent(t, s, "watching")
 	s.waitServing()

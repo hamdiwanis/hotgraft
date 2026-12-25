@@ -239,10 +239,8 @@ func (r *runner) settle(cur map[string]string, limit time.Duration) (changed []s
 			break
 		}
 	}
-	select {
-	case <-r.exited():
+	if r.ended() {
 		return nil, true
-	default:
 	}
 	changed = r.differing(cur)
 	// What is compiled next is at least as new as this. A save made
@@ -1277,12 +1275,8 @@ func (r *runner) startOnce() error {
 	r.embeds.remember()
 	info := r.prepareDebugInfo(out, own) // while the old program goes on
 
-	select {
-	case <-r.exited():
-		if !r.crashed() {
-			return errEnded
-		}
-	default:
+	if r.ended() && !r.crashed() {
+		return errEnded
 	}
 	if r.app != nil {
 		r.app.stop() // now, since it can hold a port that the new one needs

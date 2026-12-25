@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
+	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
 func write(t *testing.T, path, data string) {
@@ -147,6 +149,37 @@ func TestSettleEmbeds(t *testing.T) {
 		if why := r.embeds.why; len(why) != i+1 {
 			t.Errorf("%d files saved, noticed: %v", i+1, why)
 		}
+	}
+}
+
+// A program that writes to a file it embeds and crashes then: that is no save,
+// also if the program takes its time to end.
+func TestSettleCrashing(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	if _, err := proto.SocketDir(); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		script string
+		ended  bool
+	}{
+		"crashes": {"echo 'panic: boom' >> $CRASH; sleep 0.7; exit 2", true},
+		"goes on": {"exec sleep 60", false},
+	} {
+		t.Setenv("CRASH", proto.CrashPath(os.Getpid()))
+		app, err := startProcess("sh", []string{"-c", tc.script}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+		r := &runner{poll: 20 * time.Millisecond, app: app}
+		if _, ended := r.settle(r.look(), time.Second); ended != tc.ended {
+			t.Errorf("%s: ended is %v", name, ended)
+		}
+		app.kill()
 	}
 }
 
