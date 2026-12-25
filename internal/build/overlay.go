@@ -8,9 +8,11 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -161,7 +163,27 @@ func (v *overlayFS) ReadFile(path string) ([]byte, error) {
 	case replaced:
 		path = to
 	}
-	return os.ReadFile(path)
+	return ReadFile(path)
+}
+
+// ReadFile is os.ReadFile for a file that may be in the middle of a save.
+func ReadFile(path string) ([]byte, error) { return whenFree(os.ReadFile, path) }
+
+// Open is os.Open, likewise.
+func Open(path string) (*os.File, error) { return whenFree(os.Open, path) }
+
+// whenFree calls open, on Windows also a few times: there a file can't be
+// opened for the moment in which an editor replaces it, or a virus scanner
+// reads it.
+func whenFree[T any](open func(string) (T, error), path string) (T, error) {
+	const sharingViolation, accessDenied = syscall.Errno(32), syscall.Errno(5)
+	for t0 := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		f, err := open(path)
+		if err == nil || runtime.GOOS != "windows" || time.Since(t0) > time.Second ||
+			!errors.Is(err, sharingViolation) && !errors.Is(err, accessDenied) {
+			return f, err
+		}
+	}
 }
 
 // ReadDir is os.ReadDir.

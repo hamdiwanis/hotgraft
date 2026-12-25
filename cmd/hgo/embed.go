@@ -350,7 +350,7 @@ var sumSeed = maphash.MakeSeed()
 
 // contents returns a hash of a file's contents.
 func contents(file string) (uint64, error) {
-	f, err := os.Open(build.FS.Actual(file))
+	f, err := build.Open(build.FS.Actual(file))
 	if err != nil {
 		return 0, err
 	}

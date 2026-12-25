@@ -194,27 +194,38 @@ func TestSettle(t *testing.T) {
 	saveA()
 	write(t, filepath.Join(b, "b.go"), "package b\n")
 	r.seen = r.watch.snapshot(r.dirs)
-	stop, stopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(stopped)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(time.Millisecond):
-				saveA()
+	for try := 1; ; try++ {
+		var paused time.Duration // the longest time without a save
+		stop, stopped := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(stopped)
+			for last := time.Now(); ; {
+				select {
+				case <-stop:
+					paused = max(paused, time.Since(last))
+					return
+				case <-time.After(time.Millisecond):
+					saveA()
+					paused, last = max(paused, time.Since(last)), time.Now()
+				}
 			}
+		}()
+		t0 := time.Now()
+		if got, _ := r.settle(r.watch.snapshot(r.dirs), 300*time.Millisecond); !slices.Equal(got, []string{a}) {
+			t.Errorf("changed: %v, want %v", got, []string{a})
 		}
-	}()
-	t0 := time.Now()
-	if got, _ := r.settle(r.watch.snapshot(r.dirs), 300*time.Millisecond); !slices.Equal(got, []string{a}) {
-		t.Errorf("changed: %v, want %v", got, []string{a})
+		d := time.Since(t0)
+		close(stop)
+		<-stopped
+		if d >= 300*time.Millisecond {
+			break
+		}
+		// A busy machine can keep the goroutine from saving. For settle that
+		// is the end of a save.
+		if paused < r.poll/2 || try == 50 {
+			t.Fatalf("settled after %v while files changed, at least every %v", d, paused)
+		}
 	}
-	if d := time.Since(t0); d < 300*time.Millisecond {
-		t.Errorf("settled after %v while files changed", d)
-	}
-	close(stop)
-	<-stopped
 	saveA()
 	if got, _ := r.settle(r.watch.snapshot(r.dirs), time.Hour); !slices.Equal(got, []string{a}) {
 		t.Errorf("then changed: %v, want %v", got, []string{a})

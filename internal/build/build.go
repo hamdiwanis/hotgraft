@@ -377,7 +377,7 @@ func (i *pkgInfo) asmFiles() []string {
 func readAll(files []string) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := ReadFile(f)
 		if err != nil {
 			return nil, err
 		}
@@ -403,7 +403,7 @@ func writeAll(dir string, names, files []string, contents map[string][]byte) ([]
 // unchanged reports whether the files still have the contents readAll read.
 func unchanged(sources map[string][]byte) bool {
 	for f, was := range sources {
-		if data, err := os.ReadFile(f); err != nil || !bytes.Equal(data, was) {
+		if data, err := ReadFile(f); err != nil || !bytes.Equal(data, was) {
 			return false
 		}
 	}
@@ -974,7 +974,12 @@ func parseImports(dir string, files []string) (imports, blank []string, err erro
 	fset := token.NewFileSet()
 	named := map[string]bool{}
 	for _, f := range files {
-		af, err := parser.ParseFile(fset, FS.Actual(filepath.Join(dir, f)), nil, parser.ImportsOnly)
+		file := FS.Actual(filepath.Join(dir, f))
+		data, err := ReadFile(file)
+		if err != nil {
+			return nil, nil, err
+		}
+		af, err := parser.ParseFile(fset, file, data, parser.ImportsOnly)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1277,7 +1282,7 @@ func ExportData(file string) ([]byte, error) {
 func Stamp(files []string) string {
 	h := sha256.New()
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := ReadFile(f)
 		if err != nil {
 			data = []byte("-")
 		}

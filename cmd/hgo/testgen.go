@@ -249,7 +249,7 @@ func (p *testPackage) generate() (changed bool, err error) {
 		if err != nil {
 			continue // gone by now
 		}
-		data, err := os.ReadFile(file)
+		data, err := build.ReadFile(file)
 		if err != nil {
 			return false, err
 		}
