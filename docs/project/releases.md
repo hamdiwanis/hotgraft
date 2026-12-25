@@ -32,7 +32,7 @@ go version -m "$(command -v hgo)"     # also the version of Go and the commit it
 
 `go install` does this itself: the go command compares the source with Go's [checksum database](https://go.dev/ref/mod#checksum-database).
 
-[Binaries](../getting-started.md#binaries), which releases after v0.5.0 have, come with `SHA256SUMS`. Download it to the same folder:
+[Binaries](../getting-started.md#binaries), which releases have from v0.6.0 on, come with `SHA256SUMS`. Download it to the same folder:
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS         # Linux

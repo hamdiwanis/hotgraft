@@ -2,7 +2,7 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## v0.6.0 — 2026-12-25
 
 ### Added
 - A function whose signature changed patches live if the same save updates all its callers: a new parameter or result no longer restarts the program. It still does if something could call the old version afterwards, and hgo says what: the function is used as a value, a loop that calls it is running, or an interface has the method. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#signatures)

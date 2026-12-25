@@ -24,7 +24,7 @@ hgo version
 
 ### Binaries
 
-Releases after v0.5.0 also have hgo ready to run, on the [releases page](https://github.com/hamdiwanis/hotgraft/releases). As long as v0.5.0 is the latest, there is nothing to download: use `go install`. You need Go in both cases, since hgo builds your program with it.
+From v0.6.0 on, releases also have hgo ready to run, on the [releases page](https://github.com/hamdiwanis/hotgraft/releases). You need Go for these too, since hgo builds your program with it.
 
 The files are `hgo_linux_amd64.tar.gz`, `hgo_linux_arm64.tar.gz`, `hgo_darwin_amd64.tar.gz` (macOS on Intel), `hgo_darwin_arm64.tar.gz` (Apple silicon), `hgo_windows_amd64.zip` and `hgo_windows_arm64.zip`. On Linux and macOS, for example:
 

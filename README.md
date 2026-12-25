@@ -72,7 +72,7 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest
 ```
 
-Releases after v0.5.0 also have [binaries](https://hamdiwanis.github.io/hotgraft/getting-started#binaries) for every platform, with checksums and build provenance.
+From v0.6.0 on, releases also have [binaries](https://hamdiwanis.github.io/hotgraft/getting-started#binaries) for every platform, with checksums and build provenance.
 
 Requires Go 1.25, 1.26 or 1.27. The Go 1.28 release candidate works too, but its support is not final. `hgo` builds without cgo; on macOS the programs it runs need a C compiler (the Xcode command line tools), because the agent uses cgo there.
 

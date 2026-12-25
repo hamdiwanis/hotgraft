@@ -6,7 +6,7 @@ The extension is new and in no marketplace. [Package it from this folder](#insta
 
 ## Requirements
 
-- `hgo` with `hgo run -json`. Version 0.5.0 doesn't have it yet; build it from a checkout with `go install ./cmd/hgo` until the next release.
+- `hgo` v0.6.0 or newer.
 - A Go version that [hotgraft supports](https://hamdiwanis.github.io/hotgraft/getting-started#requirements).
 - VS Code 1.82 or newer.
 
