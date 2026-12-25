@@ -97,15 +97,16 @@ type session struct {
 	base       string // object matching the code now running; "" if unknown
 	cgo        bool   // the package uses cgo: changes restart instead of patching
 	importPath string
-	imports    []string             // import paths, from the last compilation
-	sigs       map[string]string    // signatures of the functions the process has
-	gone       diff.Gone            // what else it has that the running code no longer declares
-	api        string               // diff.API of the running code
-	captures   func() diff.Captures // what the closures of the running code capture; nil if unknown
-	asm        string               // build.Result.Asm of the running code
-	added      bool                 // new to the program: there is no running code yet
-	methods    methodSets           // for hgo patch; hgo run has one for all packages
-	blank      []string             // packages the running code imports as _ for what their init does
+	imports    []string                  // import paths, from the last compilation
+	sigs       map[string]string         // signatures of the functions the process has
+	locals     map[string]diff.LocalType // and of its types declared inside functions, the numbers
+	gone       diff.Gone                 // what else it has that the running code no longer declares
+	api        string                    // diff.API of the running code
+	captures   func() diff.Captures      // what the closures of the running code capture; nil if unknown
+	asm        string                    // build.Result.Asm of the running code
+	added      bool                      // new to the program: there is no running code yet
+	blank      []string                  // packages the running code imports as _ for what their init does
+	methods    methodSets                // for hgo patch; hgo run has one for all packages
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -122,6 +123,7 @@ func (s *session) cachedBasePath() (string, error) {
 // saved is what hgo patch keeps next to that object.
 type saved struct {
 	Sigs     map[string]string
+	Locals   map[string]diff.LocalType
 	Captures diff.Captures
 	Gone     diff.Gone
 	Asm      string
@@ -136,7 +138,7 @@ func (s *session) save() error {
 	if s.captures != nil {
 		caps = s.captures()
 	}
-	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types})
+	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types})
 	if err != nil {
 		return err
 	}
@@ -156,7 +158,7 @@ func (s *session) load() {
 			}
 		}
 		*s.instance = v.Instance
-		s.sigs, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Gone, v.Asm, v.Blank, v.Methods
+		s.sigs, s.locals, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Locals, v.Gone, v.Asm, v.Blank, v.Methods
 		s.captures = func() diff.Captures { return v.Captures }
 	}
 }
@@ -164,10 +166,11 @@ func (s *session) load() {
 // compiled is a package compiled from the files now on disk, not yet
 // patched in.
 type compiled struct {
-	s    *session
-	res  *build.Result
-	sigs map[string]string
-	api  string
+	s      *session
+	res    *build.Result
+	sigs   map[string]string
+	locals map[string]diff.LocalType
+	api    string
 	// init lists the imports with something to do at startup that the program
 	// was not linked with, or may not have been (see build.Builder.Linked).
 	init []string
@@ -186,6 +189,9 @@ func (s *session) compile(outDir string, overrides map[string]string, quick bool
 	c := &compiled{s: s, res: res}
 	if c.sigs, err = diff.Signatures(res.Files); err == nil {
 		c.api, err = diff.API(res.Files)
+	}
+	if err == nil {
+		c.locals, err = diff.LocalTypes(res.Files)
 	}
 	if err == nil {
 		err = c.findInit()
@@ -252,6 +258,10 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 		s.sigs = map[string]string{}
 	}
 	maps.Copy(s.sigs, c.sigs) // the process keeps functions that are gone
+	if s.locals == nil {
+		s.locals = map[string]diff.LocalType{}
+	}
+	maps.Copy(s.locals, c.locals) // and types
 	if d.Gone != nil {
 		s.gone = d.Gone
 	}
@@ -321,6 +331,12 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		if !slices.Contains(c.res.Imports, pkg) && !s.builder.Imported(pkg) {
 			why = append(why, "import removed: "+pkg)
 		}
+	}
+	if types := diff.Renumbered(s.locals, c.locals); len(types) > 0 {
+		for i, t := range types {
+			types[i] = c.res.PkgPath + "." + t
+		}
+		why = append(why, "types declared inside functions got other numbers: "+names(types))
 	}
 	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Gone: s.gone}, diff.Object{File: c.res.Object, Captures: c.res.Captures}, c.res.PkgPath)
 	if err != nil {

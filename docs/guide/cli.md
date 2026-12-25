@@ -55,6 +55,7 @@ Restart reasons:
 |---|---|
 | `signature changed: F` | A function's or method's parameter, result or receiver types changed, or a constant or alias in them did (the `n` of `[n]int`). |
 | `type changed: T` | A type's layout changed, or fields were reordered. |
+| `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
 | `global changed type: V` | A package-level variable has another type. |
 | `initial value changed: V` | A package-level variable's initial value changed; it only applies at startup. |
 | `initialization changed: pkg.init` | An `init` function or other package initialization code changed. The map literal of a global is filled by such code. |

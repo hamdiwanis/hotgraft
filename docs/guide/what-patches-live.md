@@ -26,6 +26,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
 | A method with a pointer receiver that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | New methods with a value receiver (they change the type's method set) | <span class="chip restart">restart</span> |
+| Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
 | New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
 | Changing a global's initial value (`var limit = 10` to `20`) | <span class="chip restart">restart</span> |
@@ -145,6 +146,10 @@ A method that none of this applies to is live, and so is any method of a type wh
 Code compiled against one signature can't call a body built for another, so changing a function's or method's parameter, result or receiver types restarts the program, even when the same save updates every caller. If a caller isn't updated, it is a compile error, and the program keeps running.
 
 When a package's API changes (constants, types, the types of variables, signatures, the bodies of generic functions), hgo recompiles the program's packages that import it and patches them too. A save that touches several packages is applied all together or not at all: every changed package compiles first. If one doesn't compile, nothing is patched, and the packages of that save are tried again with the next one.
+
+## Types inside functions
+
+A type can be declared inside a function (`type row struct{ ... }`), and several functions can use the same name. The compiler tells these types apart by number, counting through the files of the package. An edit that adds, moves or removes one gives those after it another number, so to the new code the values that the program holds would be of other types: `v.(row)` would fail, or take another function's `row`. hgo restarts then. An edit that adds the last one in the package patches live, and so does any edit that leaves the numbers alone.
 
 ## Deleted code
 
