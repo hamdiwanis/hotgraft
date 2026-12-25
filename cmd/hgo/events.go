@@ -63,6 +63,10 @@ type (
 		Column  int    `json:"column"`
 		Message string `json:"message"`
 	}
+	refusedEvent struct {
+		Functions []string `json:"functions"`
+		Message   string   `json:"message"`
+	}
 	// messageEvent is a warning or an error.
 	messageEvent struct {
 		Message string `json:"message"`
@@ -113,7 +117,11 @@ func emitError(err error) {
 	msg, found := strings.TrimSpace(err.Error()), build.Diagnostics(err)
 	var ce *build.CompileError
 	var be *buildError
+	var bp *breakpointError
 	switch {
+	case errors.As(err, &bp):
+		emit("refused", refusedEvent{fullNames(bp.funcs), msg})
+		return
 	case errors.As(err, &ce):
 		msg = strings.TrimSpace(ce.Msg)
 	case errors.As(err, &be):

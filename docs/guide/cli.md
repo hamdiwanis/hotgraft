@@ -39,7 +39,7 @@ hgo ✗ compile error
 
 | Mark | Meaning |
 |---|---|
-| `›` | Progress: building the program. |
+| `›` | Progress: building the program, or waiting for something. |
 | `●` | The program is running and hgo watches its packages. |
 | `✓` | A save is live: the functions patched, and the time from save to live code. |
 | `·` | Nothing to do: the save changed nothing compiled (a comment, formatting) or left an embedded file as it was, the program exited cleanly, or hgo is waiting for the next save. |
@@ -104,7 +104,7 @@ hgo ✓ patched store.Name · 31ms
 hgo run -on-patch 'curl -s --retry 10 --retry-delay 1 --retry-connrefused localhost:8080/health && ./refresh-browser' ./cmd/server
 ```
 
-Runs a command when a save is live, to refresh a browser or run a test. It runs through `sh -c` (`cmd /c` on Windows), in the folder hgo was started in, once per save, however many packages the save changed. It doesn't run when the program first starts, for a save that changed nothing, or for one that doesn't compile.
+Runs a command when a save is live, to refresh a browser or run a test. It runs through `sh -c` (`cmd /c` on Windows), in the folder hgo was started in, once per save, however many packages the save changed. It doesn't run when the program first starts, for a save that changed nothing, or for one that doesn't compile or is [refused](troubleshooting.md#not-patched-a-debugger-has-a-breakpoint-at-the-start-of).
 
 It also runs **after a restart**, since that makes a save live as well, and what has to be refreshed doesn't care how the new code got there. `HOTGRAFT_EVENT` tells the two apart. After a restart the new program may still be starting, so a command that needs its port has to wait for it, like the one above.
 
@@ -141,13 +141,15 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 | `patched` | `functions`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
 | `unchanged` | | A save changed no function and no embedded file. |
 | `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
+| `waiting_for_debugger` | | A save has to wait: a debugger holds the program, at a breakpoint for example. The save's result follows when the program goes on. |
+| `refused` | `functions`, `message` | A save was not patched because a debugger has breakpoints where hgo has to write, at the start of these functions. The program goes on without it, and the next save tries again. |
 | `error` | `message` | Something else went wrong. |
 | `restarting` | `reasons` | A change needs a restart: the [reasons](#output) as in the messages. `building` and `watching` follow, or an error and `waiting`. |
 | `waiting` | | No program runs, since it could not be built or started. The next save tries again. |
 | `warning` | `message` | A warning; hgo carries on. |
 | `exited` | `code` | The program exited, other than for a restart. hgo exits with the same code, unless `waiting` follows. |
 
-After `compile_error` and `error` the program keeps running the last good code, unless `waiting` follows or hgo exits.
+After `compile_error`, `refused` and `error` the program keeps running the last good code, unless `waiting` follows or hgo exits.
 
 ### Stopping and exit codes
 

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -48,17 +49,18 @@ func (m *methodSets) add(changes map[string]diff.MethodSets) {
 // known is a running program and the code it consists of, for
 // methodSets.check.
 type known struct {
-	pid      int
-	instance string            // as in session
-	archives map[string]string // packages that don't change, by import path
-	own      map[string]string // the program's own, as they are now
-	linked   func(pkg string) bool
-	all      bool // these are all packages of the program
+	pid        int
+	instance   string            // as in session
+	archives   map[string]string // packages that don't change, by import path
+	own        map[string]string // the program's own, as they are now
+	linked     func(pkg string) bool
+	all        bool             // these are all packages of the program
+	interrupts <-chan os.Signal // as in session
 }
 
 // find asks the process which of the symbols it has.
 func (k known) find(symbols []string) (map[string][]string, error) {
-	resp, err := send(k.pid, proto.Request{Find: symbols, Instance: k.instance})
+	resp, err := send(k.pid, proto.Request{Find: symbols, Instance: k.instance}, k.interrupts)
 	switch {
 	case err != nil:
 		return nil, err

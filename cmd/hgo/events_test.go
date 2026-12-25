@@ -47,6 +47,9 @@ func TestEmit(t *testing.T) {
 			`"event":"compile_error","errors":[{"file":` + string(file) + `,"line":1,"column":0,"message":"b"}],"message":"build failed: exit status 1\n# m\n./a.go:1: b"}`},
 		{"go build, not about the source", func() { emitError(&buildError{exit, "no space left\n", dir}) },
 			`"event":"error","message":"build failed: exit status 1\nno space left"}`},
+		{"breakpoint", func() {
+			emitError(fmt.Errorf("%w\nclear it", &breakpointError{[]string{"app/v%2e2.F"}}))
+		}, `"event":"refused","functions":["app/v.2.F"],"message":"not patched: a debugger has a breakpoint at the start of v.2.F\nclear it"}`},
 		{"another error", func() { emitError(errors.New("agent: \"no\"")) }, `"event":"error","message":"agent: \"no\""}`},
 	} {
 		buf.Reset()

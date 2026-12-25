@@ -110,6 +110,7 @@ type session struct {
 	added      bool                      // new to the program: there is no running code yet
 	blank      []string                  // packages the running code imports as _ for what their init does
 	methods    methodSets                // for hgo patch; hgo run has one for all packages
+	interrupts <-chan os.Signal          // signals for hgo run: they end a wait for the agent
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -154,7 +155,7 @@ func (s *session) load() {
 	var v saved
 	if data, err := os.ReadFile(s.base + ".json"); err == nil && json.Unmarshal(data, &v) == nil {
 		if v.Instance != "" {
-			if now, err := instanceOf(s.pid); err == nil && now != v.Instance {
+			if now, err := instanceOf(s.pid, waitForDebugger); err == nil && now != v.Instance {
 				_ = os.Remove(s.base)
 				_ = os.Remove(s.base + ".json")
 				return
@@ -416,7 +417,7 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 	added := map[string]bool{}
 	req.Instance = *s.instance
 	for round := 0; ; round++ {
-		resp, err := send(s.pid, req)
+		resp, err := send(s.pid, req, s.interrupts)
 		if err != nil {
 			return nil, err
 		}
@@ -479,7 +480,29 @@ func (e *breakpointError) Error() string {
 	return "not patched: a debugger has a breakpoint at the start of " + names(e.funcs)
 }
 
-func send(pid int, req proto.Request) (*proto.Response, error) {
+// A patch takes milliseconds; a stuck program should not hang hgo. One that a
+// debugger holds is not stuck: it may stand at a breakpoint for as long as
+// someone looks at it.
+var (
+	agentTimeout = time.Minute
+	agentCheck   = time.Second // how often to look for a debugger meanwhile
+)
+
+// send sends req to the agent of process pid and waits for its answer. A
+// signal in interrupts ends the wait.
+func send(pid int, req proto.Request, interrupts <-chan os.Signal) (*proto.Response, error) {
+	return ask(pid, req, agentTimeout, interrupts, waitForDebugger)
+}
+
+// waitForDebugger says that hgo goes on when the program does.
+func waitForDebugger() {
+	step("waiting for the debugger to continue the program")
+	emit("waiting_for_debugger", noDetails{})
+}
+
+// ask is send with a limit for the time without a debugger. held, unless it is
+// nil, is called once if a debugger holds the program.
+func ask(pid int, req proto.Request, limit time.Duration, interrupts <-chan os.Signal, held func()) (*proto.Response, error) {
 	// Only talk to an agent in a folder no one else can write to.
 	if _, err := proto.SocketDir(); err != nil {
 		return nil, err
@@ -489,16 +512,40 @@ func send(pid int, req proto.Request) (*proto.Response, error) {
 		return nil, fmt.Errorf("connect to agent: %w", err)
 	}
 	defer c.Close()
-	// A patch takes milliseconds; a stuck program should not hang hgo.
-	_ = c.SetDeadline(time.Now().Add(time.Minute))
-	if err := json.NewEncoder(c).Encode(req); err != nil {
-		return nil, err
-	}
 	var resp proto.Response
-	if err := json.NewDecoder(c).Decode(&resp); err != nil {
-		return nil, fmt.Errorf("read agent response: %w", err)
+	answer := make(chan error, 1)
+	go func() {
+		err := json.NewEncoder(c).Encode(req)
+		if err == nil {
+			if err = json.NewDecoder(c).Decode(&resp); err != nil {
+				err = fmt.Errorf("read agent response: %w", err)
+			}
+		}
+		answer <- err
+	}()
+	deadline := time.Now().Add(limit)
+	for {
+		select {
+		case err := <-answer:
+			if err != nil {
+				return nil, err
+			}
+			return &resp, nil
+		case sig := <-interrupts:
+			return nil, interrupted{sig}
+		case <-time.After(agentCheck):
+		}
+		switch {
+		case debugged(pid):
+			deadline = time.Now().Add(limit)
+			if held != nil {
+				held()
+				held = nil
+			}
+		case time.Now().After(deadline):
+			return nil, fmt.Errorf("the program's agent did not answer for %s", limit)
+		}
 	}
-	return &resp, nil
 }
 
 func copyFile(src, dst string) error {

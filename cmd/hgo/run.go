@@ -298,16 +298,12 @@ func (r *runner) patch(dirs []string) {
 	for _, d := range changes {
 		r.methods.add(d.Methods)
 	}
-	if err := r.methods.check(known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: overrides, linked: r.builder.Linked, all: true}); err != nil {
-		why := reasons(err)
-		if why == nil {
-			why = []string{err.Error()}
-		}
-		r.restartNow(why...)
+	if err := r.methods.check(known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: overrides, linked: r.builder.Linked, all: true, interrupts: r.sigs}); err != nil {
+		r.refused(err)
 		return
 	}
 	if err := r.checkBreakpoints(all, changes); err != nil {
-		failed(fmt.Errorf("%w\nclear it and save again", err))
+		r.refused(err)
 		return
 	}
 	var patched, old []string
@@ -333,18 +329,7 @@ func (r *runner) patch(dirs []string) {
 		}
 		funcs, err := c.s.apply(c, d, save)
 		if err != nil {
-			if bp := (*breakpointError)(nil); errors.As(err, &bp) {
-				// Someone is debugging: keep the process, and r.pending.
-				failed(fmt.Errorf("%w\nclear it and save again", err))
-				return
-			}
-			why := reasons(err)
-			if why == nil {
-				why = []string{err.Error()}
-			}
-			// Earlier packages of this save may be patched already: a fresh
-			// start is the only consistent state.
-			r.restartNow(why...)
+			r.refused(err)
 			return
 		}
 		patched, old = append(patched, funcs...), append(old, d.Kept...)
@@ -372,6 +357,28 @@ func sortedOnce(list []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(list)))
 }
 
+// refused deals with a patch that the agent did not apply because of err. It
+// restarts the program, unless a debugger's breakpoint is in the way, or a
+// signal for hgo came meanwhile. Then the changes stay in r.pending.
+func (r *runner) refused(err error) {
+	var bp *breakpointError
+	var in interrupted
+	switch {
+	case errors.As(err, &bp):
+		failed(fmt.Errorf("%w\nclear it and save again", err))
+	case errors.As(err, &in):
+		r.sigs <- in.sig // the main loop ends hgo
+	default:
+		why := reasons(err)
+		if why == nil {
+			why = []string{err.Error()}
+		}
+		// Earlier packages of this save may be patched already: a fresh
+		// start is the only consistent state.
+		r.restartNow(why...)
+	}
+}
+
 // checkBreakpoints returns an error if a debugger is in the way of any of the
 // changes, so that a save of several packages is patched whole or not at all.
 // The agent makes sure of that for one.
@@ -393,7 +400,7 @@ func (r *runner) checkBreakpoints(all []*compiled, changes []*diff.Result) error
 		if _, err := all[0].s.send(req, ""); errors.As(err, &bp) {
 			set.funcs = append(set.funcs, bp.funcs...)
 		} else if err != nil {
-			return nil // apply will say it better
+			return err
 		}
 	}
 	if len(set.funcs) == 0 {
@@ -475,7 +482,7 @@ func (r *runner) add(own map[string]string) {
 			continue
 		}
 		r.added++
-		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, instance: &r.app.instance, dir: d, builder: r.builder, importPath: pkg, added: true,
+		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, instance: &r.app.instance, dir: d, builder: r.builder, importPath: pkg, added: true, interrupts: r.sigs,
 			base: filepath.Join(r.tmp, fmt.Sprintf("added-%d.o", r.added))}
 		r.pending[d] = true
 		r.dirs = append(r.dirs, d)
@@ -600,6 +607,7 @@ type process struct {
 
 	instance string      // proto.Response.Instance, once it has a patch
 	socket   os.FileInfo // its agent's socket when hgo last looked (replaced)
+	asked    chan answer // the answer about a later socket, once there is one (replaced)
 }
 
 func startProcess(bin string, args []string) (*process, error) {
@@ -621,7 +629,16 @@ func startProcess(bin string, args []string) (*process, error) {
 // kill kills the program and waits for it to exit.
 func (p *process) kill() {
 	_ = p.cmd.Process.Kill()
-	<-p.done
+	for ended := false; !ended; {
+		select {
+		case <-p.done:
+			ended = true
+		case <-time.After(agentCheck):
+			// The system tells a debugger first that the program ended, and
+			// hgo only once the debugger has asked.
+			ended = debugged(p.cmd.Process.Pid)
+		}
+	}
 	p.cleanup()
 }
 
@@ -634,6 +651,11 @@ func (p *process) cleanup() {
 // exitError turns the program's exit status into hgo's: the same exit code,
 // with no message.
 func (p *process) exitError() error {
+	select {
+	case <-p.done:
+	default: // killed, but a debugger still holds it
+		return interrupted{syscall.SIGKILL}.exitCode()
+	}
 	var ee *exec.ExitError
 	if errors.As(p.err, &ee) {
 		code := ee.ExitCode()
@@ -899,7 +921,7 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 		if err != nil {
 			return err
 		}
-		r.sessions[d] = &session{pid: app.cmd.Process.Pid, instance: &app.instance, dir: d, builder: r.builder, importPath: own[d], imports: imports,
+		r.sessions[d] = &session{pid: app.cmd.Process.Pid, instance: &app.instance, dir: d, builder: r.builder, importPath: own[d], imports: imports, interrupts: r.sigs,
 			base: filepath.Join(r.tmp, fmt.Sprintf("base-%d.o", i))}
 	}
 	// Compile level by level: a package's dependencies are done first, and
@@ -995,8 +1017,7 @@ func (p *process) stop() {
 	select {
 	case <-p.done:
 	case <-time.After(3 * time.Second):
-		_ = p.cmd.Process.Kill()
-		<-p.done
+		p.kill()
 	}
 	p.cleanup()
 }

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
@@ -21,7 +23,14 @@ func answerAs(t *testing.T, answer func(proto.Request) proto.Response) int {
 	if _, err := proto.SocketDir(); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("unix", proto.SocketPath(os.Getpid()))
+	listen(t, os.Getpid(), answer)
+	return os.Getpid()
+}
+
+// listen answers requests to process pid.
+func listen(t *testing.T, pid int, answer func(proto.Request) proto.Response) {
+	t.Helper()
+	ln, err := net.Listen("unix", proto.SocketPath(pid))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +50,6 @@ func answerAs(t *testing.T, answer func(proto.Request) proto.Response) int {
 			}()
 		}
 	}()
-	return os.Getpid()
 }
 
 // A breakpoint in one package of a save is found before any of them is
@@ -80,7 +88,20 @@ func TestBreakpointRefused(t *testing.T) {
 	if *s.instance != "" {
 		t.Error("the check counts as a patch")
 	}
-	if _, err := s.send(request(b, db), ""); !errors.As(err, &bp) {
+	if _, err = s.send(request(b, db), ""); !errors.As(err, &bp) {
 		t.Errorf("a refused patch: got %v", err)
+	}
+
+	// The program goes on, and nothing is live that -on-patch has to know.
+	var written bytes.Buffer
+	events = &eventLog{w: &written}
+	defer func() { events = nil }()
+	r.hook, r.pending = newHook("exit 0"), map[string]bool{"b": true}
+	r.refused(err)
+	if out := written.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, `"event":"refused","functions":["app/b.Broken"]`) {
+		t.Errorf("events: %q", out)
+	}
+	if r.hook.running != nil || !r.pending["b"] {
+		t.Error("the refused save counts as live")
 	}
 }

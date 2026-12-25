@@ -18,6 +18,18 @@ The program exited (or crashed) before its agent began to listen, so there was n
 
 The agent starts with your program's packages, after the ones it depends on, and before `main`. If a package takes long to initialize (it connects to a database in a `var`, say), hgo waits as long as that takes. A save meanwhile starts the program over with the new code.
 
+## `waiting for the debugger to continue the program`
+
+A debugger has stopped the program, at a breakpoint for example, and the agent is part of the program. The save is patched as soon as the program goes on.
+
+## `the program's agent did not answer`
+
+hgo restarts a program that doesn't react to a patch for a minute. Without a debugger that means the whole process hangs: it is suspended (`kill -STOP`), or a goroutine keeps the runtime from stopping the others.
+
+## `not patched: a debugger has a breakpoint at the start of ...`
+
+Clear the breakpoint and save again. See [Debugging](debugging.md#save-while-debugging).
+
 ## `the agent could not start`
 
 The agent could not open its socket; the message has the reason. The usual one is a very long temp directory: Unix sockets allow paths of about 100 characters. Set `TMPDIR` to a shorter one.
