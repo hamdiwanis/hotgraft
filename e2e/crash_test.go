@@ -164,21 +164,22 @@ func init() {
 // can't know, and without -json and a terminal in any case.
 func TestCrashUnknown(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		flags []string
-		paths []string
+		name     string
+		flags    []string
+		own, end string
 	}{
-		{"no crash", []string{"-json"}, []string{"/exit"}},
-		{"its own crash output", []string{"-json"}, []string{"/own", "/panic"}},
-		{"in a script", nil, []string{"/panic"}},
+		{"no crash", []string{"-json"}, "", "/exit"},
+		{"its own crash output", []string{"-json"}, "/own", "/panic"},
+		{"in a script", nil, "", "/panic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := startCrashing(t, tc.flags...)
-			for _, p := range tc.paths {
-				if code, _, body := s.Get(p); code != 200 || strings.TrimPrefix(body, "<nil>") != "" {
-					t.Fatalf("%s: %d %s", p, code, body)
+			if tc.own != "" {
+				if code, _, body := s.Get(tc.own); code != 200 || body != "<nil>" {
+					t.Fatalf("%s: %d %s", tc.own, code, body)
 				}
 			}
+			s.Get(tc.end) // the program can be gone before it answers
 			if code := s.ends(t); code != 2 {
 				t.Errorf("exit code %d, want 2", code)
 			}
