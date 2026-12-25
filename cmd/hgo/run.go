@@ -1497,7 +1497,16 @@ func (p *process) stop() {
 }
 
 // install moves the file from, a program, to the place of one that has stopped.
+// On Windows a virus scanner, say, may have one of them open for a moment.
 func install(from, to string) error {
+	for t0 := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if err := tryInstall(from, to); !build.InUse(err) || time.Since(t0) > 5*time.Second {
+			return err
+		}
+	}
+}
+
+func tryInstall(from, to string) error {
 	if runtime.GOOS == "windows" {
 		// A debugger may still have it open: then it can be moved, but not
 		// replaced. go build does the same.

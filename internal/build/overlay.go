@@ -176,14 +176,19 @@ func Open(path string) (*os.File, error) { return whenFree(os.Open, path) }
 // opened for the moment in which an editor replaces it, or a virus scanner
 // reads it.
 func whenFree[T any](open func(string) (T, error), path string) (T, error) {
-	const sharingViolation, accessDenied = syscall.Errno(32), syscall.Errno(5)
 	for t0 := time.Now(); ; time.Sleep(5 * time.Millisecond) {
 		f, err := open(path)
-		if err == nil || runtime.GOOS != "windows" || time.Since(t0) > time.Second ||
-			!errors.Is(err, sharingViolation) && !errors.Is(err, accessDenied) {
+		if !InUse(err) || time.Since(t0) > time.Second {
 			return f, err
 		}
 	}
+}
+
+// InUse reports whether err can be there because someone else has the file
+// open, as Windows says it.
+func InUse(err error) bool {
+	const sharingViolation, accessDenied = syscall.Errno(32), syscall.Errno(5)
+	return runtime.GOOS == "windows" && (errors.Is(err, sharingViolation) || errors.Is(err, accessDenied))
 }
 
 // ReadDir is os.ReadDir.
