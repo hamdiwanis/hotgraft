@@ -25,6 +25,35 @@ func TestLeftOutMap(t *testing.T) {
 	step(t, s, "a map of the standard library", prog(`len(unicode.Scripts) > 100, regexp.MustCompile("\\p{Greek}+").FindString("abγδe")`), Patched, "true γδ")
 }
 
+// TestLeftOutVar makes a patch the first to use a variable. The linker has left
+// it out. What it points to is another matter if init stores something in that.
+func TestLeftOutVar(t *testing.T) {
+	prog := func(value string) map[string]string {
+		return map[string]string{"main.go": serve("", value, `type config struct{ port string }
+
+func port() string { return "80" + "80" }
+
+var (
+	plain  = config{port()}
+	static = &config{"80"}
+	conf   = &config{port()}
+	ports  = []string{"80", port()}
+	nested = &struct{ all []*config }{[]*config{{"80"}, {port()}}}
+)
+`)}
+	}
+	s := startOne(t, prog(`"v1"`))
+	step(t, s, "no pointer", prog(`plain.port`), Patched, "8080")
+	step(t, s, "nothing computed", prog(`static.port`), Patched, "80")
+	step(t, s, "a pointer", prog(`conf.port`), Restart, "8080")
+	step(t, s, "used before", prog(`conf.port, "again"`), Patched, "8080 again")
+	step(t, s, "a slice", prog(`conf.port, ports`), Restart, "8080 [80 8080]")
+	step(t, s, "a pointer in it", prog(`conf.port, ports, nested.all[1].port`), Restart, "8080 [80 8080] 8080")
+	if want := "uses a variable the program was linked without: main.nested"; !strings.Contains(s.Log(), want) {
+		t.Errorf("hgo did not say %q", want)
+	}
+}
+
 // TestInitImports imports packages for what their init does: with _, or for a
 // constant. No code in the patch refers to them.
 func TestInitImports(t *testing.T) {

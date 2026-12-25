@@ -186,6 +186,17 @@ var Squares = map[int]int{
 	21: 441, 22: 484, 23: 529, 24: 576, 25: 625, 26: 676, 27: 729, 28: 784, 29: 841, 30: 900,
 }
 
+// Server is used by nothing, so the linker leaves it out. The Config is in the
+// program: init stores the port in it.
+var Server = &Config{Name: "server", Port: port()}
+
+type Config struct {
+	Name string
+	Port int
+}
+
+func port() int { return 8080 }
+
 func Encode(s string) string { return "plain " + s }
 
 func Make(name string) func() string {

@@ -2,6 +2,7 @@ package link
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unsafe"
@@ -143,6 +144,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	if maps := linker.leftOutMaps(needInit); len(maps) > 0 {
 		return nil, nil, &LeftOutMaps{maps}
 	}
+	if vars := linker.leftOutVars(needInit); len(vars) > 0 {
+		return nil, nil, &RestartError{"uses a variable the program was linked without: " + strings.Join(vars, ", ")}
+	}
 	for name := range linker.CgoImportMap {
 		if _, ok := linker.SymMap[name]; !ok {
 			delete(linker.CgoImportMap, name)
@@ -181,6 +185,65 @@ func (linker *Linker) leftOutMaps(inited []string) []string {
 				out = append(out, name)
 			}
 		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// leftOutVars lists the added variables that are missing what their package's
+// init computed. In
+//
+//	var conf = &Config{Port: port()}
+//
+// the compiler lays out conf as a pointer to a Config that has a name of its
+// own, and init stores the port in that. If nothing uses conf, the linker
+// leaves it out, and only it. Code that is the first to use it gets another
+// Config with it, in which the port is zero, since init is over. The init of
+// the packages in inited runs after this, with what is loaded.
+func (linker *Linker) leftOutVars(inited []string) []string {
+	added := func(name string) *obj.Sym {
+		if sym := linker.SymMap[name]; sym != nil && sym.Offset != constants.InvalidOffset && !symkind.IsText(sym.Kind) && !symkind.IsROData(sym.Kind) {
+			return sym
+		}
+		return nil
+	}
+	missed := map[string]bool{} // init stored something in the host's one
+	for pkg := range linker.Packages {
+		prefix := obj.PathToPrefix(pkg) + "."
+		if init := linker.ObjSymbolMap[prefix+"init"]; init != nil && !slices.Contains(inited, pkg) {
+			for _, r := range init.Reloc {
+				if strings.HasPrefix(r.SymName, prefix) && added(r.SymName) != nil {
+					missed[r.SymName] = true
+				}
+			}
+		}
+	}
+	if len(missed) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var leads func(name string) bool // to one of those
+	leads = func(name string) bool {
+		sym := added(name)
+		if sym == nil || seen[name] {
+			return missed[name]
+		}
+		seen[name] = true
+		for _, r := range sym.Reloc {
+			if leads(r.SymName) {
+				missed[name] = true
+			}
+		}
+		return missed[name]
+	}
+	var out []string
+	for name := range linker.SymMap {
+		if leads(name) && !strings.Contains(name, "..stmp_") { // the compiler's names for what has none
+			out = append(out, name)
+		}
+	}
+	if len(out) == 0 {
+		out = slices.Collect(maps.Keys(missed))
 	}
 	slices.Sort(out)
 	return out

@@ -92,6 +92,8 @@ func matcher() *regexp.Regexp {
 }
 ```
 
+A global that is there but was never used restarts too, on its first use, if it points to something computed at startup (`var conf = &Config{Port: port()}`): it was left out of the program.
+
 The running program holds each global's current value, so changing the initial value of an existing global (`var limit = 10` to `var limit = 20`) can't take effect in it. It only applies at startup, so it restarts. The same goes for `init` functions and other package initialization code: it already ran, and a patch can't run it again. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package.
 
 ## What was made at startup

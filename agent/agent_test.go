@@ -413,6 +413,18 @@ func TestApplyLeftOutMap(t *testing.T) {
 	}
 }
 
+// The same with a variable that points to something init has a part in: the
+// patch would bring a Config of its own, without the port.
+func TestApplyLeftOutVar(t *testing.T) {
+	resp := Apply(request(t, "Greet", `"hello " + name`, "fmt.Sprint(name, Server.Name, Server.Port)"))
+	if resp.OK || !resp.NeedsRestart || resp.Error != "uses a variable the program was linked without: "+progPkg+".Server" {
+		t.Fatalf("got %+v, want a restart", resp)
+	}
+	if got := testprog.Greet("x"); got != "hello x" {
+		t.Errorf("after a refused patch: %q", got)
+	}
+}
+
 // Closures are named by position. One that already exists must run its own new
 // code after another was put before it, and after later patches too.
 func TestApplyClosures(t *testing.T) {

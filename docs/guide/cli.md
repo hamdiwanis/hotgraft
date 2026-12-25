@@ -102,6 +102,7 @@ Restart reasons:
 | `the program has already made the type T with reflect` | The program built a type at run time (`reflect.SliceOf`, `reflect.New`, ...) that its code didn't have, and now the code has it. There would be two of it. |
 | `asked for with hgo restart` | Somebody ran [`hgo restart`](#hgo-restart). |
 | `uses a map the program was linked without: V` | A large global map that nothing used was dropped from the program with the code that fills it. Only in programs built without `hgo run`. |
+| `uses a variable the program was linked without: V` | The save is the first to use a variable such as `var conf = &Config{Port: port()}`. Nothing used it, so it was dropped from the program, and the startup code that computes a part of it is over. |
 
 The agent can also refuse a patch and ask for a restart, for example when the program file on disk is no longer the running program.
 
