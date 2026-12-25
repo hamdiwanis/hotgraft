@@ -605,23 +605,12 @@ func compareFrames(t *testing.T, exe, image string, x *Exe) {
 	}
 }
 
-// TestReleases checks what is known about each release of Go with the release
-// that built this test. For a new one, look at the lists in go/src.
+// TestReleases checks what has to be the same in each release of Go with the
+// release that built this test.
 func TestReleases(t *testing.T) {
 	release := goRelease.FindString(runtime.Version())
-	first, ok := firstBuiltinType[release]
-	if !ok {
-		t.Fatalf("no entry for %s in firstBuiltinType", release)
-	}
-	for i := range goobj.NBuiltin() {
-		want, _ := goobj.BuiltinName(i)
-		got := builtinName(i, first)
-		if strings.HasPrefix(want, "type:") != strings.HasPrefix(got, "type:") || strings.HasPrefix(got, "type:") && got != want {
-			t.Errorf("builtin %d is %s, not %s", i, want, got)
-		}
-	}
-	if n := goobj.NBuiltin() - first; n != 2*len(builtinTypes) {
-		t.Errorf("%d builtin types, want %d", n, 2*len(builtinTypes))
+	if b := goobj.BuiltinsOf(release); len(b) != goobj.NBuiltin() {
+		t.Errorf("%d built-in things listed for %s, want %d", len(b), release, goobj.NBuiltin())
 	}
 	// These have had the same number in every release.
 	for name, got := range map[string][2]int{

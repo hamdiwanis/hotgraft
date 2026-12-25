@@ -59,12 +59,12 @@ func ReadDynamic(file string) (*Dynamic, error) {
 		if r == nil {
 			return nil, errors.New("unknown object format")
 		}
-		d.read(r)
+		d.read(r, numbersOf(e.Obj.TextHeader))
 	}
 	return d, nil
 }
 
-func (d *Dynamic) read(r *goobj.Reader) {
+func (d *Dynamic) read(r *goobj.Reader, n numbers) {
 	defs := uint32(r.NSym() + r.NHashed64def() + r.NHasheddef() + r.NNonpkgdef())
 	// symbol returns a symbol without what only functions have.
 	symbol := func(i uint32) *ObjSymbol {
@@ -75,7 +75,7 @@ func (d *Dynamic) read(r *goobj.Reader) {
 			if t := symRef2Index(rel.Sym(), r); t != InvalidIndex {
 				name = r.Sym(t).Name(r)
 			}
-			s.Reloc = append(s.Reloc, Reloc{Offset: int(rel.Off()), Size: int(rel.Siz()), Type: int(rel.Type()), Add: int(rel.Add()), SymName: name})
+			s.Reloc = append(s.Reloc, Reloc{Offset: int(rel.Off()), Size: int(rel.Siz()), Type: n.reloc(int(rel.Type())), Add: int(rel.Add()), SymName: name})
 		}
 		return s
 	}
@@ -99,7 +99,7 @@ func (d *Dynamic) read(r *goobj.Reader) {
 				d.ByName = append(d.ByName, name)
 			}
 			for _, rel := range r.Relocs(i) {
-				if int(rel.Type()) != reloctype.R_USENAMEDMETHOD {
+				if n.reloc(int(rel.Type())) != reloctype.R_USENAMEDMETHOD {
 					continue
 				}
 				if t := symRef2Index(rel.Sym(), r); t < defs {

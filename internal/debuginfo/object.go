@@ -75,15 +75,14 @@ func ReadObject(file, pkg string) (*Object, error) {
 	}
 	o := &Object{pkg: pkg, funcs: map[string]*function{}, types: map[string]*symbol{}}
 	var readers []*goobj.Reader
-	firstType := 0
+	var builtins []string
 	for _, e := range a.Entries {
 		if e.Type != archive.EntryGoObj {
 			continue
 		}
-		var ok bool
 		if release := goRelease.FindString(string(e.Obj.TextHeader)); release == "" {
 			return nil, fmt.Errorf("%s: no Go version", file)
-		} else if firstType, ok = firstBuiltinType[release]; !ok {
+		} else if builtins = goobj.BuiltinsOf(release); builtins == nil {
 			return nil, fmt.Errorf("%s: unknown version %s", file, release)
 		}
 		r, err := newReader(f, e.Obj.Offset, e.Obj.Size)
@@ -101,7 +100,7 @@ func ReadObject(file, pkg string) (*Object, error) {
 		}
 	}
 	for _, r := range readers {
-		o.read(r, firstType, internal)
+		o.read(r, builtins, internal)
 	}
 	return o, nil
 }
@@ -109,36 +108,6 @@ func ReadObject(file, pkg string) (*Object, error) {
 // goRelease finds the release in the first line of an object, without the
 // minor version.
 var goRelease = regexp.MustCompile(`\bgo1\.\d+`)
-
-// firstBuiltinType is the number of the first type in the list of what objects
-// refer to by number (cmd/internal/goobj/builtinlist.go). The types are at the
-// end, in the same order in each release. The list in package goobj is that of
-// the release that hgo was built with, which can be another one.
-var firstBuiltinType = map[string]int{
-	"go1.25": 229,
-	"go1.26": 230,
-	"go1.27": 263,
-	"go1.28": 266,
-}
-
-// builtinTypes are those types. Each is followed by the pointer to it.
-var builtinTypes = []string{
-	"int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64", "float32", "float64",
-	"complex64", "complex128", "unsafe.Pointer", "uintptr", "bool", "string", "error", "func(error) string",
-}
-
-// builtinName returns the name of the i-th thing in the list. That of a
-// function is only good to compare it with others of the same release.
-func builtinName(i, firstType int) string {
-	switch n := i - firstType; {
-	case n < 0 || n >= 2*len(builtinTypes):
-		return fmt.Sprintf("builtin#%d", i)
-	case n%2 == 0:
-		return constants.TypePrefix + builtinTypes[n/2]
-	default:
-		return constants.TypePrefix + "*" + builtinTypes[n/2]
-	}
-}
 
 // newReader reads the object at off in f. The methods of goobj.Reader make
 // slices of what is in it without looking at its size. In a damaged object that
@@ -192,7 +161,7 @@ func numDefs(r *goobj.Reader) uint32 {
 // read adds what is in r. A function with the assembler's calling convention
 // gets another name if internal has one with the usual convention, as in
 // goloader and in the linker.
-func (o *Object) read(r *goobj.Reader, firstType int, internal map[string]bool) {
+func (o *Object) read(r *goobj.Reader, builtins []string, internal map[string]bool) {
 	u := &unit{pkg: o.pkg}
 	o.units = append(o.units, u)
 	for i := range r.NFile() {
@@ -243,7 +212,7 @@ func (o *Object) read(r *goobj.Reader, firstType int, internal map[string]bool) 
 					to.to = read(j)
 				}
 			} else if sym := rel.Sym(); sym.PkgIdx == goobj.PkgIdxBuiltin {
-				to.name = builtinName(int(sym.SymIdx), firstType)
+				to.name = builtins[sym.SymIdx]
 			} else {
 				to.name = refNames[sym]
 			}

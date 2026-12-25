@@ -6,7 +6,7 @@ It also builds and patches with the **Go 1.28 release candidate** (made for go1.
 
 ## Why versions matter
 
-To load compiled code, the agent reads the object files the Go compiler writes. Their format has been stable (`go120ld`) since Go 1.20, but every release renumbers a few tables: the runtime's built-in functions, relocation types, symbol kinds and function IDs. The loader must use the numbering of the compiler that built your program.
+To load compiled code, the agent reads the object files the Go compiler writes. Their format has been stable (`go120ld`) since Go 1.20, but every release renumbers a few tables: the runtime's built-in functions, relocation types, symbol kinds and function IDs. The loader must use the numbering of the compiler that built your program. It runs in that program, so its tables are the right ones. hgo can be built with another release than the program, as the released binaries are, so it has the names behind these numbers for every release, and picks them by the version that each object names (`internal/goloader/obj/versions.go`).
 
 What the go command and the compiler say about a build can change too. Three things in Go 1.28:
 
@@ -14,7 +14,7 @@ What the go command and the compiler say about a build can change too. Three thi
 - The type information in compiled packages is marked as private to the compiler. It is what it was, so hgo reads it like before, for [constants](../guide/what-patches-live.md#renumbered-constants) that depend on other packages. If a later version changes it, hgo doesn't compare those constants (`openArchive` in `internal/diff/constants.go`).
 - The compiler leaves the functions that compare and hash values out of a type's descriptor in packages that only allocate the type, and marks the descriptor as weak. The loader prefers a full descriptor, as the linker does, and never shares a weak one with later patches.
 
-The debug information in the objects changes as well: DWARF 5 since Go 1.25, or DWARF 4 with `GOEXPERIMENT=nodwarf5`, and each release may number its entries in another way. `internal/debuginfo` reads that numbering from the program's file, where the linker wrote it down. It runs in hgo, which can be built with another release than the program, so it can't use the tables of the loader. It goes by numbers that have been the same in every release, and has one of its own for each: where the types begin in the list of built-in things (`firstBuiltinType`).
+The debug information in the objects changes as well: DWARF 5 since Go 1.25, or DWARF 4 with `GOEXPERIMENT=nodwarf5`, and each release may number its entries in another way. `internal/debuginfo` reads that numbering from the program's file, where the linker wrote it down. Where it goes by a relocation type or a kind of symbol, that number has been the same in every release.
 
 The runtime's internal layout (module data, function tables) also moves between releases, and the loader writes those structures when it registers new code.
 
@@ -24,6 +24,7 @@ The runtime's internal layout (module data, function tables) also moves between 
 
 - **One shared copy** of the object-format reader and its helpers.
 - **Small per-version files** (about 600 lines each) for the tables that are renumbered, selected by build tags.
+- **Lists of all versions**, for hgo: the names of the built-in functions and types and of the relocation types (`goobj/builtins.go`, `objabi/reloctypes.go`).
 - **A build guard**: on an unsupported version the build stops with `undefined: hotgraft_supports_go1_X_to_go1_Y_only`, instead of misreading objects at run time.
 
 ## Adding a Go release
@@ -36,7 +37,7 @@ go run ./internal/goloader/toolchain/gen -check -goroot "$(go1.N.P env GOROOT)"
 
 The same works for a release candidate (`go1.NrcM`). When the release ships, run `gen` again: it can differ from the candidate.
 
-`TestReleases` in `internal/debuginfo` fails with the new release until it has an entry in `firstBuiltinType`, and tells if a number it relies on changed. Without the entry, `hgo run -debug` says that debuggers won't see patched code.
+`TestSameInAllVersions` in `internal/goloader/obj` and `TestReleases` in `internal/debuginfo` tell if a number changed that hgo takes to be the same in every release.
 
 If `-check` reports shared files that changed, read the diff. A new object format or a new field also needs `-shared`. Then add the version to the CI matrix and run the end-to-end suite with it:
 
