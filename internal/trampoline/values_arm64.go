@@ -5,9 +5,9 @@ import "unsafe"
 // scanCode notes every address that the code in [start, end) may refer to: with
 // ADRP, for the page, and the instruction after it, which adds the rest or has
 // it as the offset of a load or store; or with ADR, or a load relative to the
-// PC, which the linker puts there instead if the address is near. Which
-// instruction follows ADRP is not looked at, only what its immediate operand
-// would be as an offset of bytes, or of units of up to 16 bytes. Nothing stops a
+// PC, which the linker puts there instead if the address is near. If another
+// instruction follows ADRP, its immediate operand counts as an offset of bytes
+// and of units of up to 16 bytes. Nothing stops a
 // goroutine between the two: they use a register that the runtime clobbers, or
 // form the whole address, which lookG sees. A debugger's breakpoint can hide any
 // of these, so one counts as a reference to every variable. The compiler makes
@@ -25,8 +25,17 @@ func scanCode(start, end uintptr, u *use) {
 				continue
 			}
 			page := p&^0xFFF + uintptr(pcrel(in)<<12)
-			low := uintptr(*(*uint32)(unsafe.Pointer(p + 4)) >> 10 & 0xFFF)
-			for shift := range 5 {
+			next := *(*uint32)(unsafe.Pointer(p + 4))
+			low, from, to := uintptr(next>>10&0xFFF), 0, 4
+			switch {
+			case next&0x7FC00000 == 0x11000000: // ADD (immediate)
+				to = 0
+			case next&0xFF800000 == 0x3D800000: // LDR, STR of 16 bytes
+				from = 4
+			case next&0x3B000000 == 0x39000000: // LDR, STR of 1<<size bytes
+				from, to = int(next>>30), int(next>>30)
+			}
+			for shift := from; shift <= to; shift++ {
 				if o := low << shift; o < 0x1000 {
 					u.refers(page + o)
 				}

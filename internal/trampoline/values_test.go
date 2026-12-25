@@ -289,8 +289,36 @@ func TestUsedBy(t *testing.T) {
 		}
 	}
 
-	// A breakpoint may hide the instruction that refers to it.
 	if runtime.GOARCH == "arm64" {
+		// The offset within the page is the one that the instruction has.
+		pair := new([2]uint32)
+		page := uintptr(unsafe.Pointer(pair)) &^ 0xFFF
+		for _, tc := range []struct {
+			next uint32
+			at   uintptr
+		}{
+			{0x91008022, 32},     // ADD $32, R1, R2
+			{0x39408022, 32},     // MOVBU 32(R1), R2
+			{0x79804022, 32},     // MOVH 32(R1), R2
+			{0xB9402022, 32},     // MOVWU 32(R1), R2
+			{0xF9401022, 32},     // MOVD 32(R1), R2
+			{0xF9001022, 32},     // MOVD R2, 32(R1)
+			{0xFD401022, 32},     // FMOVD 32(R1), F2
+			{0x3DC00822, 32},     // FMOVQ 32(R1), F2
+			{0x3D800822, 32},     // FMOVQ F2, 32(R1)
+			{0xF97FFC22, 0x7FF8}, // MOVD 32760(R1), R2: not in the page
+		} {
+			pair[0], pair[1] = 0x90000001, tc.next // ADRP 0(PC), R1
+			for at := uintptr(0); at < 0x1000; at++ {
+				setValues([]Value{{Name: "v", Addr: page + at, Size: 1}})
+				u := use{0, -1, -1}
+				if scanCode(uintptr(unsafe.Pointer(pair)), uintptr(unsafe.Pointer(pair))+8, &u); (u.any == 0) != (at == tc.at) {
+					t.Fatalf("%#x refers to %d: %v", tc.next, at, u.any == 0)
+				}
+			}
+		}
+		setValues([]Value{value(false)})
+		// A breakpoint may hide the instruction that refers to it.
 		code := []uint32{0x90000000, 0xD4200000, 0xD503201F}
 		start, u := uintptr(unsafe.Pointer(&code[0])), use{0, -1, -1}
 		scanCode(start+8, start+12, &u)
@@ -299,6 +327,22 @@ func TestUsedBy(t *testing.T) {
 		}
 		if scanCode(start+4, start+12, &u); u.any != 0 {
 			t.Error("a breakpoint hides a reference")
+		}
+		return
+	}
+
+	// LEAQ 0x5ba6(PC), DX refers to what is there, and not to what the ModRM
+	// byte and three bytes of the displacement would.
+	code := []byte{0x48, 0x8D, 0x15, 0xA6, 0x5B, 0, 0}
+	start := uintptr(unsafe.Pointer(&code[0]))
+	for _, tc := range []struct {
+		addr uintptr
+		want int
+	}{{start + 7 + 0x5BA6, 0}, {start + 6 + 0x5BA615, -1}} {
+		setValues([]Value{{Name: "v", Addr: tc.addr, Size: 1}})
+		u := use{0, -1, -1}
+		if scanCode(start, start+uintptr(len(code)), &u); u.any != tc.want {
+			t.Errorf("a reference to %#x: got %d, want %d", tc.addr-start, u.any, tc.want)
 		}
 	}
 }
