@@ -10,6 +10,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - `hgo run -json` writes what happens as JSON, one object per line, for editors and scripts. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#json)
 - Saving a file that a package embeds with `//go:embed` restarts the program right away, with the reason (`embedded file changed: web/index.html`). So does adding a file to an embedded folder or removing one. Nothing happened until the next save of Go code in that package.
 - The Go 1.28 release candidate (go1.28rc1) works. Its support is not final until Go 1.28 is out.
+- From this release on, there is hgo as a [binary](https://hamdiwanis.github.io/hotgraft/getting-started#binaries) for every platform, with checksums, an SBOM and build provenance. [Releases and support](https://hamdiwanis.github.io/hotgraft/project/releases) says how to check them, and what is supported.
 
 ### Fixed
 - Writing `interface{}` as `any` in a signature, `uint8` as `byte` or `int32` as `rune`, patches live. It restarted, although the types are the same.
@@ -27,6 +28,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - An edit inside literals nested nine or more deep is noticed. hgo said `no function bodies changed`, or patched the rest of the save without it.
 - Editing a function that `go:linkname` gives to another package patches it. It was ignored.
 - Changing the size of an array parameter through a constant, or a parameter's type through an alias, restarts. Callers that were running passed the old arguments to the new body, which read garbage.
+- The command the docs give for containers works for a module in a git repository: it failed on Linux with `error obtaining VCS status`. CI runs it now.
 
 ## v0.5.0 — 2026-12-23
 

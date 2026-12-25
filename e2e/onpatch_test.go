@@ -380,9 +380,24 @@ var made = func() []func() string {
 // the go command at it, and returns the version.
 func moduleProxy(t *testing.T) string {
 	t.Helper()
-	const module, version = "github.com/hamdiwanis/hotgraft", "v0.99.0"
 	dir := t.TempDir()
-	mod, err := fs.ReadFile(hotgraft.Source, "go.mod")
+	version := writeProxy(t, dir, hotgraft.Source, ".")
+	url := filepath.ToSlash(dir)
+	if !strings.HasPrefix(url, "/") {
+		url = "/" + url // C:/...
+	}
+	for k, v := range map[string]string{"GOPROXY": "file://" + url, "GOSUMDB": "off", "GOMODCACHE": t.TempDir(), "GOFLAGS": "-modcacherw"} {
+		t.Setenv(k, v)
+	}
+	return version
+}
+
+// writeProxy writes a module proxy to dir that has the files and folders of
+// src as the only version of hotgraft, and returns the version.
+func writeProxy(t *testing.T, dir string, src fs.FS, paths ...string) string {
+	t.Helper()
+	const module, version = "github.com/hamdiwanis/hotgraft", "v0.99.0"
+	mod, err := fs.ReadFile(src, "go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,11 +408,11 @@ func moduleProxy(t *testing.T) string {
 		t.Fatal(err)
 	}
 	z := zip.NewWriter(f)
-	err = fs.WalkDir(hotgraft.Source, ".", func(p string, d fs.DirEntry, err error) error {
+	add := func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		data, err := fs.ReadFile(hotgraft.Source, p)
+		data, err := fs.ReadFile(src, p)
 		if err != nil {
 			return err
 		}
@@ -406,16 +421,12 @@ func moduleProxy(t *testing.T) string {
 			_, err = w.Write(data)
 		}
 		return err
-	})
+	}
+	for _, p := range paths {
+		err = errors.Join(err, fs.WalkDir(src, p, add))
+	}
 	if err := errors.Join(err, z.Close(), f.Close()); err != nil {
 		t.Fatal(err)
-	}
-	url := filepath.ToSlash(dir)
-	if !strings.HasPrefix(url, "/") {
-		url = "/" + url // C:/...
-	}
-	for k, v := range map[string]string{"GOPROXY": "file://" + url, "GOSUMDB": "off", "GOMODCACHE": t.TempDir(), "GOFLAGS": "-modcacherw"} {
-		t.Setenv(k, v)
 	}
 	return version
 }

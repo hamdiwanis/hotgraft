@@ -5,7 +5,7 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ## Running the tests
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload    # unit tests
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./internal/release ./reload    # unit tests
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e                                # end to end
 GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with another toolchain
@@ -13,7 +13,7 @@ GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with an
 
 The end-to-end suite builds `hgo`, starts each program under it, applies edits to the source, waits for hgo's verdict, checks the result over HTTP or the program's output, and reverts.
 
-The unit tests cover the diff's rules (restart warnings, matching closures, generic instances and their dictionaries, declarations that are deleted and come back, dotted package paths, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, importcfg overrides, when to ask `go list` again, where compile errors are), the list of compiled packages (compared with what a real link reads), the socket folder, that package `reload` brings nothing of the agent into a program, and `hgo`'s own parts (the watcher, embedded files, vendor folders and workspaces, the unpacked agent source, stopping programs, messages, the events of `-json`, and the command of `-on-patch`: runs that would overlap, and that nothing of it is left running).
+The unit tests cover the diff's rules (restart warnings, matching closures, generic instances and their dictionaries, declarations that are deleted and come back, dotted package paths, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, importcfg overrides, when to ask `go list` again, where compile errors are), the list of compiled packages (compared with what a real link reads), the socket folder, that package `reload` brings nothing of the agent into a program, and `hgo`'s own parts (the watcher, embedded files, vendor folders and workspaces, the unpacked agent source, stopping programs, messages, the events of `-json`, and the command of `-on-patch`: runs that would overlap, and that nothing of it is left running), and what makes the files of a release (archives, checksums, release notes, and that the SBOM and the archives have the licence of everything copied into the repository).
 
 Two packages patch the test binary itself. `agent` compiles edited copies of `internal/testprog` and loads them: type switches, jump tables, generics, `defer` and `recover`, stack growth, closures that exist already, packages the binary never had, requests that fail, the functions registered with `reload.OnPatch`, also ones that panic, and that a patch stops the program once however many came before it. In `internal/trampoline`, `TestRedirectLeafUnderLoad` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop, `TestRedirectBusy` does so with functions that use different arguments, and `TestRedirectAll` checks that a set of redirects is made whole or not at all.
 
@@ -27,6 +27,8 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestNewGlobal` | A global added by a patch keeps its value through later patches. |
 | `TestWorkspace` | A `go.work` workspace of two modules: edits in both patch, and neither `go.work` nor `go.mod` changes. |
 | `TestBuildFlags` | `-tags` selects the right files and an `-ldflags -X` value survives patches. |
+| `TestGoflags` | The same for `-tags` in `GOFLAGS`, next to `-trimpath`, `-mod` and `-buildvcs`. |
+| `TestContainer` | The command the docs give for [containers](../guide/projects.md#containers), in Docker: the source is edited outside, and patched inside. It needs `HOTGRAFT_E2E_DOCKER`. |
 | `TestCgo` | A cgo package restarts and runs the new code. |
 | `TestRace` | `-race` is refused with an explanation, also in `GOFLAGS`. |
 | `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), and restarts for a field swap, an `init` change and a signature change. |
@@ -57,7 +59,7 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestPoolFull` | A full code pool restarts the program, and patching continues. |
 | `TestGoHTTPBin`, `TestGlance` | Edits to two open-source programs, cloned unmodified at pinned commits. |
 
-Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`, `HOTGRAFT_WORKERS` and `HOTGRAFT_GC=0` (graft test), `HOTGRAFT_E2E_REPORT` (write a Markdown table of results), `HOTGRAFT_E2E_TIMES` (log per-patch timings).
+Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`, `HOTGRAFT_WORKERS` and `HOTGRAFT_GC=0` (graft test), `HOTGRAFT_E2E_REPORT` (write a Markdown table of results), `HOTGRAFT_E2E_TIMES` (log per-patch timings), `HOTGRAFT_E2E_HGO` (absolute path of an hgo to test, instead of building one), `HOTGRAFT_E2E_DOCKER` (the docker command, usually `docker`; without Docker, as root on Linux, the path of `e2e/testdata/docker.sh`, which takes its place).
 
 ## Continuous integration
 
@@ -72,7 +74,10 @@ Every push and pull request, and a weekly run, runs the unit and end-to-end test
 | Windows amd64 | ✅ | ✅ | ✅ |
 | Windows arm64 | ✅ | ✅ | ✅ |
 
-plus `gofmt`, `go vet` on the whole module, a build of `hgo` without cgo, a dev-mode build of the examples, and a check that the newest Go release still matches its tables and the shared object-format files.
+plus `gofmt`, `go vet` on the whole module, a build of `hgo` without cgo, a dev-mode build of the examples, a check that the newest Go release still matches its tables and the shared object-format files, and on Linux amd64:
+
+- the [files of a release](releases.md), built twice to see that they come out the same, and the end-to-end tests with the hgo from them, built with Go 1.27, on Go 1.25 and 1.26;
+- `TestContainer`.
 
 When there is a release candidate of the next Go version, a separate job runs the same tests with it on Linux (amd64 and arm64), macOS arm64 and Windows amd64. A failure there does not fail a pull request, since the candidate may be at fault, but it does fail the weekly run.
 

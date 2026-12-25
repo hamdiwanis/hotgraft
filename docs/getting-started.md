@@ -22,6 +22,23 @@ hgo version
 
 `hgo` is a single binary. It carries the agent's source inside it, so there's nothing else to install or add to your project.
 
+### Binaries
+
+Releases after v0.5.0 also have hgo ready to run, on the [releases page](https://github.com/hamdiwanis/hotgraft/releases). As long as v0.5.0 is the latest, there is nothing to download: use `go install`. You need Go in both cases, since hgo builds your program with it.
+
+The files are `hgo_linux_amd64.tar.gz`, `hgo_linux_arm64.tar.gz`, `hgo_darwin_amd64.tar.gz` (macOS on Intel), `hgo_darwin_arm64.tar.gz` (Apple silicon), `hgo_windows_amd64.zip` and `hgo_windows_arm64.zip`. On Linux and macOS, for example:
+
+```sh
+curl -fLO https://github.com/hamdiwanis/hotgraft/releases/latest/download/hgo_linux_amd64.tar.gz
+tar -xzf hgo_linux_amd64.tar.gz
+sudo install hgo_linux_amd64/hgo /usr/local/bin/
+hgo version
+```
+
+On Windows, unpack the file and put `hgo.exe` in a folder of your `PATH`.
+
+The binaries aren't signed with an Apple or Microsoft certificate, so the system may refuse to start one that a browser downloaded. [Check the download](project/releases.md#check-a-download) first; then `xattr -d com.apple.quarantine hgo` allows it on macOS, and `Unblock-File hgo.exe` on Windows.
+
 ## Your first hot patch
 
 The repository has a small terminal demo, a coloured Game of Life:

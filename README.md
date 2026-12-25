@@ -71,6 +71,8 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest
 ```
 
+Releases after v0.5.0 also have [binaries](https://hamdiwanis.github.io/hotgraft/getting-started#binaries) for every platform, with checksums and build provenance.
+
 Requires Go 1.25, 1.26 or 1.27. The Go 1.28 release candidate works too, but its support is not final. `hgo` builds without cgo; on macOS the programs it runs need a C compiler (the Xcode command line tools), because the agent uses cgo there.
 
 ## Quick start
@@ -131,6 +133,7 @@ Every supported combination runs the unit and end-to-end tests in CI with Go 1.2
 | [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, vendoring, build tags, `-ldflags`, cgo, embedded files |
 | [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli) | Every flag, message and environment variable |
 | [Troubleshooting](https://hamdiwanis.github.io/hotgraft/guide/troubleshooting) | When an edit doesn't show up, or something restarts |
+| [Releases and support](https://hamdiwanis.github.io/hotgraft/project/releases) | Supported versions, what a version number means, checking a download |
 | [Internals](https://hamdiwanis.github.io/hotgraft/internals/how-it-works) | Loading, redirecting, the code pool, Go version support |
 
 ## Status
@@ -144,7 +147,7 @@ On the roadmap: patching globals with computed initial values.
 Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions](https://github.com/hamdiwanis/hotgraft/discussions). Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./internal/release ./reload
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e      # end to end: real programs, real edits
 ```

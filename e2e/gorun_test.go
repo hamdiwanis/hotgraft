@@ -104,6 +104,23 @@ func TestBuildFlags(t *testing.T) {
 	})
 }
 
+// TestGoflags sets GOFLAGS, which every go command reads, but not the compiler
+// that hgo runs itself for a patch.
+func TestGoflags(t *testing.T) {
+	t.Setenv("GOFLAGS", "-trimpath -mod=readonly -buildvcs=false -tags=hot")
+	prog := func(value, mode string) map[string]string {
+		return map[string]string{"main.go": serve("", value, ""), "on.go": "//go:build hot\n\npackage main\n\nconst mode = \"" + mode + "\"\n"}
+	}
+	files := prog(`"mode", mode`, "tagged")
+	files["off.go"] = "//go:build !hot\n\npackage main\n\nconst mode = \"plain\"\n"
+	s := startOne(t, files)
+	if b := s.Body("/"); b != "mode tagged\n" {
+		t.Fatalf("before any patch: %q", b)
+	}
+	step(t, s, "a file selected by the tag", prog(`"mode", mode`, "TAGGED"), Patched, "mode TAGGED")
+	step(t, s, "a function that uses it", prog(`"MODE", mode`, "TAGGED"), Patched, "MODE TAGGED")
+}
+
 // TestCgo: a main package with cgo files cannot be compiled on its own, so
 // hgo restarts it on every change, and it still runs the new code.
 func TestCgo(t *testing.T) {

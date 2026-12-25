@@ -9,6 +9,8 @@
 //	GO=go1.25.14 go test -tags e2e ./e2e            # another toolchain
 //
 // The Go toolchain used for the programs is $GO, or the one running the test.
+// It also builds hgo, unless $HOTGRAFT_E2E_HGO names an hgo to test: released
+// ones are built with one version of Go and used with the others.
 // Third-party programs are cloned at pinned commits into $HOTGRAFT_E2E_DIR
 // (default: the user cache directory) and are left unmodified.
 package e2e
@@ -70,6 +72,9 @@ func TestMain(m *testing.M) {
 // hgo builds cmd/hgo once per test binary, in a folder TestMain removes.
 func hgo(t *testing.T) string {
 	t.Helper()
+	if h := os.Getenv("HOTGRAFT_E2E_HGO"); h != "" {
+		return h
+	}
 	hgoOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "hotgraft-e2e-")
 		if err != nil {
@@ -108,7 +113,8 @@ type Session struct {
 	events chan string
 	stdout io.Closer
 
-	stopOnce sync.Once
+	interrupt func(*os.Process) error
+	stopOnce  sync.Once
 }
 
 // Start runs `hgo run <pkg> args...` in module dir and waits until hgo
@@ -122,22 +128,32 @@ func Start(t *testing.T, moduleDir, pkg, addr string, args ...string) *Session {
 // StartFlags is Start with flags for hgo run itself (-tags, -ldflags, ...).
 func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, args ...string) *Session {
 	t.Helper()
+	// -v: timings and code pool use, for the report.
+	cmdArgs := append(append([]string{"run", "-v", "-go", goBin()}, hgoFlags...), pkg)
+	cmd := exec.Command(hgo(t), append(cmdArgs, args...)...)
+	newGroup(cmd)
+	return startCmd(t, cmd, moduleDir, pkg, addr, interrupt)
+}
+
+// startCmd is StartFlags for a command that runs hgo in some way; stop makes
+// it end.
+func startCmd(t *testing.T, cmd *exec.Cmd, moduleDir, pkg, addr string, stop func(*os.Process) error) *Session {
+	t.Helper()
 	s := &Session{t: t, dir: filepath.Join(moduleDir, pkg), lines: make(chan string, 1024),
-		log: new(strings.Builder), base: "http://" + addr}
+		log: new(strings.Builder), base: "http://" + addr, cmd: cmd, interrupt: stop}
 	// Tests also edit other packages of the module (s.dir can be moved).
 	checkClean(t, moduleDir)
 	restoreSources(t, moduleDir)
 
-	// -v: timings and code pool use, for the report.
-	cmdArgs := append(append([]string{"run", "-v", "-go", goBin()}, hgoFlags...), pkg)
-	s.cmd = exec.Command(hgo(t), append(cmdArgs, args...)...)
-	newGroup(s.cmd)
-	s.cmd.Dir, s.cmd.Env = moduleDir, env()
+	if s.cmd.Env == nil {
+		s.cmd.Env = env()
+	}
+	s.cmd.Dir = moduleDir
 	out, err := s.cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(hgoFlags, "-json") {
+	if slices.Contains(s.cmd.Args, "-json") {
 		s.events, s.stdout = make(chan string, 1024), out
 		go func(out io.Reader) {
 			sc := bufio.NewScanner(out)
@@ -208,10 +224,10 @@ func checkClean(t *testing.T, dir string) {
 }
 
 // stop interrupts hgo and waits for it. It does nothing the second time.
-func (s *Session) stop() { s.stopOnce.Do(s.interrupt) }
+func (s *Session) stop() { s.stopOnce.Do(s.end) }
 
-func (s *Session) interrupt() {
-	if err := interrupt(s.cmd.Process); err != nil {
+func (s *Session) end() {
+	if err := s.interrupt(s.cmd.Process); err != nil {
 		_ = s.cmd.Process.Kill()
 	}
 	done := make(chan struct{})

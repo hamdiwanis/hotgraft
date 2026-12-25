@@ -35,7 +35,7 @@ hgo run -tags dev,sqlite -ldflags "-X main.version=dev" ./cmd/server
 
 - `-tags` is passed to the build and to every `go list`, so patches are compiled from the same files.
 - `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable. `-s` is overridden with `-s=false`, with a warning: patching needs the symbol table.
-- `-race` is refused, also in `GOFLAGS`: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports. `-msan`, `-asan` and `-cover` in `GOFLAGS` are refused for the same reason. Other settings there, such as `-trimpath` and `-mod`, apply as usual.
+- `-race` is refused, also in `GOFLAGS`: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports. `-msan`, `-asan` and `-cover` in `GOFLAGS` are refused for the same reason. Other settings there, such as `-tags`, `-mod` and `-buildvcs`, apply as usual, except that hgo's own `-ldflags` and `-gcflags` take the place of any there (pass `-ldflags` to hgo instead), and that patched functions have full paths in stack traces also with `-trimpath`.
 
 ## Assembly
 
@@ -77,9 +77,11 @@ hgo runs the program with your environment. The program's stdin, stdout and stde
 Run hgo inside the container, next to the program, with the source mounted from your machine:
 
 ```sh
-docker run --rm -it -v "$PWD":/src -w /src -p 8080:8080 golang:1.27 \
+docker run --rm -it -v "$PWD":/src -w /src -p 8080:8080 -e GOFLAGS=-buildvcs=false golang:1.27 \
   sh -c 'go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest && hgo run ./cmd/server'
 ```
+
+`-buildvcs=false` is for a module in a git repository: git refuses to read one that belongs to another user, as yours does to the container's root on Linux, and the go command then fails with `error obtaining VCS status`. The program has to listen on all addresses (`:8080`), since `127.0.0.1` in a container can't be reached from outside.
 
 hgo and the program talk over a Unix socket and exchange file names, so they have to share a file system and process ids. hgo can't patch a program in a container from outside it, or one on another machine.
 

@@ -29,7 +29,7 @@ go build -o bin/hgo ./cmd/hgo
 ## Running tests
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./internal/release ./reload
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e
 ```
@@ -41,7 +41,7 @@ The end-to-end suite builds and runs many programs, so it gets a longer timeout 
 Before sending a pull request, also run:
 
 ```sh
-gofmt -l agent cmd e2e examples internal/archives internal/build internal/diff internal/onpatch internal/proto internal/testprog internal/trampoline reload source.go
+gofmt -l agent cmd e2e examples internal/archives internal/build internal/diff internal/onpatch internal/proto internal/release internal/testprog internal/trampoline reload source.go
 go vet -unsafeptr=false ./...
 go vet -unsafeptr=false -tags e2e ./e2e
 CGO_ENABLED=0 go build -o /dev/null ./cmd/hgo
@@ -71,6 +71,18 @@ Pages are plain Markdown. The home page's animations live in `docs/.vitepress/th
 - Changes to `internal/goloader` should be listed in `internal/goloader/HOTGRAFT.md`, which records how this copy differs from upstream.
 
 CI runs the unit and end-to-end tests on Linux, macOS and Windows, amd64 and arm64, with every supported Go version, on every push and pull request and once a week.
+
+## Releasing
+
+For maintainers. A release is a tag: once it is pushed, `go install ...@latest` serves it, and it can't be taken back, only [retracted](https://go.dev/ref/mod#go-mod-file-retract).
+
+1. In `CHANGELOG.md`, turn "Unreleased" into the version and date (`## v0.6.0 — 2027-01-31`). That section becomes the release notes. Update the table in `SECURITY.md` and the version in `docs/.vitepress/config.mts`.
+2. Commit as `Release v0.6.0`, push to `main` and wait for CI.
+3. If the release workflow changed, try it: run [release](https://github.com/hamdiwanis/hotgraft/actions/workflows/release.yml) by hand. It builds everything and publishes nothing. `go run ./internal/release` does the same on your machine, in `dist`.
+4. `git tag v0.6.0 && git push origin v0.6.0`. The workflow builds the [files](https://hamdiwanis.github.io/hotgraft/project/releases#check-a-download), attests where they come from and leaves them in a draft release.
+5. Check the draft on the [releases page](https://github.com/hamdiwanis/hotgraft/releases) and publish it.
+
+If the workflow fails after the tag is pushed, run its failed jobs again, or fix the problem in a new version. Don't move the tag: Go's checksum database remembers what it was.
 
 ## Code of conduct
 
