@@ -97,7 +97,8 @@ type Builder struct {
 	// imports are the imports of the program's own packages, by import path,
 	// as last listed. Unlike cache it has all of them.
 	imports map[string][]string
-	asmD    []string // -D flags for the assembler, from go env
+	embeds  map[string]Embeds // the same for what they embed, by directory
+	asmD    []string          // -D flags for the assembler, from go env
 }
 
 // Load asks the go command about the program in dir, which was just built,
@@ -131,6 +132,20 @@ func (b *Builder) Imports(dir string) ([]string, error) {
 		return nil, err
 	}
 	return info.imports, nil
+}
+
+// Embeds is what a package embeds with //go:embed.
+type Embeds struct {
+	Patterns []string // as go list reports them, sorted
+	Files    []string // the files they match: paths with slashes, relative to the package's directory
+}
+
+// Embeds returns what the package in dir embeds, as go list said last: ask
+// something else about the package first to know what it embeds now.
+func (b *Builder) Embeds(dir string) Embeds {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.embeds[dir]
 }
 
 // Deps returns the import paths of pkg, one of the packages found by Load,
@@ -478,9 +493,10 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 		info.archives, info.own, last = archives, own, info
 		b.mu.Lock()
 		if b.imports == nil {
-			b.imports = map[string][]string{}
+			b.imports, b.embeds = map[string][]string{}, map[string]Embeds{}
 		}
 		b.imports[p.ImportPath] = info.imports
+		b.embeds[p.Dir] = Embeds{p.EmbedPatterns, p.EmbedFiles}
 		b.mu.Unlock()
 		// Something saved since may not be in the answer: ask again then.
 		if !changedSince(p.Dir, t0) {
@@ -553,6 +569,23 @@ func IsSource(name string) bool {
 	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") && name[0] != '_' && name[0] != '.'
 }
 
+// Leftover reports whether a file or folder with this name is one that no
+// program reads: the backup, swap and lock files that editors keep next to a
+// file while it is open, and those of version control and the Finder. The go
+// command embeds some of them; hotgraft acts as if they were not there, or
+// each would be a change that needs a restart.
+func Leftover(name string) bool {
+	switch name {
+	case ".git", ".hg", ".svn", ".bzr", ".DS_Store":
+		return true
+	case "4913": // Vim tries whether it can write to the folder
+		return true
+	}
+	return strings.HasSuffix(name, "~") || strings.HasPrefix(name, ".#") ||
+		strings.HasPrefix(name, "#") && strings.HasSuffix(name, "#") ||
+		strings.HasPrefix(name, ".") && len(name) > 4 && strings.HasPrefix(name[len(name)-4:], ".sw")
+}
+
 // sourceStamp hashes what the go command's answers about the package in dir
 // depend on: which source files there are, their package names, build
 // constraints, imports and embed patterns, and which files those patterns
@@ -606,7 +639,7 @@ func sourceStamp(dir string) (string, error) {
 		for _, m := range matches {
 			// Every file under it, also those the go command leaves out.
 			_ = filepath.WalkDir(m, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() {
+				if err == nil && !d.IsDir() && !Leftover(d.Name()) {
 					fmt.Fprintf(h, "%q\n", p)
 				}
 				return nil
@@ -778,7 +811,8 @@ func relPaths(msg, dir string) string {
 // //go:embed: each pattern with the files it matches, and each file's path.
 // go list reports the patterns and the final file list (after its rules on
 // hidden files, modules and symlinks); the pattern-to-files map is rebuilt
-// from them.
+// from them, without what editors leave there. The program may have been
+// built with that, but a patch is compared with what hgo compiled before.
 func embedConfig(dir string, patterns, files []string) ([]byte, error) {
 	cfg := struct {
 		Patterns map[string][]string
@@ -805,6 +839,9 @@ func embedConfig(dir string, patterns, files []string) ([]byte, error) {
 					list = append(list, f)
 				}
 			}
+		}
+		if some := slices.DeleteFunc(slices.Clone(list), func(f string) bool { return slices.ContainsFunc(strings.Split(f, "/"), Leftover) }); len(some) > 0 {
+			list = some
 		}
 		slices.Sort(list)
 		cfg.Patterns[pat] = slices.Compact(list)

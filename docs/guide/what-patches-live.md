@@ -30,6 +30,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | A function that becomes a variable, or the other way round | <span class="chip restart">restart</span> |
 | A generic function that uses its type parameters in a new way (a `map[string]T` it did not have before) | <span class="chip restart">restart</span> |
 | `init` functions and other package initialization code, including the entries of a global's map literal | <span class="chip restart">restart</span> |
+| Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files) | <span class="chip restart">restart</span> |
 | Assembly (`.s` files) | <span class="chip restart">restart</span> |
 | Any change in a package that uses cgo | <span class="chip restart">restart</span> |
 | `go.mod` or `go.work`, or a dependency of a `replace` directive, once a save needs them | <span class="chip restart">restart</span> |
@@ -140,4 +141,4 @@ Patched functions have the line numbers of the file as you saved it. A function 
 - Packages outside your module or workspace: dependencies in the module cache, in `vendor`, or in a folder named by a `replace` directive. A patch is always compiled against the versions the program was built with, so editing one has no effect until the next restart, and hgo restarts on its own when a save needs the new version.
 - `go.mod`, `go.sum` and `go.work`: hgo looks at them with each save of Go code.
 - Files the go command ignores: names that begin with `_` or `.` (many editors keep lock files like `.#main.go`), and tests.
-- Non-Go files, including files embedded with `//go:embed`. Restart to pick those up.
+- Other files that no package embeds with `//go:embed`: configuration, or templates the program reads from disk. The program has to read those again itself, or be restarted.

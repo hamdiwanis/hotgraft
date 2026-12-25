@@ -7,6 +7,7 @@
 - **Did another package of the same save fail to compile?** A save is applied whole or not at all. Fix the error and save again: the edits of the failed save are applied with the next one.
 - **Did hgo say that closures keep their old code?** Closures that existed before the patch can't run code that captures other variables. See [Closures](what-patches-live.md#closures).
 - **Is the file in a watched package?** hgo watches the packages of your module or workspace that the program imports. The `watching ... N packages` line says how many.
+- **Is it not a Go file?** hgo restarts the program for files that a watched package embeds with `//go:embed`. It doesn't watch others, such as templates the program reads from disk: the program has to read them again itself. See [Embedded files](projects.md#embedded-files).
 - **Is the program built by hgo?** A program started any other way isn't watched. Use `hgo run`, or `hgo patch`.
 
 ## `program exited before the agent started`
@@ -53,6 +54,7 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `global changed type`: a package-level variable has a new type.
 - `function became a variable`, `variable became a function`: code in the program still uses the old one.
 - `generic function uses its type parameters differently`: running callers pass it a table of the types it needs, and the new body needs more.
+- `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time; let it write somewhere else.
 - `assembly changed`: assembly is never patched.
 - `dependency changed`, `go.mod changed`: a save needs a package that isn't the one the program was built with.
 - `new global set by init`: a global is initialized by a function call. Initialize it lazily ([example](what-patches-live.md#globals-and-state)).

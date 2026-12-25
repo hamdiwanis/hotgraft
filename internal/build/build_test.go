@@ -149,6 +149,7 @@ func TestSourceStamp(t *testing.T) {
 		{"function body", map[string]string{"a.go": strings.Replace(src, "x.N", "x.N + 1", 1)}, true},
 		{"test file", map[string]string{"b_test.go": "package a\n"}, true},
 		{"editor's lock and backup files", map[string]string{".#a.go": "x", "_a.go": "x", "a.go~": "x"}, true},
+		{"editor's files beside an embedded file", map[string]string{"static/one.txt~": "x", "static/#one.txt#": "x", "static/.one.txt.swp": "x"}, true},
 		{"file that is not embedded", map[string]string{"more.txt": "5"}, true},
 		{"contents of an embedded file", map[string]string{"static/one.txt": "11"}, true},
 		{"new import", map[string]string{"a.go": strings.Replace(src, "\t\"embed\"", "\t\"embed\"\n\t\"fmt\"", 1)}, false},

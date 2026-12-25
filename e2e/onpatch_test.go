@@ -551,3 +551,42 @@ func page() any {
 		})
 	}
 }
+
+// TestJSONEmbed: the reason for a restart that is not about code is in the
+// events too, and a save of the same contents is one without a change.
+func TestJSONEmbed(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod":    "module example.com/app\n\ngo 1.25\n",
+		"main.go":   embedServer(`"v1"`),
+		"web/a.txt": "1", "conf/.env": "3",
+		"mail/mail.go":      "package mail\n\nimport _ \"embed\"\n\n//go:embed greeting.txt\nvar Greeting string\n",
+		"mail/greeting.txt": "hello",
+	})
+	addr := freeAddr(t)
+	s := StartFlags(t, dir, ".", addr, []string{"-json"}, addr)
+	next := func(want string) event {
+		t.Helper()
+		for {
+			select {
+			case l, ok := <-s.events:
+				if !ok {
+					t.Fatalf("no more events, want %s", want)
+				}
+				if e := parseEvent(t, l); e.Event == want {
+					return e
+				}
+			case <-time.After(time.Minute):
+				t.Fatalf("no event, want %s", want)
+			}
+		}
+	}
+	next("watching")
+	writeFiles(t, dir, map[string]string{"web/a.txt": "1"})
+	next("unchanged")
+	writeFiles(t, dir, map[string]string{"web/a.txt": "2"})
+	if e := next("restarting"); len(e.Reasons) != 1 || e.Reasons[0] != "embedded file changed: web/a.txt" {
+		t.Errorf("restarting because of %q", e.Reasons)
+	}
+	next("watching")
+}

@@ -43,7 +43,24 @@ A change in a `.s` file restarts the program. Go functions that call assembly ar
 
 ## Embedded files
 
-Packages with `//go:embed` patch normally. hgo gives the compiler the same embed configuration `go build` does. Changing an embedded file itself isn't detected. The next save of Go code in that package finds that the variable's contents changed, and restarts.
+Packages with `//go:embed` patch normally: hgo gives the compiler the same embed configuration `go build` does.
+
+Saving an embedded file restarts the program right away, and hgo names the file:
+
+```console
+hgo ↻ restarting (state is lost)
+      embedded file changed: web/index.html
+```
+
+It could change the variable in the running program instead, but most programs parse their templates or read their configuration once, when they start. The new contents would be there, and nothing would show them.
+
+- hgo watches the embedded files of every package it watches, in subfolders too. A file that is added to an embedded folder, or matches a pattern such as `templates/*.html`, or is removed, counts as well. The go command decides which files are embedded: without `all:`, names in an embedded folder that begin with `.` or `_` are not.
+- A file saved with the same contents changes nothing.
+- As long as the code on disk doesn't build, hgo shows the error and the program keeps running. That includes a pattern that no file matches any more.
+- Backup, swap and lock files of editors (`index.html~`, `.index.html.swp`, `#index.html#`) and `.DS_Store` never count, also where `go build` would embed them.
+- With thousands of embedded files, hgo checks a part of them at each look, so that patches don't wait for them. It can take a second or two to notice a save among 10,000 files.
+
+To see edits of templates without a restart, read them from disk during development, for example with `os.DirFS("web")` in place of the `embed.FS`, and parse them on each request.
 
 ## cgo
 

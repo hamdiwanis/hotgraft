@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -129,15 +130,15 @@ func runCmd(args []string) error {
 		case <-time.After(r.watch.interval(*poll)):
 		}
 		cur := r.watch.snapshot(r.dirs)
-		if maps.Equal(cur, r.seen) {
+		if !r.lookAtEmbeds(*poll) && maps.Equal(cur, r.seen) {
 			continue
 		}
 		// Wait until the files stop changing: an editor (or a script) that
 		// truncates and then writes would otherwise be seen mid-save.
 		for {
-			time.Sleep(*poll)
+			time.Sleep(r.embeds.settle(*poll))
 			next := r.watch.snapshot(r.dirs)
-			if maps.Equal(next, cur) {
+			if !(r.lookAtEmbeds(*poll) && r.embeds.refresh()) && maps.Equal(next, cur) {
 				break
 			}
 			cur = next
@@ -156,8 +157,15 @@ func runCmd(args []string) error {
 			if err := r.start(); err != nil {
 				r.failed(err)
 			}
-		} else {
+			continue
+		}
+		moved, same := r.embeds.compare()
+		changed = append(changed, moved...)
+		if len(changed) > 0 || len(r.embeds.why) > 0 || len(r.pending) > 0 {
 			r.patch(changed)
+		} else if same {
+			idle("saved, no embedded file changed")
+			emit("unchanged", noDetails{})
 		}
 	}
 }
@@ -189,8 +197,9 @@ func packageDir(goBin, arg, tags string) (string, error) {
 
 // patch patches the packages in dirs, recompiling the packages that import
 // one whose API changed, or restarts the program if a change cannot be
-// patched. Nothing is patched unless every package compiles; packages that
-// did not compile are tried again with the next save.
+// patched. So does a change of an embedded file. Nothing is patched, and the
+// program keeps running, unless every package compiles; packages that did not
+// compile are tried again with the next save.
 func (r *runner) patch(dirs []string) {
 	t0 := time.Now()
 	for _, d := range dirs {
@@ -222,6 +231,7 @@ func (r *runner) patch(dirs []string) {
 	if !r.discover(t0) {
 		return
 	}
+	r.embeds.resolve(r.builder)
 	todo := maps.Clone(r.pending)
 	stale := map[string]bool{} // imports, directly or not, a package whose API changed
 	for _, d := range r.order() {
@@ -229,6 +239,9 @@ func (r *runner) patch(dirs []string) {
 			continue
 		}
 		s := r.sessions[d]
+		if s.cgo && len(r.embeds.why) > 0 {
+			continue // restarts for that
+		}
 		if s.cgo {
 			r.restartNow(path.Base(s.importPath) + " uses cgo, which cannot be patched")
 			return
@@ -251,6 +264,10 @@ func (r *runner) patch(dirs []string) {
 			}
 		}
 		all = append(all, c)
+	}
+	if len(r.embeds.why) > 0 {
+		r.restartNow()
+		return
 	}
 
 	changes := make([]*diff.Result, len(all))
@@ -308,6 +325,9 @@ func (r *runner) patch(dirs []string) {
 		}
 	}
 	clear(r.pending)
+	for _, c := range all {
+		r.embeds.patched(c.s.dir, r.builder.Embeds(c.s.dir), t0)
+	}
 	if len(patched) == 0 {
 		idle("saved, no function bodies changed")
 		emit("unchanged", noDetails{})
@@ -347,8 +367,9 @@ func (r *runner) discover(t0 time.Time) bool {
 				default:
 					// The mistake can be in a new one. Its files may have
 					// been saved again since the compiler read them.
-					own := r.imported(d)
+					own, patterns := r.imported(d)
 					r.add(own)
+					r.embeds.expect(patterns, t0)
 					for dd := range own {
 						if savedSince(dd, t0) {
 							r.seen[dd] = ""
@@ -378,6 +399,7 @@ func (r *runner) discover(t0 time.Time) bool {
 				delete(r.sessions, d)
 				delete(r.pending, d)
 				delete(r.seen, d)
+				r.embeds.drop(d)
 				r.dirs = slices.DeleteFunc(r.dirs, func(dd string) bool { return dd == d })
 				again = true
 			}
@@ -421,7 +443,9 @@ func failed(err error) {
 }
 
 // restartNow restarts the program, saying why, or reports why it could not.
+// Embedded files that changed are a reason of their own.
 func (r *runner) restartNow(why ...string) {
+	why = slices.Concat(r.embeds.reasons(), why)
 	restarting("restarting (state is lost)")
 	for _, w := range why {
 		detail(w)
@@ -502,6 +526,7 @@ type runner struct {
 	added           int                 // how many packages add added
 	agent           map[string]bool     // the agent's packages, if the go command counts them as the program's
 	watch           watcher
+	embeds          embeds
 	seen            map[string]string // the state of dirs that was built or patched last
 	sigs            chan os.Signal
 	hook            *hook // -on-patch; nil without it, and until the program first ran
@@ -670,6 +695,7 @@ func (r *runner) startOnce() error {
 	r.app = nil
 	t0 := time.Now()
 	r.seen = r.watch.snapshot(r.dirs)
+	r.embeds.begin()
 	// Again on every start: go.mod may have changed.
 	dev, err := prepareDevBuild(r.goBin, r.dir, r.opts)
 	if err != nil {
@@ -688,9 +714,11 @@ func (r *runner) startOnce() error {
 	r.agent = r.builder.Deps(agentPkg)
 	maps.DeleteFunc(own, func(_, pkg string) bool { return r.agent[pkg] })
 	r.watchDirs(own, t0)
+	r.embeds.builtFrom(r.builder, r.dirs, t0)
 	if r.saved() {
 		return errSaved
 	}
+	r.embeds.remember()
 
 	app, err := startProcess(r.bin, r.args)
 	if err != nil {
@@ -745,36 +773,51 @@ func (r *runner) watchDirs(own map[string]string, t0 time.Time) {
 }
 
 // saved reports whether a file changed since the state in r.seen.
-func (r *runner) saved() bool { return !maps.Equal(r.watch.snapshot(r.dirs), r.seen) }
+func (r *runner) saved() bool {
+	if !maps.Equal(r.watch.snapshot(r.dirs), r.seen) {
+		return true
+	}
+	t0 := time.Now()
+	defer func() { r.watch.cost += time.Since(t0) }()
+	return r.embeds.saved()
+}
 
 // watchBroken updates the packages to watch after a build at t0 failed: the
 // mistake can be in a package that the program did not have before.
 func (r *runner) watchBroken(t0 time.Time) {
-	own := r.imported(r.dir)
+	own, patterns := r.imported(r.dir)
 	for d := range r.seen { // the ones before too: the build could not tell
 		if _, ok := own[d]; !ok {
 			own[d] = ""
 		}
 	}
 	r.watchDirs(own, t0)
+	r.embeds.expect(patterns, t0)
 }
 
 // imported returns the program's own packages that the package in dir is
 // built from, itself included, like Builder.Own, but also if they do not
-// compile.
-func (r *runner) imported(dir string) map[string]string {
-	own := map[string]string{}
+// compile, and the patterns of what they embed.
+func (r *runner) imported(dir string) (own map[string]string, patterns map[string][]string) {
+	own, patterns = map[string]string{}, map[string][]string{}
 	out, err := goOutput(r.goBin, dir, r.dev.Env, append(append([]string{"list", "-e", "-deps"}, r.dev.Flags...),
-		"-f", "{{if and .Module .Module.Main}}{{.ImportPath}}={{.Dir}}{{end}}", ".")...)
+		"-json=ImportPath,Dir,Module,EmbedPatterns", ".")...)
 	if err != nil {
-		return own
+		return own, patterns
 	}
-	for l := range strings.Lines(out) {
-		if pkg, d, ok := strings.Cut(strings.TrimSpace(l), "="); ok && d != "" && !r.agent[pkg] {
-			own[d] = pkg
+	for dec := json.NewDecoder(strings.NewReader(out)); ; {
+		var p struct {
+			ImportPath, Dir string
+			EmbedPatterns   []string
+			Module          *struct{ Main bool }
+		}
+		if dec.Decode(&p) != nil {
+			return own, patterns
+		}
+		if p.Module != nil && p.Module.Main && p.Dir != "" && !r.agent[p.ImportPath] {
+			own[p.Dir], patterns[p.Dir] = p.ImportPath, p.EmbedPatterns
 		}
 	}
-	return own
 }
 
 // baselines compiles every package of the program as it was built, each

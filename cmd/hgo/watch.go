@@ -53,15 +53,20 @@ func (w *watcher) snapshot(dirs []string) map[string]string {
 // change to be sure to alter it: some file systems count in seconds.
 const settled = 2 * time.Second
 
+// upToDate reports whether a folder, of which fi was just read, still has the
+// files it had when it was listed, with the modification time mtime.
+func upToDate(fi os.FileInfo, mtime, listed time.Time) bool {
+	// On Windows a folder's time can lag behind.
+	return runtime.GOOS != "windows" && fi.ModTime().Equal(mtime) && listed.Sub(mtime) > settled
+}
+
 func (d *watchedDir) look(dir string) {
 	fi, err := os.Stat(dir)
 	if err != nil {
 		*d = watchedDir{} // deleted, or being replaced
 		return
 	}
-	// On Windows a folder's time can lag behind.
-	fresh := runtime.GOOS != "windows" && fi.ModTime().Equal(d.mtime) && d.listed.Sub(d.mtime) > settled
-	if !fresh {
+	if !upToDate(fi, d.mtime, d.listed) {
 		now := time.Now()
 		ents, err := os.ReadDir(dir)
 		if err != nil {
@@ -113,6 +118,13 @@ func watched(name string) bool {
 // a program so large that looking would keep a core more than 5% busy.
 func (w *watcher) interval(poll time.Duration) time.Duration {
 	return max(poll, 20*w.cost)
+}
+
+// spare returns how much longer a look may take: until it would make the
+// interval longer (a little less, since waking up costs time too), or in a
+// program where it does already, a fraction more.
+func (w *watcher) spare(poll time.Duration) time.Duration {
+	return max(poll/25-w.cost, w.cost/4)
 }
 
 // savedSince reports whether a source file in dir was saved at t or later.

@@ -42,7 +42,7 @@ hgo ✗ compile error
 | `›` | Progress: building the program. |
 | `●` | The program is running and hgo watches its packages. |
 | `✓` | A save is live: the functions patched, and the time from save to live code. |
-| `·` | Nothing to do: the save changed nothing compiled (a comment, formatting), the program exited cleanly, or hgo is waiting for the next save. |
+| `·` | Nothing to do: the save changed nothing compiled (a comment, formatting) or left an embedded file as it was, the program exited cleanly, or hgo is waiting for the next save. |
 | `↻` | Restarting, with the reasons under it. |
 | `!` | A warning; hgo carries on. |
 | `✗` | An error. A compile error keeps the program running the last good code. |
@@ -60,6 +60,7 @@ Restart reasons:
 | `initialization changed: pkg.init` | An `init` function or other package initialization code changed. The map literal of a global is filled by such code. |
 | `function became a variable: F`, `variable became a function: V` | A name changed its kind. |
 | `generic function uses its type parameters differently: F` | The new body needs types that running callers don't pass. |
+| `embedded file changed: F`, `embedded file added: F`, `embedded file removed: F` | A file that a package embeds with `//go:embed` is not the one in the program. See [Embedded files](projects.md#embedded-files). |
 | `assembly changed: pkg` | A `.s` file changed. |
 | `dependency changed: P` | A package outside your module isn't the one the program was built with any more, and the save needs it. |
 | `go.mod changed` | The save imports something that `go.mod` gained since the program was built. |
@@ -132,7 +133,7 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 | `building` | `package`, `dir` | The program is being built, at the start or for a restart. `package` is as in the messages, `dir` its folder. |
 | `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
 | `patched` | `functions`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
-| `unchanged` | | A save changed no function. |
+| `unchanged` | | A save changed no function and no embedded file. |
 | `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
 | `error` | `message` | Something else went wrong. |
 | `restarting` | `reasons` | A change needs a restart: the [reasons](#output) as in the messages. `building` and `watching` follow, or an error and `waiting`. |

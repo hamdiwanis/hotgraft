@@ -261,7 +261,7 @@ const (
 // hgo's status lines are "hgo <mark> <text>"; ✗ marks every error.
 var (
 	watchingLine = regexp.MustCompile(`^hgo ● watching`)
-	verdictLine  = regexp.MustCompile(`^hgo (✓ patched|↻ restarting|· saved, no function bodies changed|✗ ).*`)
+	verdictLine  = regexp.MustCompile(`^hgo (✓ patched|↻ restarting|· saved, no (function bodies|embedded file) changed|✗ ).*`)
 )
 
 // Verdict waits for hgo's answer to a save; after a restart it also waits
