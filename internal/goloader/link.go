@@ -26,6 +26,10 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	return (*CodeModule)(module), err
 }
 
+func (codeModule *CodeModule) Bases() (text, types uintptr) {
+	return (*link.CodeModule)(codeModule).Bases()
+}
+
 func (codeModule *CodeModule) Unload() {
 	(*link.CodeModule)(codeModule).Unload()
 }

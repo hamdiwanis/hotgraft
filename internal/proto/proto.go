@@ -74,6 +74,10 @@ type Request struct {
 	// Instance is Response.Instance of the earlier patches, if there were
 	// any. A program that is another one by now refuses the request.
 	Instance string `json:"instance,omitempty"`
+	// Debug asks for Response.Loaded.
+	Debug bool `json:"debug,omitempty"`
+	// View changes what a debugger reads. Such a request patches nothing.
+	View *View `json:"view,omitempty"`
 }
 
 // Package is what a patch changes in one package: Funcs, from the object file
@@ -94,6 +98,14 @@ func (r Request) All() []Package {
 		return r.Packages
 	}
 	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Init}}, r.Packages...)
+}
+
+// View is a change of the agent's list of files with debug information.
+type View struct {
+	Files []string `json:"files"`
+	// Replace means that Files are all there is, not additions. The agent
+	// refuses it while a debugger is attached, which would keep the old ones.
+	Replace bool `json:"replace,omitempty"`
 }
 
 // Archive is a compiled package archive (a build-cache .a file).
@@ -130,6 +142,25 @@ type Response struct {
 	Found    map[string][]string `json:"found,omitempty"`
 	PoolUsed int64               `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
 	PoolSize int64               `json:"pool_size,omitempty"`
+	// Loaded answers Request.Debug, if the patch loaded anything.
+	Loaded *Loaded `json:"loaded,omitempty"`
+	// Debugged means that a request with View.Replace was refused.
+	Debugged bool `json:"debugged,omitempty"`
+}
+
+// Loaded is where a patch's module is in memory, for debug information. The
+// names are those of symbols.
+type Loaded struct {
+	List      uint64            `json:"list"` // the agent's list of files with debug information
+	Text      uint64            `json:"text"`
+	Types     uint64            `json:"types"`
+	Funcs     map[string]uint64 `json:"funcs"`
+	TypeAddrs map[string]uint64 `json:"type_addrs,omitempty"`
+	Globals   map[string]uint64 `json:"globals,omitempty"`
+	Jumps     [][2]uint64       `json:"jumps,omitempty"` // from the old code to the new
+	// Breakpoints lists the functions with breakpoints in the code that this
+	// patch replaced: they don't stop the program any more.
+	Breakpoints []string `json:"breakpoints,omitempty"`
 }
 
 // RunRequest asks an hgo run, at its RunPath, what it runs, and with Restart to

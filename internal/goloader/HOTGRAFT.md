@@ -43,6 +43,8 @@ Go 1.28 release candidate.
   `debug/elf` / `debug/macho` instead of `cmd/internal/objfile`.
 - `link/hostsyms.go` `HostCode`: the program's code as it is in its file, to
   tell what a debugger changed in memory. `regSymbol` notes where it is.
+- `link/debug.go` `Bases`: where a module's code and types start, for debug
+  information (`internal/debuginfo`).
 - `obj/abi.go`: the three ABI numbers previously taken from
   `cmd/internal/obj`.
 - Files only built for Go versions before 1.25 or for platforms hotgraft does
