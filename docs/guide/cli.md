@@ -15,7 +15,7 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | `-ldflags FLAGS` | | Extra linker flags, e.g. `-X main.version=dev`. `-s` is overridden (with a warning): patching needs the symbol table. |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
 | `-v` | | Also print per-package timings, new functions, packages loaded for a patch, and code pool use. |
-| `-race` | | Refused: race-instrumented code can't be patched. |
+| `-race` | | Refused, also in `GOFLAGS`: race-instrumented code can't be patched. |
 
 ### Output
 

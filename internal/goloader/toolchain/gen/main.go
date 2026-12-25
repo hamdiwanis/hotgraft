@@ -183,7 +183,7 @@ func goVersion(goroot string) (string, int) {
 	if len(parts) < 2 {
 		fail("unexpected VERSION: " + v)
 	}
-	n, err := strconv.Atoi(strings.TrimFunc(parts[1], func(r rune) bool { return r < '0' || r > '9' }))
+	n, err := strconv.Atoi(regexp.MustCompile(`^\d+`).FindString(parts[1])) // 28 of 1.28.1 and of 1.28rc1
 	if err != nil {
 		fail("unexpected VERSION: " + v)
 	}

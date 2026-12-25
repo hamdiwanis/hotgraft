@@ -28,7 +28,7 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestWorkspace` | A `go.work` workspace of two modules: edits in both patch, and neither `go.work` nor `go.mod` changes. |
 | `TestBuildFlags` | `-tags` selects the right files and an `-ldflags -X` value survives patches. |
 | `TestCgo` | A cgo package restarts and runs the new code. |
-| `TestRace` | `-race` is refused with an explanation. |
+| `TestRace` | `-race` is refused with an explanation, also in `GOFLAGS`. |
 | `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), and restarts for a field swap, an `init` change and a signature change. |
 | `TestOldGoLine` | A `go 1.21` module keeps one loop variable per loop, before and after a patch. |
 | `TestClosures` | Closures made at startup run their new code, also after others were put before them or removed, or keep the old if they capture other variables. |

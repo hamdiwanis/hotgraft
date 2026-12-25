@@ -2,6 +2,11 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Fixed
+- `-race` in `GOFLAGS` is refused like the flag. It used to get through, and the first patch ended the program with `fatal error: checkptr`. `-msan`, `-asan` and `-cover` are refused there too.
+
 ## v0.5.0 — 2026-12-23
 
 ### Fixed

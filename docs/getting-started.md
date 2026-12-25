@@ -93,6 +93,8 @@ hgo patch -pid $! -funcs main.handler ./cmd/app      # after an edit
 
 `hgo patch` compiles the package, patches the functions you name and exits. The first time, it can't work out what changed by itself, because it has no record of the code the program started with. It keeps the object of each patch, so later runs against the same process can leave out `-funcs`. `hgo run` keeps that record from the start, restarts when needed and handles several packages, which is why it is the usual way.
 
+`hgo patch` has to run where the program runs: the same machine, and for a program in a container, inside that container. For containers, `hgo run` inside is [simpler](guide/projects.md#containers).
+
 ## Next steps
 
 - [What patches live](guide/what-patches-live.md): which edits patch and which restart.

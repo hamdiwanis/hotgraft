@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft"
@@ -245,6 +246,28 @@ func holds(dir string, files map[string][]byte) bool {
 		return nil
 	})
 	return err == nil && n == len(files)
+}
+
+// checkGoflags refuses settings in GOFLAGS that make the compiler add
+// instrumentation. The program would have it and patches would not; with the
+// race detector's pointer checks, already loading a patch ends the program.
+func checkGoflags(goBin, dir string) error {
+	flags, err := goOutput(goBin, dir, nil, "env", "GOFLAGS") // also what go env -w set
+	if err != nil {
+		return err
+	}
+	on := map[string]bool{}
+	for _, f := range strings.Fields(flags) {
+		name, value, _ := strings.Cut(strings.TrimLeft(strings.Trim(f, `'"`), "-"), "=")
+		set, err := strconv.ParseBool(value)
+		on[name] = err != nil || set // -race alone is -race=true
+	}
+	for _, name := range []string{"race", "msan", "asan", "cover"} {
+		if on[name] {
+			return fmt.Errorf("GOFLAGS has -%s, which is not supported: patches would not be instrumented; run hgo without it", name)
+		}
+	}
+	return nil
 }
 
 // vendorDir returns the vendor folder that the go command takes the program's

@@ -138,4 +138,12 @@ func TestRace(t *testing.T) {
 	if err == nil || !strings.Contains(string(out), "-race is not supported") {
 		t.Fatalf("hgo run -race: err=%v\n%s", err, out)
 	}
+	// GOFLAGS says the same to every go command. It used to get through, and
+	// the first patch ended the program.
+	c = exec.Command(hgo(t), "run", "./examples/server")
+	c.Dir, c.Env = root, append(env(), "GOFLAGS=-race")
+	out, err = c.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "GOFLAGS has -race") {
+		t.Fatalf("GOFLAGS=-race hgo run: err=%v\n%s", err, out)
+	}
 }

@@ -86,6 +86,29 @@ func TestExtractSource(t *testing.T) {
 	}
 }
 
+func TestCheckGoflags(t *testing.T) {
+	for _, tc := range []struct{ goflags, refused string }{
+		{"", ""},
+		{"-trimpath -mod=mod", ""},
+		{"-race=false", ""},
+		{"-race", "-race"},
+		{"--race=1", "-race"},
+		{"-trimpath '-race'", "-race"},
+		{"-race -race=false", ""},
+		{"-tags=race", ""},
+		{"-asan", "-asan"},
+		{"-cover", "-cover"},
+	} {
+		t.Run(tc.goflags, func(t *testing.T) {
+			t.Setenv("GOFLAGS", tc.goflags)
+			err := checkGoflags("go", t.TempDir())
+			if tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused+",")) {
+				t.Errorf("checkGoflags = %v, want refused: %q", err, tc.refused)
+			}
+		})
+	}
+}
+
 func TestVendorDir(t *testing.T) {
 	const module, workspace = "# example.com/x v1.0.0\n## explicit\n", "## workspace\n# example.com/x v1.0.0\n"
 	for _, tc := range []struct {

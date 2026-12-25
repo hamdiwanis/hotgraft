@@ -55,6 +55,9 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkGoflags(*goBin, dir); err != nil {
+		return err
+	}
 	for _, f := range strings.Fields(*ldflags) {
 		if f == "-s" || f == "-s=true" {
 			warn("-s is ignored: patching needs the symbol table")

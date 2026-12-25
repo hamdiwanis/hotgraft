@@ -35,7 +35,7 @@ hgo run -tags dev,sqlite -ldflags "-X main.version=dev" ./cmd/server
 
 - `-tags` is passed to the build and to every `go list`, so patches are compiled from the same files.
 - `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable. `-s` is overridden with `-s=false`, with a warning: patching needs the symbol table.
-- `-race` is refused: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports.
+- `-race` is refused, also in `GOFLAGS`: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports. `-msan`, `-asan` and `-cover` in `GOFLAGS` are refused for the same reason. Other settings there, such as `-trimpath` and `-mod`, apply as usual.
 
 ## Assembly
 
@@ -55,6 +55,17 @@ On macOS the agent itself uses cgo, so the program needs a C compiler (the Xcode
 
 hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on, and closing the terminal (`SIGHUP`) ends the program and hgo. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code.
 
+## Containers
+
+Run hgo inside the container, next to the program, with the source mounted from your machine:
+
+```sh
+docker run --rm -it -v "$PWD":/src -w /src -p 8080:8080 golang:1.27 \
+  sh -c 'go install github.com/hamdiwanis/hotgraft/cmd/hgo@latest && hgo run ./cmd/server'
+```
+
+hgo and the program talk over a Unix socket and exchange file names, so they have to share a file system and process ids. hgo can't patch a program in a container from outside it, or one on another machine.
+
 ## Larger packages
 
 A patch recompiles the whole changed package, so its time grows with the package's size:
@@ -67,4 +78,4 @@ A patch recompiles the whole changed package, so its time grows with the package
 
 The compile is most of it. Splitting a very large package is the main lever.
 
-hgo notices saves by looking at the files' sizes and times, which works the same on every system, in containers and on network drives. In a large program a look takes longer, so hgo looks less often, to stay below 5% of one core: with 3,000 source files in 300 packages, about eight times a second.
+hgo notices saves by looking at the files' sizes and times, which needs no support from the file system, so edits made outside a container are seen through a bind mount too. In a large program a look takes longer, so hgo looks less often, to stay below 5% of one core: with 3,000 source files in 300 packages, about eight times a second.
