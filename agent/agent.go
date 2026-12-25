@@ -489,6 +489,10 @@ func Apply(req proto.Request) (resp proto.Response) {
 	if len(sets) > 0 {
 		maps.Copy(leave, callers)
 	}
+	var main []uintptr
+	if req.Main {
+		main = trampoline.MainStack(hostSyms["runtime.main"])
+	}
 	patches, err := trampoline.RedirectAllLeft(jumps, entries(leave), patience, sets...)
 	in, ve := (*trampoline.StillInError)(nil), (*trampoline.ValueError)(nil)
 	switch {
@@ -536,6 +540,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	recordVars()
 	record(mod.Types)
+	defer func() { resp.Main = frames(main) }()
 	for _, f := range funcs {
 		n := len(targets[f])
 		step("%s: %s (first of %d)", f, patches[0].Info(), n)

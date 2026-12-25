@@ -3,9 +3,12 @@ package agent
 import (
 	"iter"
 	"maps"
+	"runtime"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/hamdiwanis/hotgraft/internal/proto"
 	"github.com/hamdiwanis/hotgraft/internal/trampoline"
 )
 
@@ -66,4 +69,33 @@ func still(names []string) []string {
 	}
 	slices.Sort(old)
 	return slices.DeleteFunc(slices.Compact(old), func(name string) bool { return slices.Contains(renewed, name) })
+}
+
+// frames returns where the PCs are, which are from trampoline.MainStack. The
+// functions of the runtime are left out.
+func frames(pcs []uintptr) []proto.Frame {
+	var out []proto.Frame
+	next := true // pc is where the goroutine goes on, not where a call returns to
+	for _, pc := range pcs {
+		if !next {
+			pc--
+		}
+		f := runtime.FuncForPC(pc)
+		if f == nil {
+			return nil
+		}
+		name, entry := f.Name(), f.Entry()
+		next = name == "runtime.asyncPreempt" || name == "runtime.sigpanic"
+		if strings.HasPrefix(name, "runtime.") {
+			continue
+		}
+		newest := hostSyms[name]
+		if loaded := loadedFuncs[name]; len(loaded) > 0 {
+			newest = loaded[len(loaded)-1]
+		} else if moved[name] {
+			newest = 0
+		}
+		out = append(out, proto.Frame{Func: name, Offset: int(pc - entry), Old: entry != newest})
+	}
+	return out
 }

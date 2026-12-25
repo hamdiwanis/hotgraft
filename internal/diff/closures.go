@@ -478,6 +478,30 @@ func same(o, n *side, a, b string) bool {
 	return true
 }
 
+// inside returns Result.Inside. moved is Result.Closures: what is around one
+// that did not keep its name makes other closures from now on, even if the
+// names in its code are the same.
+func inside(o, n *side, moved map[string]string, changed map[string]bool) map[string][]string {
+	around := func(t closureTree, name string, f func(outer string)) {
+		for p, ok := t.parent[name]; ok; p, ok = t.parent[p] {
+			f(p)
+		}
+	}
+	other := map[string]bool{}
+	for name := range moved {
+		around(o.tree, name, func(outer string) { other[outer] = true })
+	}
+	out := map[string][]string{}
+	for name := range changed {
+		around(n.tree, name, func(outer string) {
+			if fp, ok := o.fp[outer]; ok && fp == n.fp[outer] && changed[outer] && !other[outer] {
+				out[outer] = append(out[outer], name)
+			}
+		})
+	}
+	return out
+}
+
 // code identifies the code of a function without closures; it is "" for one
 // with closures.
 func (s *side) code(name string) string {

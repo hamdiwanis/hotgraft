@@ -349,8 +349,9 @@ func (r *runner) patch(dirs []string) {
 	}
 
 	var patched, vars []string
+	var at []proto.Frame
 	if err == nil {
-		if patched, vars, err = apply(edits, r.affected(edits), w.left); err != nil {
+		if patched, vars, at, err = apply(edits, r.affected(edits), w.left); err != nil {
 			err = &refusedError{err}
 		}
 	}
@@ -392,10 +393,13 @@ func (r *runner) patch(dirs []string) {
 	took := time.Since(t0)
 	done("patched %s · %s", names(slices.Concat(patched, vars)), ms(took))
 	kept(old)
-	emit("patched", patchedEvent{fullNames(patched), fullNames(vars), float64(took.Microseconds()) / 1000, fullNames(old)})
+	startup := r.startupOnly(edits, at) // can take a moment in a large program
+	atStartup(startup)
+	emit("patched", patchedEvent{fullNames(patched), fullNames(vars), float64(took.Microseconds()) / 1000, fullNames(old), fullNames(startup)})
 	r.live(change{pid: r.app.cmd.Process.Pid, funcs: patched, vars: vars})
-	if len(patched) > 0 {
-		r.lookLater(patched)
+	// Of the others, that they run on with their old code says less.
+	if rest := slices.DeleteFunc(slices.Clone(patched), func(f string) bool { return slices.Contains(startup, f) }); len(rest) > 0 {
+		r.lookLater(rest)
 	}
 }
 

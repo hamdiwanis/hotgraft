@@ -50,6 +50,7 @@ type (
 		Variables  []string `json:"variables"`
 		DurationMS float64  `json:"duration_ms"`
 		Kept       []string `json:"kept_closures"`
+		Startup    []string `json:"startup_only"`
 	}
 	stillRunningEvent struct {
 		Functions []string `json:"functions"`

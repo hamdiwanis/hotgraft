@@ -214,6 +214,40 @@ func TestStill(t *testing.T) {
 	check("no one is in it")
 }
 
+// TestFrames asks where the main goroutine is: it waits for the tests to end.
+func TestFrames(t *testing.T) {
+	stay := progPkg + ".Stay"
+	req := request(t, "Stay")
+	req.Main = true
+	resp := Apply(req)
+	var names []string
+	for _, f := range resp.Main {
+		names = append(names, f.Func)
+		entry := hostSyms[f.Func]
+		if f.Old || entry == 0 || f.Offset <= 0 || runtime.FuncForPC(entry+uintptr(f.Offset)).Entry() != entry {
+			t.Errorf("%+v, entry %#x", f, entry)
+		}
+	}
+	if !resp.OK || len(names) < 2 || names[len(names)-1] != "main.main" || !slices.Contains(names, "testing.(*M).Run") {
+		t.Errorf("main is in %q (%s)", names, resp.Error)
+	}
+	if resp := Apply(request(t, "Stay")); !resp.OK || resp.Main != nil {
+		t.Errorf("not asked for: %+v", resp)
+	}
+
+	// Behind a preemption, the PC is not where a call returns to.
+	loaded := loadedFuncs[stay]
+	old, newest := hostSyms[stay], loaded[len(loaded)-1]
+	got := frames([]uintptr{newest, hostSyms["runtime.asyncPreempt"] + 1, old + 9, loaded[0] + 9})
+	want := []proto.Frame{{Func: stay}, {Func: stay, Offset: 9, Old: true}, {Func: stay, Offset: 8, Old: true}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if got := frames([]uintptr{newest, 1}); got != nil {
+		t.Errorf("a PC that is in no function: %+v", got)
+	}
+}
+
 // Under load no call gets the arguments of the other version.
 func TestReplaceBusy(t *testing.T) {
 	t.Cleanup(func() { apply(t, taxed(t, "")) })

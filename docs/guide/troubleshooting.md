@@ -3,6 +3,7 @@
 ## My edit didn't change anything
 
 - **Did hgo print `main.loop still runs its old code`?** A function that never returns (a `for` loop in `main`, say) keeps running its old body. Move the loop body into a function, or run [`hgo restart`](cli.md#hgo-restart). See [When does new code run?](what-patches-live.md#when-does-new-code-run)
+- **Did hgo print `main.routes is only called at startup`?** The program made something with it when it started, and still has that. Make it again with [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup), or run `hgo restart`.
 - **Did hgo print `saved, no function bodies changed`?** The edit compiled to the same code, for example a comment or an unused value.
 - **Did another package of the same save fail to compile?** A save is applied whole or not at all. Fix the error and save again: the edits of the failed save are applied with the next one.
 - **Did hgo say that closures keep their old code?** Closures that existed before the patch can't run code that captures other variables. See [Closures](what-patches-live.md#closures).

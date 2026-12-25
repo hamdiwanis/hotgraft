@@ -72,6 +72,8 @@ type Request struct {
 	// Still asks which of these functions, all patched, run on in an old
 	// version. Such a request patches nothing either.
 	Still []string `json:"still,omitempty"`
+	// Main asks for Response.Main, for a patch.
+	Main bool `json:"main,omitempty"`
 	// Patched are the functions that the request patches, by full name (without
 	// a symbol's escapes). Once it is applied, the agent calls what the program
 	// registered with reload.OnPatch. PKG.init stands for a package of Init,
@@ -175,6 +177,9 @@ type Response struct {
 	// Still answers Request.Still, with functions that a goroutine is in an old
 	// version of, and none in the newest.
 	Still []string `json:"still,omitempty"`
+	// Main is where the main goroutine was just before the patch, from the
+	// innermost function to main.main. It is empty if that is not known.
+	Main []Frame `json:"main,omitempty"`
 	// Code is the exit code of the tests, and Changed what Request.Vars asks
 	// for, in the answer to TestRun.
 	Code     int      `json:"code,omitempty"`
@@ -342,4 +347,13 @@ func PrivateDir(dir string) error {
 		return fmt.Errorf("%s: %w", dir, err)
 	}
 	return nil
+}
+
+// Frame is where a goroutine is in a function: at an offset in its code. If that
+// is in a call, it is the last byte of the call; otherwise it is the instruction
+// that comes next. Old means in another version than the newest.
+type Frame struct {
+	Func   string `json:"func"`
+	Offset int    `json:"offset"`
+	Old    bool   `json:"old,omitempty"`
 }

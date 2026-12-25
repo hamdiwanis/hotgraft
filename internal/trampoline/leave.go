@@ -128,6 +128,27 @@ func In(entries []uintptr) []uintptr {
 	return in
 }
 
+// maxDeep is how many frames MainStack returns.
+const maxDeep = 1000
+
+// MainStack returns the PCs of the frames of the main goroutine, the innermost
+// first: where it goes on, or for a call, where that returns to. main is the
+// entry of runtime.main, which its stack begins with. It returns nil if the
+// goroutine has ended, or for a deeper stack than maxDeep.
+func MainStack(main uintptr) []uintptr {
+	mu.Lock()
+	defer mu.Unlock()
+	leave.main, leave.pcs = extent{main, end(main)}, make([]uintptr, 0, maxDeep)
+	leave.looked, leave.whole = false, false
+	w := stopTheWorld(0)
+	forEachGRace(mainG)
+	startTheWorld(w)
+	if !leave.whole {
+		return nil
+	}
+	return leave.pcs
+}
+
 // extent is where the code of a function is: [lo, hi).
 type extent struct{ lo, hi uintptr }
 
@@ -169,6 +190,11 @@ var leave struct {
 	all    []bool  // for In: which of funcs goroutines are in
 	frames int     // and how many it looked at
 	u      unwinder
+
+	main   extent    // for MainStack: runtime.main
+	pcs    []uintptr // of the main goroutine
+	looked bool      // at it
+	whole  bool      // pcs are all until runtime.main
 }
 
 // at returns which of leave.funcs pc is in, or -1.
@@ -233,6 +259,28 @@ var inG = func(gp unsafe.Pointer) {
 		leave.frames++
 		if i := at(leave.u.pc); i >= 0 && leave.u.pc != leave.funcs[i].lo {
 			leave.all[i] = true
+		}
+	}
+}
+
+// The main goroutine is the first one that the runtime made. Once it has ended,
+// another can take its place.
+var mainG = func(gp unsafe.Pointer) {
+	if leave.looked {
+		return
+	}
+	leave.looked = true
+	if !hasStack(gp) {
+		return
+	}
+	for unwinderInit(&leave.u, gp, unwindSilentErrors); leave.u.pc != 0; unwinderNext(&leave.u) {
+		if pc := leave.u.pc; leave.main.lo <= pc && pc < leave.main.hi {
+			leave.whole = true
+			return
+		} else if len(leave.pcs) == cap(leave.pcs) {
+			return
+		} else {
+			leave.pcs = append(leave.pcs, pc)
 		}
 	}
 }

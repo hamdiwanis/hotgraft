@@ -36,7 +36,7 @@ For a plugin:
   |---|---|
   | `building` | Building. After `restarting`, for the restart: the old program still runs. |
   | `watching` | The program runs. |
-  | `patched` | The save is live: `functions` and `duration_ms`. |
+  | `patched` | The save is live: `functions` and `duration_ms`. Nothing calls those in `startup_only` again until a restart. |
   | `still_running` | A note to the last `patched`: these `functions` are in a call of the old code, maybe for good. |
   | `restarting` | Show the `reasons`, since the program's state is lost. |
   | `compile_error`, `error` | Failed. The program still runs, unless `waiting` follows. |

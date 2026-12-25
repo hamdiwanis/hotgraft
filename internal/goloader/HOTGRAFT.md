@@ -177,6 +177,8 @@ Go 1.28 release candidate.
   the wrong operand.
 - `obj/defines.go`: the names that a compiled package defines for others with
   `go:linkname`, for `hgo` to find the archive that has a symbol.
+- `obj/lines.go`: the source line of each instruction of a function in an
+  object, for `hgo` to see in which order `main` calls others.
 - `link/value.go`: `ReadObjFuncs` also takes `ValueOf(name)`, the initial value
   of a variable the host has. It is loaded as data under that name, and
   `CodeModule.Values` has its address. `CodeModule.Data` is the memory that values

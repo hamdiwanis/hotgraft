@@ -39,6 +39,7 @@ Each argument is an item of its own and arrives as it is: no shell reads them, s
 | `watching ./cmd/server` | It runs, and hgo waits for a save. |
 | `patched store.Name · 31 ms` | The save is live: the functions and variables, and the time from save to live code. |
 | `patched, but the old code still runs: main.loop` | The function was in the middle of a call, which goes on: a loop, or something slow. The next call runs the new code. If there is none, as for `main`, restart. |
+| `patched, but only called at startup: main.routes` | The program called the function when it started, and nothing calls it again. Restart, or have [`reload.OnPatch`](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#what-was-made-at-startup) call it after each patch. |
 | `saved, nothing to patch` | The save changed no code. |
 | `restarting: type changed: store.Pair` | The change needs a restart, and why. After it, `restarted:` with the reason stays until the next save. |
 | `compile error`, `error: …` | A program that was running keeps running the last good code. |

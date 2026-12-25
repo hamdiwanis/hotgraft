@@ -154,6 +154,38 @@ func main() { fmt.Println(len(hs), T{}, each) }
 	}
 }
 
+// A function that makes a closure counts as changed if only the closure did.
+func TestInside(t *testing.T) {
+	const f, f1, f11, f2 = "main.F", "main.F.func1", "main.F.func1.1", "main.F.func2"
+	const two = "func F() { hs = append(hs, func() { println(%s) }, func() { println(%s) }) }"
+	const nested = "func F(a string) { println(%q); hs = append(hs, func() { println(%q); hs = append(hs, func() { println(a, %q) }) }) }"
+	const deferred = "func F() { hs = append(hs, func() { defer println(%s, len(hs)) }) }"
+	for _, tc := range []struct {
+		name, before, after string
+		want                map[string][]string
+	}{
+		{"one of two", fmt.Sprintf(two, "1", "2"), fmt.Sprintf(two, "1", "3"), map[string][]string{f: {f2}}},
+		{"both", fmt.Sprintf(two, "1", "2"), fmt.Sprintf(two, "3", "4"), map[string][]string{f: {f1, f2}}},
+		{"swapped", fmt.Sprintf(two, "1", "2"), fmt.Sprintf(two, "2", "1"), nil},
+		{"the innermost", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "a", "b", "d"), map[string][]string{f: {f1, f11}, f1: {f11}}},
+		{"the outer one", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "a", "d", "c"), map[string][]string{f: {f1}}},
+		{"both of them", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "a", "d", "d"), map[string][]string{f: {f1, f11}}},
+		{"the function too", fmt.Sprintf(nested, "a", "b", "c"), fmt.Sprintf(nested, "d", "b", "d"), map[string][]string{f1: {f11}}},
+		{"what it defers", fmt.Sprintf(deferred, "1"), fmt.Sprintf(deferred, "2"), map[string][]string{f: {f1}}},
+		{"no closure", "func F() { println(1) }", "func F() { println(2) }", nil},
+		{"another capture", "func F(a, b int) { hs = append(hs, func() { println(a) }) }", "func F(a, b int) { hs = append(hs, func() { println(b) }) }", nil},
+	} {
+		const decls = "package main\n\nvar hs []func()\n\nfunc main() {}\n\n"
+		r := objects(t, "main", decls+tc.before+"\n", decls+tc.after+"\n")
+		for _, in := range r.Inside {
+			slices.Sort(in)
+		}
+		if !maps.EqualFunc(r.Inside, tc.want, slices.Equal) || !slices.Contains(r.Changed, f) {
+			t.Errorf("%s: %v, want %v; changed: %q, closures: %v", tc.name, r.Inside, tc.want, r.Changed, r.Closures)
+		}
+	}
+}
+
 // A captured variable can get another type although its declaration reads the
 // same. The type of what the closure's function allocates for it shows that.
 func TestClosureCaptureType(t *testing.T) {

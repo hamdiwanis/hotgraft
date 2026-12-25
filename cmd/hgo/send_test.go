@@ -79,7 +79,7 @@ func TestApplySave(t *testing.T) {
 	same, more, added := pkg("app/same", diff.Result{}), pkg("app/more", diff.Result{Added: []string{"app/more.F"}}), pkg("app/new", diff.Result{})
 	added.c.s.added = true
 	edits := []edit{added, same, more, a, b}
-	_, _, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
+	_, _, _, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
 	var bp *breakpointError
 	if !errors.As(err, &bp) || !slices.Equal(bp.funcs, answer.Breakpoints) || errors.Is(err, errNeedsRestart) {
 		t.Errorf("got %v", err)
@@ -103,15 +103,19 @@ func TestApplySave(t *testing.T) {
 
 	// An agent that doesn't know Values says nothing of them.
 	answer = proto.Response{OK: true, Instance: "x", Inited: []string{"driver"}}
-	if _, _, err := apply(edits, []string{"app/a", "app/b", "main"}, nil); !errors.Is(err, errNeedsRestart) || !strings.Contains(err.Error(), "older version") || a.c.s.importPath != "" || instance != "" {
+	if _, _, _, err := apply(edits, []string{"app/a", "app/b", "main"}, nil); !errors.Is(err, errNeedsRestart) || !strings.Contains(err.Error(), "older version") || a.c.s.importPath != "" || instance != "" {
 		t.Errorf("with an old agent: %v", err)
 	}
 	got = got[:1]
 
-	answer.Values = 1
-	patched, vars, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
+	answer.Values, answer.Main = 1, []proto.Frame{{Func: "main.main", Offset: 7}}
+	a.c.s.links = &diff.Links{}
+	patched, vars, at, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
 	if want := []string{"app/a.F", "app/b.Broken", "gen.G[int]"}; err != nil || !slices.Equal(patched, want) || !slices.Equal(vars, []string{"app/a.limit"}) {
 		t.Errorf("patched %q and %q, %v, want %q and app/a.limit", patched, vars, err, want)
+	}
+	if !slices.Equal(at, answer.Main) || a.c.s.links != nil {
+		t.Errorf("main was in %+v, want %+v; links of the old object: %v", at, answer.Main, a.c.s.links != nil)
 	}
 	obj := func(e edit) string { return e.c.res.Object }
 	want := proto.Request{
@@ -125,6 +129,7 @@ func TestApplySave(t *testing.T) {
 		Patched:     []string{"app/a.F", "app/b.Broken", "gen.G[int]"},
 		PatchedVars: []string{"app/a.limit"},
 		Linked:      builder.Flags.LinkVars,
+		Main:        true,
 	}
 	if len(got) != 2 || !reflect.DeepEqual(got[0], want) || !reflect.DeepEqual(got[1], want) {
 		t.Errorf("requests:\n%+v\nwant twice\n%+v", got, want)
@@ -140,13 +145,13 @@ func TestApplySave(t *testing.T) {
 	got = nil
 	b.c.init = []string{"driver", "known"}
 	only := pkg("app/only", diff.Result{}, "driver", "known")
-	if patched, _, err := apply([]edit{same, only}, nil, nil); err != nil || !slices.Equal(patched, []string{"driver.init"}) {
+	if patched, _, _, err := apply([]edit{same, only}, nil, nil); err != nil || !slices.Equal(patched, []string{"driver.init"}) {
 		t.Errorf("patched %q, %v", patched, err)
 	}
-	if patched, _, err := apply([]edit{same, more}, nil, nil); err != nil || patched != nil {
+	if patched, _, _, err := apply([]edit{same, more}, nil, nil); err != nil || patched != nil {
 		t.Errorf("without a change: patched %q, %v", patched, err)
 	}
-	if want := (proto.Request{Object: obj(only), PkgPath: "app/only", Init: []string{"driver", "known"}, Patched: []string{"driver.init", "known.init"}, Linked: builder.Flags.LinkVars, Instance: "x"}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+	if want := (proto.Request{Object: obj(only), PkgPath: "app/only", Init: []string{"driver", "known"}, Patched: []string{"driver.init", "known.init"}, Linked: builder.Flags.LinkVars, Main: true, Instance: "x"}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("requests:\n%+v\nwant\n%+v", got, want)
 	}
 }

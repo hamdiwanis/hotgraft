@@ -112,7 +112,7 @@ func patchCmd(args []string) error {
 		}
 	}
 	t0 := time.Now()
-	patched, vars, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil)
+	patched, vars, _, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil)
 	if err != nil {
 		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
 			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
@@ -161,6 +161,7 @@ type session struct {
 	debugInfo  *debugInfo                // nil without hgo run -debug; shared by its sessions
 	imported   map[string]bool           // the import paths of everything it imports, or did earlier in the process
 	pointers   diff.Pointers             // in its code, or in what was its code earlier in the process
+	links      *diff.Links               // of base, for startupOnly; nil until it needs them
 	behind     map[string]bool           // the variables that earlier code uses which can still run (diff.Result.Behind)
 	generics   *diff.Generics            // the generic types of the running code
 	types      genericTypes              // for hgo patch; hgo run has one for all packages
@@ -360,6 +361,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	if err := copyFile(c.res.Object, s.base); err != nil {
 		return err
 	}
+	s.links = nil
 	s.importPath, s.pkgPath, s.imports, s.api = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api
 	s.captures, s.leaks = c.res.Captures, c.res.Leaks
 	s.asm, s.added, s.blank, s.generics = c.res.Asm, false, c.blank, c.generics
@@ -547,13 +549,14 @@ func (e edit) quiet() bool {
 // apply patches the edits into the process, all at once or, if it returns an
 // error, not at all. Then it records them as running. affected and left are as
 // in proto.Request. It returns the functions patched, and for a package without
-// any, the packages whose init ran, as names does; and the variables set.
-func apply(edits []edit, affected []string, left map[string]string) (patched, vars []string, err error) {
+// any, the packages whose init ran, as names does; the variables set; and where
+// main was (proto.Response.Main).
+func apply(edits []edit, affected []string, left map[string]string) (patched, vars []string, at []proto.Frame, err error) {
 	t0 := time.Now()
 	resp := &proto.Response{}
 	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
 	if !quiet {
-		req := proto.Request{Affected: affected, Left: left}
+		req := proto.Request{Affected: affected, Left: left, Main: true}
 		for _, e := range edits {
 			if len(e.d.Added) > 0 {
 				details("new: %s", names(e.d.Added))
@@ -584,19 +587,19 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 			req.Packages = nil
 		}
 		if resp, err = edits[0].c.s.send(req, edits); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	for _, e := range edits {
 		if err := e.c.s.accept(e.c, e.d); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		// Another patch may have initialized some of them before.
 		e.c.init = slices.DeleteFunc(e.c.init, func(pkg string) bool { return !slices.Contains(resp.Inited, pkg) })
 		patched, vars = append(patched, e.c.names(e.d)...), append(vars, e.vars()...)
 	}
 	if quiet {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	took := fmt.Sprintf("apply %s, total %s, code pool %d KiB", ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
 	for _, e := range edits {
@@ -612,7 +615,7 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 	if len(edits) > 1 {
 		details("%d packages: %s", len(edits), took)
 	}
-	return sortedOnce(patched), sortedOnce(vars), nil
+	return sortedOnce(patched), sortedOnce(vars), resp.Main, nil
 }
 
 // names returns the functions that d patches. If there are none, and no

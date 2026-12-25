@@ -231,6 +231,7 @@ type event struct {
 	Variables    []string
 	DurationMS   float64  `json:"duration_ms"`
 	KeptClosures []string `json:"kept_closures"`
+	StartupOnly  []string `json:"startup_only"`
 	Reasons      []string
 	Message      string
 	Signal       string

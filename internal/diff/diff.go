@@ -156,6 +156,9 @@ type Result struct {
 	Remains Remains
 	// Past is what the replaced code refers to, for later calls of Replace.
 	Past *Past
+	// Inside has the functions in Changed whose own code is as it was, with the
+	// closures in them that changed. Those that exist run the new code already.
+	Inside map[string][]string
 	// Leave are the functions of the old code that call one that is replaced
 	// by another (Object.Replaced), with what that one is there for: no
 	// goroutine may be left in their old code. Refused is why that would not
@@ -322,6 +325,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	}
 	slices.Sort(res.Kept)
 	replaced.leave(o, n, prefix, pairs, res, changed)
+	res.Inside = inside(o, n, res.Closures, changed)
 	for name, s := range newSyms {
 		if _, own := newFP[name]; own || !symkind.IsText(s.Kind) || !isWrapper(name, prefix) || replaced.has(name) {
 			continue
@@ -715,6 +719,12 @@ func cached(key string, add *parsed) map[string]*obj.ObjSymbol {
 }
 
 func readSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
+	return readSymbolsOnce(file, pkgPath, true)
+}
+
+// readSymbolsOnce is readSymbols. keep is false if nobody will need the object
+// soon: then it leaves the cache to those that somebody does.
+func readSymbolsOnce(file, pkgPath string, keep bool) (map[string]*obj.ObjSymbol, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
@@ -730,8 +740,8 @@ func readSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
 		return s, nil
 	}
 	s, err := link.ReadObjSymbols(file, pkgPath)
-	if err != nil {
-		return nil, err
+	if err != nil || !keep {
+		return s, err
 	}
 	return cached(key, &parsed{key, size, s}), nil
 }

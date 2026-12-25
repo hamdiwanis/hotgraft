@@ -67,6 +67,18 @@ test('colors and tooltips', () => {
   assert.equal(after(watching, restarting, building, error, waiting, building, watching).restarts.length, 1);
 });
 
+test('nothing calls the new code', () => {
+  const start = e('patched', { functions: ['main.routes', 'main.home', 'main.run'], duration_ms: 31.2, kept_closures: [], startup_only: ['main.routes', 'main.run'] });
+  assert.deepEqual(texts(start, patched), ['patched, but only called at startup: main.routes, main.run', 'patched store.Name · 31 ms']);
+  const s = status(after(watching, start));
+  assert.equal(s.level, undefined);
+  assert.match(s.tooltip, /  main\.run\nOnly called at startup, reload\.OnPatch or a restart runs the new code:\n  main\.routes\n  main\.run$/);
+  // Another function runs on: the tooltip has both.
+  const both = status(after(watching, start, e('still_running', { functions: ['main.home'] })));
+  assert.equal(both.text, 'patched, but the old code still runs: main.home');
+  assert.match(both.tooltip, /the next one is new:\n  main\.home\nOnly called at startup/);
+});
+
 test('the old code runs on', () => {
   const main = e('patched', { functions: ['main.loop', 'main.tick'], duration_ms: 31.2, kept_closures: [] });
   const still = e('still_running', { functions: ['main.loop'] });

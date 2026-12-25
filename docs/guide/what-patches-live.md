@@ -74,7 +74,7 @@ hgo ✓ patched main.loop · 31ms
 hgo ! main.loop still runs its old code; the new one is used the next time it is called
 ```
 
-That is no error. A slow request handler can be named too, and its next request gets the new code. For a loop that never ends there is no next call: [`hgo restart`](cli.md#hgo-restart) starts the program with the new code. hgo says nothing if another call already runs the new code, if you save again within the 2 seconds, or if a debugger is attached.
+That is no error. A slow request handler can be named too, and its next request gets the new code. For a loop that never ends there is no next call: [`hgo restart`](cli.md#hgo-restart) starts the program with the new code. hgo says nothing if another call already runs the new code, if you save again within the 2 seconds, or if a debugger is attached. A function that is [only called at startup](#what-was-made-at-startup) it names with the patch.
 
 ## New imports
 
@@ -152,7 +152,14 @@ If you want to keep patching in such a case, compute the value when it is first 
 
 ## What was made at startup
 
-A program that builds its router, parses templates or fills a cache once, at startup, still has what the old code made after a patch. It can make it again: `reload.OnPatch` registers a function to be called after each save that hgo patched, with all of its new code in place.
+A program that builds its router, parses templates or fills a cache once, at startup, still has what the old code made after a patch. hgo says so if you edit such a function:
+
+```console
+hgo ✓ patched main.newRouter · 38ms
+      main.newRouter is only called at startup: reload.OnPatch or hgo restart runs the new code
+```
+
+The program can make it again: `reload.OnPatch` registers a function to be called after each save that hgo patched, with all of its new code in place.
 
 ```go
 import "github.com/hamdiwanis/hotgraft/reload"
@@ -174,6 +181,10 @@ func main() {
 - `OnPatch` returns a function that removes the registration, for one that belongs to a request or a connection.
 - They are not called at startup or after a restart, when the program makes everything anyway.
 - Adding a call of `OnPatch` to `main` or `init` registers nothing until the program restarts, as with any code there.
+
+If only a [closure](#closures) in such a function changed, a handler that it registered for example, hgo says nothing: the handler is live.
+
+hgo names only functions that surely don't run again: those that `main`, an `init` function or the initial value of a variable called directly, or others like them, and that nothing else in your code can call. If a function is also used as a value, called in a goroutine or through an interface, or in a loop that `main` is still in, or if `main` may not have come to the call yet, hgo says nothing, even where you know that the call won't come again. That goes for a program too whose `main` runs through a function value, as with many command-line libraries, and after an edit of `main` itself until the next restart.
 
 To run something outside the program, such as a browser refresh, use [`-on-patch`](cli.md#on-patch).
 
