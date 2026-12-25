@@ -42,6 +42,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - `hgo run ./cmd/server` works in a folder that the shell reached by a symbolic link. The program ran without its agent, and hgo waited for it for good.
 - Programs whose `go.mod` requires hotgraft's module build under `hgo run` if they have a `vendor` folder, or a `go.work` that uses or replaces it.
 - Backup and swap files that an editor leaves in an embedded folder no longer turn the next patch of that package into a restart.
+- On Windows, a nil dereference in patched code is a panic that the program can recover from, as in a fresh build: `net/http` prints it and goes on. It ended the program.
 - On amd64, about one function in ten could not be patched at once while goroutines called it without a pause, and could take a restart.
 - A new import in a program with a `default.pgo` no longer restarts it. hgo now builds without the profile.
 - A breakpoint at the start of a function no longer makes a patch of it crash the program. A debugger saves the byte it replaces and puts it back when the breakpoint is cleared; by then it was in the middle of hotgraft's jump. The patch is refused now, and hgo asks to clear the breakpoint and save again. It does not restart a program that is being debugged for this.

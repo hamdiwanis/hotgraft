@@ -76,6 +76,10 @@ Go 1.28 release candidate.
   their string, as cmd/link does. `reflect` finds the types it is asked to make
   with a binary search, and made another if it missed. A type that it had made
   before a patch brought it is refused (`RestartError`).
+- `link/faults.go`: on Windows, a nil dereference in loaded code is a panic. The
+  runtime takes only faults between `text` and `etext` of the first module for
+  those of Go code, so `Load` moves `etext` up. `link/init.1.21.go` compares
+  with the original one.
 - `link/methods.go`, `mmap/unprotect_*.go`: methods that cmd/link left out of
   the host, and that the patch makes callable, are loaded and entered in the
   host's descriptors and itabs, by the rules of cmd/link's `deadcode.go`. Those

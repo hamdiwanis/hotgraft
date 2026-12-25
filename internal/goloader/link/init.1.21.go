@@ -55,12 +55,12 @@ func doInit(ptr, fakeInitPtr uintptr) {
 	p := adduintptr(ptr, 0)
 	task := *(*initTask)(p)
 	if task.nfns != 0 {
-		if ptr < firstmoduledata.text || ptr > firstmoduledata.etext {
+		if !inHostText(ptr) {
 			// if a xxx.init.x in runtime environment, replace it with fake init
 			for i := uint32(0); i < task.nfns; i++ {
 				funcAddr := ptr + uintptr(_InitTaskSize) + uintptr(i*constants.PtrSize)
 				addr := *(*uintptr)(unsafe.Pointer(funcAddr))
-				if addr >= firstmoduledata.text && addr <= firstmoduledata.etext {
+				if inHostText(addr) {
 					*(*uintptr)(unsafe.Pointer(funcAddr)) = fakeInitPtr
 				}
 			}

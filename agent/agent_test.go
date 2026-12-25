@@ -178,6 +178,8 @@ func TestApply(t *testing.T) {
 			func() any { return testprog.SumInts(1, 2, 3) }, 6, 12},
 		{"panic", "risky", `"risky "`, `"daring "`,
 			func() any { return testprog.Safe(1) + testprog.Safe(0) }, "recovered risky 10", "recovered daring 10"},
+		{"nil dereference", "risky", `panic(fmt.Sprint("risky ", n))`, "var b *Box; return b.n",
+			func() any { return testprog.Safe(5) }, "recovered risky 5", "recovered runtime error: invalid memory address or nil pointer dereference"},
 		{"recover", "Safe Safe.func1", `"recovered "`, `"saved "`,
 			func() any { return testprog.Safe(2) }, "recovered risky 2", "saved risky 2"},
 		{"defers in a loop", "Order Order.func1", `"v1 "`, `"v2 "`,

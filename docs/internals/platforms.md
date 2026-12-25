@@ -43,6 +43,8 @@ Everywhere, loaded code goes into the [code pool](memory-and-safety.md#the-code-
 | macOS | `mach_vm_allocate(VM_FLAGS_OVERWRITE)` over the pool | `mach_vm_allocate(VM_FLAGS_FIXED)` |
 | Windows | `VirtualProtect` on the pool's pages | `VirtualAlloc` at fixed addresses, in 64 KiB steps |
 
+On Windows the runtime also has to know that loaded code is Go code. A nil dereference is a fault that it turns into a panic, and there it does so only between the start and the end of the program's own code (`text` and `etext` of its first module); any other fault ends the program. So with each patch the agent moves that end to the end of what the pool holds. In a cgo program, C code that is linked in lies between the two. A fault in it still ends the program, with another message. Only C code that handles access violations itself would no longer get them after a patch.
+
 ## cgo
 
 `hgo` builds without cgo on every platform: it only compiles and reads object files. The agent, which is built into your program, uses cgo only on macOS, for the Mach VM calls that make code writable and executable, so on macOS programs are built with a C compiler (the Xcode command line tools). On Linux and Windows it needs none.

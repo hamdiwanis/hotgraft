@@ -635,6 +635,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 	}
 	codeSeg.codeByte = codeByte
 	codeSeg.codeBase = int((*sliceHeader)(unsafe.Pointer(&codeByte)).Data)
+	catchFaults(uintptr(codeSeg.codeBase + codeSeg.maxLen)) // hotgraft
 	copy(codeSeg.codeByte, linker.Code)
 	codeSeg.codeOff = codeSeg.length
 
