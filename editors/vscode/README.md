@@ -41,6 +41,8 @@ Each argument is an item of its own and arrives as it is: no shell reads them, s
 | `saved, nothing to patch` | The save changed no code. |
 | `restarting: type changed: store.Pair` | The change needs a restart, and why. After it, `restarted:` with the reason stays until the next save. |
 | `compile error`, `error: …` | A program that was running keeps running the last good code. |
+| `waiting for the debugger to go on` | The program stands at a breakpoint. The save is patched when it goes on. |
+| `not patched: breakpoint in store.Name` | A debugger has a breakpoint where hgo has to write. Clear it and save again. |
 | `stopped`, `exited (3)` | You stopped hgo, or the program ended. |
 
 The tooltip has the rest: all patched functions, all reasons and the last restarts. There are no pop-ups for saves.

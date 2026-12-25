@@ -13,6 +13,8 @@ const compileError = e('compile_error', { errors: [mistake], message: 'a.go:3:2:
 const error = e('error', { message: 'no space left\nmore' });
 const restarting = e('restarting', { reasons: ['type changed: store.Pair', 'go.mod changed'] });
 const waiting = e('waiting');
+const held = e('waiting_for_debugger');
+const refused = e('refused', { functions: ['example.com/app/store.Name'], message: 'not patched: a debugger has a breakpoint at the start of store.Name\nclear it and save again' });
 
 const after = (...events) => events.reduce(next, started('./cmd/server'));
 const texts = (...events) => {
@@ -57,13 +59,23 @@ test('colors and tooltips', () => {
   assert.equal(s.restarts.length, 5);
 });
 
+test('a debugger is attached', () => {
+  assert.deepEqual(texts(watching, held, patched, held, refused, patched), [
+    'watching ./cmd/server', 'waiting for the debugger to go on', 'patched store.Name · 31 ms', 'waiting for the debugger to go on',
+    'not patched: breakpoint in store.Name', 'patched store.Name · 31 ms']);
+  const s = after(watching, compileError, refused); // it compiled
+  assert.deepEqual(s.errors, []);
+  assert.equal(status(s).level, 'warning');
+  assert.match(status(s).tooltip, /pid 7[^]*clear it and save again/);
+});
+
 test('an event that it does not know changes nothing', () => {
   for (const events of [[], [building], [watching], [compileError], [restarting]]) {
     const s = after(...events);
-    assert.equal(next(s, e('waiting_for_debugger', { pid: 1, message: 'x', errors: [1] })), s);
+    assert.equal(next(s, e('from_the_future', { pid: 1, message: 'x', errors: [1] })), s);
   }
   // Nor does a field that is missing.
-  for (const name of ['building', 'watching', 'patched', 'unchanged', 'compile_error', 'error', 'waiting', 'warning', 'exited', 'restarting']) {
+  for (const name of ['building', 'watching', 'patched', 'unchanged', 'compile_error', 'error', 'waiting', 'warning', 'exited', 'restarting', 'waiting_for_debugger', 'refused']) {
     status(next(started('.'), { version: 1, event: name }));
   }
   const s = unknownVersion(after(watching, compileError));

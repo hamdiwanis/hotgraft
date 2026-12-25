@@ -56,7 +56,7 @@ test('events that are cut, unknown, or none', async (t) => {
 const later = (s) => new Promise((r) => setTimeout(() => { process.stdout.write(s); r(); }, 50));
 (async () => {
   start();
-  emit('waiting_for_debugger', { pid: 'x', errors: 7 });
+  emit('from_the_future', { pid: 'x', errors: 7 });
   await later('{"version":1,"event":"patched","functions":["m/a.gr');
   await later(Buffer.from('ö').subarray(0, 1));
   await later(Buffer.from('ö').subarray(1));

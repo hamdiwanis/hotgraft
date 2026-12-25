@@ -3,8 +3,9 @@
 
 // A state is never changed; next, ended and unknownVersion return a new one.
 //
-//   phase     idle, building, watching, patched, unchanged, restarting,
-//             failed, stopped, or unknown (events of another version)
+//   phase     idle, building, watching, patched, unchanged, held (by a
+//             debugger), restarting, failed, stopped, or unknown (events of
+//             another version)
 //   package   what hgo runs, as in its messages: ./cmd/server
 //   pid       the program's process id; undefined while none runs
 //   errors    the compile errors that are not fixed yet
@@ -40,6 +41,10 @@ function next(s, e) {
       return { ...s, phase: 'failed', failure: 'compile error', message: e.message, errors: list(e.errors), reasons: [] };
     case 'error':
       return { ...s, phase: 'failed', failure: 'error', message: e.message, reasons: [] };
+    case 'waiting_for_debugger':
+      return { ...s, phase: 'held', reasons: [] };
+    case 'refused': // a debugger has breakpoints in the way
+      return { ...s, phase: 'failed', failure: 'not patched', message: e.message, functions: list(e.functions), errors: [], reasons: [] };
     case 'waiting': // comes after an error
       return { ...s, phase: 'failed', pid: undefined };
     case 'restarting': {
@@ -109,9 +114,12 @@ function status(s) {
       return show('check', `patched ${some(s.functions.map(shortName), 2)} · ${duration(s.ms)}`);
     case 'unchanged':
       return show('eye', 'saved, nothing to patch');
+    case 'held':
+      return show('debug-pause', 'waiting for the debugger to go on', 'warning');
     case 'restarting':
       return show('sync~spin', `restarting: ${why}`, 'warning');
     case 'failed': {
+      if (s.failure === 'not patched') return show('warning', `not patched: breakpoint in ${some(s.functions.map(shortName), 2)}`, 'warning');
       const first = s.failure === 'error' ? `: ${firstLine(s.message)}` : '';
       return show('error', (s.failure ?? 'error') + first, 'error');
     }
