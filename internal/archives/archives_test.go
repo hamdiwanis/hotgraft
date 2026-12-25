@@ -90,7 +90,7 @@ func TestLinked(t *testing.T) {
 				t.Fatal(err)
 			}
 			g := Go{Cmd: filepath.Join(runtime.GOROOT(), "bin", "go"), Flags: []string{"-gcflags=all=-l"}, Env: []string{"GOTOOLCHAIN=local"}}
-			if tc.cgo && !cgo(t, g, dir) {
+			if tc.cgo && !cgo(t, g) {
 				t.Skip("no cgo")
 			}
 			at := func(s string) string { return strings.ReplaceAll(s, "%", filepath.ToSlash(dir)) }
@@ -148,16 +148,24 @@ func TestLinked(t *testing.T) {
 	}
 }
 
-func cgo(t *testing.T, g Go, dir string) bool {
-	c := exec.Command(g.Cmd, "env", "CGO_ENABLED", "CC")
-	c.Dir = dir
+// cgo reports whether there is a C compiler for this platform. CGO_ENABLED and
+// a gcc in the PATH don't promise that: on Windows arm64 it can be one for amd64.
+func cgo(t *testing.T, g Go) bool {
+	c := exec.Command(g.Cmd, "env", "CGO_ENABLED")
 	out, err := c.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	on, cc, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	_, err = exec.LookPath(strings.Fields(cc + " none")[0])
-	return on == "1" && err == nil
+	if strings.TrimSpace(string(out)) != "1" {
+		return false
+	}
+	c = exec.Command(g.Cmd, "build", "runtime/cgo")
+	c.Env = append(os.Environ(), g.Env...)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Logf("runtime/cgo: %v\n%s", err, out)
+		return false
+	}
+	return true
 }
 
 func TestLinkedErrors(t *testing.T) {

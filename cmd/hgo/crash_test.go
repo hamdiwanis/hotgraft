@@ -49,7 +49,9 @@ func TestReadCrash(t *testing.T) {
 		<-p.done
 		got := ""
 		if p.crash != nil {
-			got = p.crash.signal + "|" + p.crash.message
+			// The system can write a core file whatever ulimit says, if it pipes
+			// those to a program, as Ubuntu does.
+			got = p.crash.signal + "|" + strings.TrimSuffix(p.crash.message, " (core dumped)")
 		}
 		if got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
