@@ -41,8 +41,7 @@ func resolveSymRefName(refname string, packages map[string]*Pkg, pkgPath string,
 		if ref.PkgIdx == goobj.PkgIdxInvalid && ref.SymIdx == 0 {
 			cache[refname] = constants.EmptyString
 		} else if ref.PkgIdx == goobj.PkgIdxBuiltin {
-			builtinName, _ := goobj.BuiltinName(int(ref.SymIdx))
-			cache[refname] = builtinName
+			cache[refname] = builtinName(int(ref.SymIdx))
 		} else if name, ok := goArchive.refNames[ref]; ok {
 			cache[refname] = name
 		} else if ref.PkgIdx < goobj.PkgIdxSelf {

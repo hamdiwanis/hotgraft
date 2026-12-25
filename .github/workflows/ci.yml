@@ -37,7 +37,7 @@ jobs:
           go-version: ${{ matrix.go }}
           cache: false
       - run: go version && go env GOOS GOARCH
-      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./internal/release ./reload
+      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
       - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
         env:
@@ -108,7 +108,7 @@ jobs:
       - name: tables match the candidate
         run: go run ./internal/goloader/toolchain/gen -check -goroot "$(go env GOROOT)"
       - if: ${{ !cancelled() }}
-        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./internal/release ./reload
+        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
       - if: ${{ !cancelled() }}
         run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - if: ${{ !cancelled() }}
@@ -150,6 +150,12 @@ jobs:
       - run: go version && go test -count=1 -timeout 30m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
+
+      - name: an hgo built with an older Go than the program's
+        run: |
+          go build -o "$RUNNER_TEMP/older/hgo" ./cmd/hgo
+          export HOTGRAFT_E2E_HGO=$RUNNER_TEMP/older/hgo
+          GOTOOLCHAIN=go1.27.5 go test -count=1 -tags e2e -run 'TestServer|TestPackages|TestRecover|TestLeftOutMap' -v ./e2e
 
   # The command the docs give for containers, with hgo from this checkout.
   container:

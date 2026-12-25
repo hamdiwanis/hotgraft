@@ -30,6 +30,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - Editing a function that `go:linkname` gives to another package patches it. It was ignored.
 - Changing the size of an array parameter through a constant, or a parameter's type through an alias, restarts. Callers that were running passed the old arguments to the new body, which read garbage.
 - The command the docs give for containers works for a module in a git repository: it failed on Linux with `error obtaining VCS status`. CI runs it now.
+- hgo works with programs of a newer Go version than it was built with itself. After an upgrade of Go it could stop with `index out of range` at a patch until it was installed again.
 
 ## v0.5.0 — 2026-12-23
 
