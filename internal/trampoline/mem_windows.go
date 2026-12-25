@@ -15,6 +15,12 @@ var (
 
 const pageExecuteReadWrite = 0x40
 
+// flush makes the code at addr visible to every core. Tests replace it.
+var flush = func(addr uintptr, n int) {
+	proc, _, _ := procGetCurrentProcess.Call()
+	procFlushInstructionCache.Call(proc, addr, uintptr(n))
+}
+
 // writeCode makes the pages that ws are in writable (they stay executable),
 // writes them with the world stopped, restores the old protection and flushes
 // the instruction cache. After an error, done tells which were written.
@@ -28,6 +34,10 @@ const pageExecuteReadWrite = 0x40
 // instruction may be swapped under a running core; a core that still has the
 // old instruction cached until the flush runs the old function, which stays
 // valid.
+//
+// That does not go for a thunk: as soon as a jump leads to it, an arm64 core may
+// run it, and without a flush that is what the memory held before. So thunks are
+// written and flushed first, which needs no stop: nothing leads to them yet.
 func writeCode(ws []*write) (string, error) {
 	ps := pagesOf(ws, 4096)
 	olds := make([]uint32, len(ps))
@@ -47,12 +57,17 @@ func writeCode(ws []*write) (string, error) {
 			return "", fmt.Errorf("trampoline: VirtualProtect rwx: %w", err)
 		}
 	}
+	for _, w := range ws {
+		if w.want == nil {
+			storeAll([]*write{w})
+			flush(w.addr, len(w.b))
+		}
+	}
 	werr := whenQuiet(ws, func() verdict { return storeAll(ws) })
 
 	err := restore(len(ps))
-	proc, _, _ := procGetCurrentProcess.Call()
 	for _, w := range ws {
-		procFlushInstructionCache.Call(proc, w.addr, uintptr(len(w.b)))
+		flush(w.addr, len(w.b))
 	}
 	if werr != nil {
 		return "", werr
