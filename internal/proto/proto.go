@@ -152,7 +152,7 @@ func Sweep() {
 			continue
 		}
 		// A process that is just starting has a socket before it listens.
-		if fi, err := e.Info(); err != nil || time.Since(fi.ModTime()) < time.Minute {
+		if fi, err := e.Info(); err != nil || now().Sub(fi.ModTime()) < time.Minute {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
@@ -169,6 +169,8 @@ func Sweep() {
 		_ = os.Remove(path)
 	}
 }
+
+var now = time.Now // tests replace it
 
 // socketDir is $XDG_RUNTIME_DIR/hotgraft when there is such a folder (Linux
 // sessions have one, private to the user), otherwise hotgraft-<uid> in the

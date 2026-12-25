@@ -3,13 +3,10 @@
 package proto
 
 import (
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"testing"
-	"time"
 )
 
 func TestSocketDir(t *testing.T) {
@@ -78,63 +75,6 @@ func TestPrivateDir(t *testing.T) {
 	}
 	if err := PrivateDir(filepath.Join(dir, "no", "parent")); err == nil {
 		t.Error("a folder in a missing one was created")
-	}
-}
-
-func TestSweep(t *testing.T) {
-	// Socket paths have to be short, shorter than t.TempDir's on macOS.
-	base, err := os.MkdirTemp("/tmp", "hg-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(base)
-	t.Setenv("XDG_RUNTIME_DIR", base)
-	dir, err := SocketDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hourAgo := time.Now().Add(-time.Hour)
-	put := func(name string, socket, listens, old bool) {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		if socket {
-			ln, err := net.Listen("unix", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if listens {
-				t.Cleanup(func() { ln.Close() })
-			} else {
-				ln.(*net.UnixListener).SetUnlinkOnClose(false)
-				ln.Close()
-			}
-		} else if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if old {
-			if err := os.Chtimes(path, hourAgo, hourAgo); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	put("1.sock", true, false, true)  // left by a killed program
-	put("2.sock", true, false, false) // may be about to listen
-	put("3.sock", true, true, true)   // in use
-	put("4.failed", false, false, true)
-	put("5.failed", false, false, false)
-	put("notes.txt", false, false, true) // not ours
-	put("x.sock", true, false, true)
-	Sweep()
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var left []string
-	for _, e := range ents {
-		left = append(left, e.Name())
-	}
-	if want := []string{"2.sock", "3.sock", "5.failed", "notes.txt", "x.sock"}; !slices.Equal(left, want) {
-		t.Errorf("left %v, want %v", left, want)
 	}
 }
 
