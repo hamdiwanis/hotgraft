@@ -205,7 +205,7 @@ A function you delete stays in the process, since something may still call it. I
 
 ## Line numbers
 
-Patched functions have the line numbers of the file as you saved it. A function that didn't change isn't patched, also when lines were added or removed above it: in stack traces, logs and debuggers it keeps the line numbers it was compiled with, until it is patched itself or the program restarts. The function's name is always right.
+Patched functions have the line numbers of the file as you saved it. A function that didn't change isn't patched, also when lines were added or removed above it: in stack traces, logs and debuggers it keeps the line numbers it was compiled with, until it is patched itself or the program restarts. The function's name is always right. With [`hgo run -debug`](debugging.md) on Linux, a debugger shows the lines of the file.
 
 ## What isn't watched
 

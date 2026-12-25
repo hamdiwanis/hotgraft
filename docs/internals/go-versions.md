@@ -13,6 +13,8 @@ What the go command and the compiler say about a build can change too. Go 1.28 d
 - `go list -export` no longer names the compiled packages the linker reads, only files with type information. With Go 1.28 hgo takes the list from `go build -n`, which prints what it would link, for a made-up main package that exists only in an overlay. Up to Go 1.27 it asks `go list -export`.
 - The compiler leaves the functions that compare and hash values out of a type's descriptor in packages that only allocate the type, and marks the descriptor as weak. The loader prefers a full descriptor, as the linker does, and never shares a weak one with later patches.
 
+The debug information in the objects changes as well: DWARF 5 since Go 1.25, or DWARF 4 with `GOEXPERIMENT=nodwarf5`, and each release may number its entries in another way. `internal/debuginfo` reads that numbering from the program's file, where the linker wrote it down. It runs in hgo, which can be built with another release than the program, so it can't use the tables of the loader. It goes by numbers that have been the same in every release, and has one of its own for each: where the types begin in the list of built-in things (`firstBuiltinType`).
+
 The runtime's internal layout (module data, function tables) also moves between releases, and the loader writes those structures when it registers new code.
 
 ## How support is built
@@ -33,10 +35,13 @@ go run ./internal/goloader/toolchain/gen -check -goroot "$(go1.N.P env GOROOT)"
 
 The same works for a release candidate (`go1.NrcM`). When the release ships, run `gen` again: it can differ from the candidate.
 
+`TestReleases` in `internal/debuginfo` fails with the new release until it has an entry in `firstBuiltinType`, and tells if a number it relies on changed. Without the entry, `hgo run -debug` says that debuggers won't see patched code.
+
 If `-check` reports shared files that changed, read the diff. A new object format or a new field also needs `-shared`. Then add the version to the CI matrix and run the end-to-end suite with it:
 
 ```sh
 GO=go1.N.P go test -timeout 30m -tags e2e -v ./e2e
+GO=/path/to/go1.N.P/bin/go go test ./internal/debuginfo
 ```
 
 Two CI jobs show early that a new version needs work. `release-candidate` runs all tests with the newest Go release candidate, if there is one. `toolchain-drift` compares the newest Go release with its tables and the shared files.

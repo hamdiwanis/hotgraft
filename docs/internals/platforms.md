@@ -57,7 +57,11 @@ Everywhere, loaded code goes into the [code pool](memory-and-safety.md#the-code-
 
 ## Debuggers
 
-The agent sees a debugger's breakpoints by reading its own code, which works alike everywhere. The write that could overwrite one compares it once more, except on macOS on arm64, where a whole page is swapped and a gap of a few microseconds is left. `hgo` looks for an attached debugger when the agent doesn't answer: `TracerPid` in `/proc/PID/status` on Linux, the `P_TRACED` flag that `sysctl kern.proc.pid` reports on macOS, and `CheckRemoteDebuggerPresent` on Windows. The end-to-end test with Delve has run on Linux amd64 only.
+The agent sees a debugger's breakpoints by reading its own code, which works alike everywhere. The write that could overwrite one compares it once more, except on macOS on arm64, where a whole page is swapped and a gap of a few microseconds is left. `hgo` looks for an attached debugger when the agent doesn't answer: `TracerPid` in `/proc/PID/status` on Linux, the `P_TRACED` flag that `sysctl kern.proc.pid` reports on macOS, and `CheckRemoteDebuggerPresent` on Windows. The end-to-end tests with Delve have run on Linux amd64 only.
+
+[Debug information for patched functions](how-it-works.md#debug-information) is for Linux only. On arm64 the files are compared with the linker's, but no debugger has read them yet.
+
+macOS and Windows would need a change in Delve first: version 1.28.0 reads the debug information of loaded libraries on Linux only. On macOS it asks `debugserver` for the list of images just to find the program's own file, and on Windows it closes the handle of each DLL that the system reports. If it read them, hgo could write the same debug information into a Mach-O or PE file, and what is left is to have it reported: by dyld (`dyld_all_image_infos`), or by Windows when the program loads a DLL. Changing the file of the running program is no way around that, since Delve reads it only once.
 
 ## Adding a platform
 

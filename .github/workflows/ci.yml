@@ -37,10 +37,10 @@ jobs:
           go-version: ${{ matrix.go }}
           cache: false
       - run: go version && go env GOOS GOARCH
-      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
+      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
       - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
-      # TestDebugger needs Delve, and the right to attach to a program that is
-      # not its child.
+      # Some of the TestDebug... need Delve, and the right to attach to a
+      # program that is not its child.
       - if: matrix.os == 'ubuntu-latest' && matrix.go == '1.27.x'
         run: |
           go install github.com/go-delve/delve/cmd/dlv@v1.28.0
@@ -61,7 +61,7 @@ jobs:
           cache: false
       - name: gofmt (hotgraft's own code)
         run: |
-          out=$(gofmt -l agent cmd e2e examples internal/archives internal/build internal/diff internal/onpatch internal/proto internal/release internal/testprog internal/trampoline reload source.go)
+          out=$(gofmt -l agent cmd e2e examples internal/archives internal/build internal/debuginfo internal/diff internal/onpatch internal/proto internal/release internal/testprog internal/trampoline reload source.go)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       # unsafeptr is off: the loader and trampoline turn addresses into
       # pointers on purpose.
@@ -135,7 +135,7 @@ jobs:
       - name: tables match the candidate
         run: go run ./internal/goloader/toolchain/gen -check -goroot "$(go env GOROOT)"
       - if: ${{ !cancelled() }}
-        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
+        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
       - if: ${{ !cancelled() }}
         run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - if: ${{ !cancelled() }}

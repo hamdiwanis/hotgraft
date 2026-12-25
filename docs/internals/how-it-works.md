@@ -120,6 +120,21 @@ A breakpoint further into the old function does no harm.
 
 One that is set after the patch is out of the agent's hands, so on amd64 the jump keeps clear of the usual places. The start of most functions is their stack check, where debuggers don't put breakpoints. A small function that calls nothing has none; it sets up its frame (`PUSHQ BP`, `MOVQ SP, BP`, `SUBQ $24, SP`), and a breakpoint on the function goes behind the first or second of these instructions. There the jump goes behind the frame, to a few instructions that take it down again and jump on to the new version. The instruction it replaces is nearly always longer than the jump, so no breakpoint can be inside it. What remains are small functions without even a frame: a breakpoint on their second line can be in the middle of the jump ([what to do](../guide/debugging.md#functions-without-a-frame)). On arm64 the jump is one instruction, as a breakpoint is.
 
+### Debug information
+
+With `hgo run -debug` on Linux, a debugger sees patched functions. The compiler writes debug information (DWARF) into every object, also into those of patches, and `cmd/link` puts it together for a program. For patches hgo does that, in `internal/debuginfo`: it copies what the compiler wrote about each function, fills in the addresses where the agent loaded it, and writes an ELF file that has nothing but debug sections. The types come from the program's own debug information, or from the type descriptor in the object if the program did not have them. The agent only says where it put things. It stays small, and whatever goes wrong with the files goes wrong in hgo.
+
+**How the debugger finds the files.** Delve looks for shared libraries as every debugger does: the `.dynamic` section of the program's file leads to a list (`r_debug` and `link_map` of `<link.h>`) that the dynamic linker keeps in the program's memory. Delve reads it when it attaches, and whenever the program stops. A static Go program has neither. So the agent keeps a list of its own, in the same form, and after the build hgo changes the *section headers* of the program's file: `.dynamic` is where the agent's variable is. The system and the dynamic linker go by the program headers, and never notice. In a program that is linked dynamically, the entries of the dynamic linker follow after hgo's, so libc is still there. The list changes with one atomic store, so a debugger that stops the program in the middle finds the old list or the new one.
+
+**What is in them.** The debug information of a running program's file can't change, and Delve would go on to find the old lines there. So before the program starts, hgo moves the debug information of its own packages to a file that is on the list from the start. (In the program's file these units get another abbreviation, under which they have no content. Nothing moves, and dependencies stay as they are.) After that there are two cases:
+
+- **No debugger is attached.** hgo replaces the list. The packages that changed are described anew as a whole, from the newest objects, as if the linker had put the code where it is. A function that is not patched, but moved in the file, gets its new lines that way. The old code of a patched function is described as `NAME·replaced`: without lines, and with the address of the new code as its *trampoline*, which is how DWARF calls code that only leads somewhere else. Delve sets no breakpoint by line there, and steps through it.
+- **A debugger is attached.** Delve keeps every file that it has read, so hgo can only add some. For an address that several functions cover, Delve takes the one that starts first. So a new description of code that it knows already starts one byte earlier than the last, with a name that differs by an invisible character: Delve refuses to set a breakpoint twice at one address. What this can't take back is in [the guide](../guide/debugging.md#save-while-debugging). hgo knows from `TracerPid` in `/proc/PID/status` that the debugger is gone, and replaces the list then.
+
+**Old code has to be known for what it is.** After each patch hgo knows, for every copy of a function in the program and in the pool, which object it is from. If the code there is the same as in the newest object, apart from what the compiler numbers, it gets the newest lines. If not, it is `·replaced`, and the debugger shows nothing.
+
+If the files can't be made, hgo hides the packages that changed instead, and says so. The patch doesn't wait for any of this: it is live before hgo begins. All this reads what the compiler and the linker wrote for themselves, so a mistake can be a panic. hgo catches it, since it would end the program too. It empties the list then, which hides all of the program's own packages from debuggers that attach later, and leaves it at that until the program restarts.
+
 ## Where things live
 
 | Path | Role |
@@ -130,6 +145,7 @@ One that is set after the patch is out of the agent's hands, so on amd64 the jum
 | `internal/build` | Package compiles, what `go list` says about packages, embed and language settings. |
 | `internal/diff` | Object diff, closure matching and the "needs restart" rules. |
 | `internal/trampoline` | Writing the jump on each platform. |
+| `internal/debuginfo` | Debug information for loaded code, for `hgo run -debug`. |
 | `internal/goloader` | The modified loader, with a generated slice of the Go toolchain's object reader. |
 | `internal/testprog` | Code for the agent's tests to patch. |
 | `e2e` | End-to-end tests: real programs, real edits. |

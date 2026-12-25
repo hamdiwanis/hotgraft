@@ -11,7 +11,7 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | Flag | Default | Meaning |
 |---|---|---|
 | `-go CMD` | `go` | Go command to build and patch with. Use it to pick a toolchain, e.g. `-go go1.26.12`. |
-| `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable ([Debugging](debugging.md)). `-gcflags='all=-N -l'` is the same. |
+| `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable, and on Linux show patched functions to Delve ([Debugging](debugging.md)). `-gcflags='all=-N -l'` is the same. |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
 | `-on-patch CMD` | | Shell command to run after each save that is live. See [below](#on-patch). |
 | `-json` | | Write [events](#json) to standard output, one JSON object per line. The program's standard output goes to standard error. |
