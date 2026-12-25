@@ -53,31 +53,31 @@ func broken2(x int) int { return x + 200 }
 func TestRedirectBreakpoint(t *testing.T) {
 	readProgram(t)
 	from := funcAddr(broken)
+	at := from + uintptr(originalOf(from).at)
 	n := len(jumpTo(from, funcAddr(broken2)))
 	bp := trap()
 	refused := func(what string, off int) {
 		t.Helper()
-		was := bytes.Clone(code(from, n+len(bp)))
+		was := bytes.Clone(code(at, n+len(bp)))
 		if _, err := Redirect(broken, broken2); !errors.Is(err, ErrBreakpoint) {
 			t.Fatalf("%s at %d: got %v, want ErrBreakpoint", what, off, err)
 		}
 		if !Breakpoint(from) {
 			t.Fatalf("%s at %d: not reported", what, off)
 		}
-		if now := code(from, n+len(bp)); !bytes.Equal(now, was) {
+		if now := code(at, n+len(bp)); !bytes.Equal(now, was) {
 			t.Fatalf("%s at %d: the code changed from % x to % x", what, off, was, now)
 		}
 	}
-	// The first is set before hotgraft looked at the function at all.
 	for off := 0; off < n; off += len(bp) {
-		old := overwrite(t, from+uintptr(off), bp)
+		old := overwrite(t, at+uintptr(off), bp)
 		refused("breakpoint", off)
-		overwrite(t, from+uintptr(off), old)
+		overwrite(t, at+uintptr(off), old)
 	}
 	if Breakpoint(from) {
 		t.Error("a breakpoint is reported that was cleared")
 	}
-	overwrite(t, from+uintptr(n), overwrite(t, from+uintptr(n), bp)) // behind the jump: no matter
+	overwrite(t, at+uintptr(n), overwrite(t, at+uintptr(n), bp)) // behind the jump: no matter
 	p, err := Redirect(broken, broken2)
 	if err != nil {
 		t.Fatal(err)
@@ -87,12 +87,12 @@ func TestRedirectBreakpoint(t *testing.T) {
 	}
 
 	// One on the jump itself: the debugger puts its first byte back.
-	old := overwrite(t, from, bp)
+	old := overwrite(t, at, bp)
 	refused("breakpoint on the jump", 0)
 	if err := p.Undo(); !errors.Is(err, ErrBreakpoint) {
 		t.Fatalf("undo: got %v, want ErrBreakpoint", err)
 	}
-	overwrite(t, from, old)
+	overwrite(t, at, old)
 	if err := p.Undo(); err != nil {
 		t.Fatal(err)
 	}
@@ -101,11 +101,54 @@ func TestRedirectBreakpoint(t *testing.T) {
 	}
 
 	// Something else than a breakpoint is not reported as one.
-	old = overwrite(t, from, []byte{0x90, 0x90, 0x90, 0x90})
+	old = overwrite(t, at, []byte{0x90, 0x90, 0x90, 0x90})
 	if _, err := Redirect(broken, broken2); !errors.Is(err, errChanged) || Breakpoint(from) {
 		t.Errorf("changed code: got %v, breakpoint %v", err, Breakpoint(from))
 	}
-	overwrite(t, from, old)
+	overwrite(t, at, old)
+}
+
+//go:noinline
+func framedBroken(c *counter, k int) int {
+	a := [3]int{1, 2, 3}
+	return a[k%3] + c.n
+}
+
+// The jump keeps clear of where debuggers put the breakpoint of a function
+// without a stack check: behind the first or second instruction of its frame.
+// So it does no harm there, whether it is set before the patch or after it.
+func TestRedirectBehindFrame(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("the jump is a single instruction")
+	}
+	readProgram(t)
+	from := funcAddr(framedBroken)
+	c := &counter{n: 100}
+	for _, off := range []uintptr{0, 1, 4} {
+		for _, after := range []bool{false, true} {
+			var old []byte
+			if !after {
+				old = overwrite(t, from+off, trap())
+			}
+			p, err := Redirect(framedBroken, framed2)
+			if err != nil {
+				t.Fatalf("breakpoint at %d: %v", off, err)
+			}
+			if after {
+				old = overwrite(t, from+off, trap())
+			}
+			overwrite(t, from+off, old)
+			if r := framedBroken(c, 3); r != 140 {
+				t.Fatalf("breakpoint at %d: got %d after the redirect, want 140", off, r)
+			}
+			if err := p.Undo(); err != nil {
+				t.Fatalf("breakpoint at %d: undo: %v", off, err)
+			}
+			if r := framedBroken(c, 3); r != 101 {
+				t.Fatalf("breakpoint at %d: got %d after undoing it, want 101", off, r)
+			}
+		}
+	}
 }
 
 //go:noinline
@@ -122,7 +165,8 @@ func TestRedirectAllBreakpoint(t *testing.T) {
 	}
 	results := func() [2]int { return [2]int{broken(1), broken3(1)} }
 	js := []Jump{{a, to}, {c, funcAddr(readsArg)}, {b, to}}
-	for _, at := range []uintptr{b, a} {
+	for _, from := range []uintptr{b, a} {
+		at := from + uintptr(originalOf(from).at)
 		old := overwrite(t, at, trap())
 		var was [][]byte
 		for _, j := range js {
@@ -131,8 +175,8 @@ func TestRedirectAllBreakpoint(t *testing.T) {
 		o := *originalOf(c)
 		ps, err := RedirectAll(js)
 		var je *JumpError
-		if ps != nil || !errors.Is(err, ErrBreakpoint) || errors.Is(err, ErrNotUndone) || !errors.As(err, &je) || je.From != at {
-			t.Errorf("got %v, %v, want ErrBreakpoint in %#x", ps, err, at)
+		if ps != nil || !errors.Is(err, ErrBreakpoint) || errors.Is(err, ErrNotUndone) || !errors.As(err, &je) || je.From != from {
+			t.Errorf("got %v, %v, want ErrBreakpoint in %#x", ps, err, from)
 		}
 		for i, j := range js {
 			if now := code(j.From, 32); !bytes.Equal(now, was[i]) {
@@ -183,13 +227,14 @@ func TestRedirectAllBreakpointLate(t *testing.T) {
 	defer close(ch)
 	waitUntilIn("park")
 
-	old := bytes.Clone(code(b, len(trap())))
+	bp := b + uintptr(o.at)
+	old := bytes.Clone(code(bp, len(trap())))
 	set := make(chan error)
 	go func() {
 		for broken(1) != 201 { // the first redirect
 			runtime.Gosched()
 		}
-		_, err := mem.WriteAt(trap(), int64(b))
+		_, err := mem.WriteAt(trap(), int64(bp))
 		set <- err
 	}()
 	ps, err := RedirectAll([]Jump{{a, to}, {b, to}})
@@ -203,10 +248,10 @@ func TestRedirectAllBreakpointLate(t *testing.T) {
 	if r := broken(1); r != 4 {
 		t.Errorf("the first redirect is still there: got %d, want 4", r)
 	}
-	if !bytes.Equal(code(b, len(trap())), trap()) {
+	if !bytes.Equal(code(bp, len(trap())), trap()) {
 		t.Error("the breakpoint was overwritten")
 	}
-	overwrite(t, b, old)
+	overwrite(t, bp, old)
 }
 
 // Code is replaced only if it is what it should be, whatever word it is in, and

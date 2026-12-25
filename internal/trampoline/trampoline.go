@@ -16,13 +16,14 @@ import (
 // Patch is an applied redirect. Undo restores the original bytes.
 type Patch struct {
 	from, to uintptr
+	at       uintptr // where the jump is, in from
 	orig     []byte
 	mode     string
 }
 
 // Info describes the patch: addresses and how the code page was written.
 func (p *Patch) Info() string {
-	return fmt.Sprintf("%#x -> %#x, %d bytes, %s", p.from, p.to, len(p.orig), p.mode)
+	return fmt.Sprintf("%#x -> %#x, %d bytes, %s", p.at, p.to, len(p.orig), p.mode)
 }
 
 // Redirect makes every call to from run to instead. from and to must be
@@ -38,16 +39,20 @@ func Redirect(from, to any) (*Patch, error) {
 	return RedirectAddr(fv.Pointer(), tv.Pointer())
 }
 
-// check reports whether the jump jmp can be written at from.
-func check(from uintptr, jmp []byte) error {
+// check reports whether a jump to to can be written into the function at from.
+func check(from, to uintptr) error {
 	if !isEntry(from) {
 		return fmt.Errorf("trampoline: %#x is not a function entry", from)
 	}
 	o := originalOf(from)
-	if len(o.code) < len(jmp) {
-		return fmt.Errorf("trampoline: the function is shorter than the %d-byte jump", len(jmp))
+	n := len(jumpTo(from, to))
+	if o.undo != nil {
+		n = len(jumpTo(from, from)) // to a thunk nearby
 	}
-	return look(from, o.head[:len(jmp)]).err()
+	if len(o.code) < o.at+n {
+		return fmt.Errorf("trampoline: the function is shorter than the %d-byte jump", n)
+	}
+	return look(from+uintptr(o.at), o.head[o.at:][:n]).err()
 }
 
 // Jump is a redirect for RedirectAll.
@@ -81,17 +86,28 @@ func RedirectAll(js []Jump) ([]*Patch, error) {
 	defer mu.Unlock()
 	fail := func(from uintptr, err error) ([]*Patch, error) { return nil, &JumpError{from, err} }
 
+	for _, j := range js {
+		if j.From == 0 || j.To == 0 {
+			return nil, errors.New("trampoline: nil code address")
+		}
+		if err := check(j.From, j.To); err != nil {
+			return fail(j.From, err)
+		}
+	}
 	ps := make([]*Patch, len(js))
 	// The functions to redirect, each once.
 	var fs []*Patch
 	var ws []*write
 	var olds []*original
 	var stubs []*stubWrite
+	var frames []*write // the thunks of jumps behind a frame (frame_amd64.go)
+	type frame struct {
+		undo string
+		to   uintptr
+	}
+	thunkOf := map[frame]uintptr{} // copies of a function share one
 	byFrom := map[uintptr]*Patch{}
 	for i, j := range js {
-		if j.From == 0 || j.To == 0 {
-			return nil, errors.New("trampoline: nil code address")
-		}
 		if p := byFrom[j.From]; p != nil {
 			if p.to != j.To {
 				return fail(j.From, errors.New("trampoline: redirected to two functions at once"))
@@ -99,21 +115,30 @@ func RedirectAll(js []Jump) ([]*Patch, error) {
 			ps[i] = p
 			continue
 		}
-		jmp := jumpTo(j.From, j.To)
-		if err := check(j.From, jmp); err != nil {
-			return fail(j.From, err)
-		}
 		o := originalOf(j.From)
+		at, to := j.From+uintptr(o.at), j.To
+		if o.undo != nil {
+			f := frame{string(o.undo), j.To}
+			if thunkOf[f] == 0 {
+				space, err := thunkSpace()
+				if err != nil {
+					return fail(j.From, err)
+				}
+				thunk := append([]byte(nil), o.undo...)
+				frames = append(frames, useThunk(append(thunk, jumpTo(space+uintptr(len(thunk)), j.To)...)))
+				thunkOf[f] = space
+			}
+			to = thunkOf[f]
+		}
+		jmp := jumpTo(at, to)
+		if o.undo != nil && len(jmp) != len(jumpTo(at, at)) {
+			return fail(j.From, errors.New("trampoline: the thunk is too far away"))
+		}
 		if o.moved > 0 && len(jmp) > o.moved {
 			return fail(j.From, errors.New("trampoline: the new version is too far away for a second redirect"))
 		}
-		now := o.head[:len(jmp)]
-		w := &write{addr: j.From, b: jmp, want: now}
-		if !o.hasStub && o.loop < len(jmp) {
-			w.g.lo, w.g.hi = j.From, j.From+uintptr(len(o.code))
-		} else if covers(o.head, len(jmp)) {
-			w.g.lo, w.g.hi = j.From, j.From+uintptr(len(jmp))
-		}
+		now := o.head[o.at:][:len(jmp)]
+		w := &write{addr: at, b: jmp, want: now, g: o.guard(j.From, len(jmp))}
 		// A second redirect needs this too: a goroutine may be in the stub
 		// since before the first.
 		if o.moved == 0 && o.hasStub && needsMore(o.stub, j.To) {
@@ -122,7 +147,7 @@ func RedirectAll(js []Jump) ([]*Patch, error) {
 				stubs = append(stubs, r)
 			}
 		}
-		p := &Patch{from: j.From, to: j.To, orig: append([]byte(nil), now...)}
+		p := &Patch{from: j.From, to: j.To, at: at, orig: append([]byte(nil), now...)}
 		ps[i], byFrom[j.From] = p, p
 		fs, ws, olds = append(fs, p), append(ws, w), append(olds, o)
 	}
@@ -133,7 +158,7 @@ func RedirectAll(js []Jump) ([]*Patch, error) {
 			ws[i].g.slo, ws[i].g.shi = 0, 0
 		}
 	}
-	mode, err := redirectCode(ws)
+	mode, err := redirectCode(append(frames, ws...))
 	if err != nil {
 		var written []*Patch
 		at := -1 // which was in the way
@@ -168,12 +193,12 @@ func undo(ps []*Patch) error {
 	}
 	ws := make([]*write, len(ps))
 	for i, p := range ps {
-		ws[i] = &write{addr: p.from, b: p.orig, want: originalOf(p.from).head[:len(p.orig)]}
+		ws[i] = &write{addr: p.at, b: p.orig, want: originalOf(p.from).head[p.at-p.from:][:len(p.orig)]}
 		// Only arm64's far jump spans instructions a goroutine can stop
 		// between. One in from's stub does no harm: it goes back to the code
 		// it came from.
 		if runtime.GOARCH == "arm64" && len(p.orig) > 4 {
-			ws[i].g.lo, ws[i].g.hi = p.from, p.from+uintptr(len(p.orig))
+			ws[i].g.lo, ws[i].g.hi = p.at, p.at+uintptr(len(p.orig))
 		}
 	}
 	_, err := redirectCode(ws)

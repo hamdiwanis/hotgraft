@@ -26,6 +26,33 @@ var (
 	thunks []byte     // what is left of the current page of thunks
 )
 
+// thunkSpace returns where the next thunk goes. There is enough space for any.
+func thunkSpace() (uintptr, error) {
+	const page, most = 16 << 10, 512
+	if len(thunks) < most {
+		p, err := mmap.Mmap(page)
+		if err != nil {
+			return 0, err
+		}
+		for i := range p {
+			p[i] = 0xCC
+		}
+		mmap.MakeThreadJITCodeExecutable(addrOf(p), len(p))
+		thunks = p
+	}
+	return addrOf(thunks), nil
+}
+
+// useThunk takes the space for thunk, and returns the write that puts it there.
+// No goroutine is ever in the way of one, and nothing leads to it before the
+// writes after it are made.
+func useThunk(thunk []byte) *write {
+	const align = 16
+	w := &write{addr: addrOf(thunks), b: thunk}
+	thunks = thunks[(len(thunk)+align-1)&^(align-1):]
+	return w
+}
+
 // stubWrite is a change to an old function's stub that writeStubs is to make.
 type stubWrite struct {
 	o           *original
@@ -42,26 +69,16 @@ func reroute(entry uintptr, o *original, n int) *stubWrite {
 		// a stub with reloads never lacks one.
 		return nil
 	}
-	const page, align = 16 << 10, 16
-	if len(thunks) < 512 {
-		p, err := mmap.Mmap(page)
-		if err != nil {
-			return nil
-		}
-		for i := range p {
-			p[i] = 0xCC
-		}
-		mmap.MakeThreadJITCodeExecutable(addrOf(p), len(p))
-		thunks = p
-	}
-	at := addrOf(thunks)
-	thunk, from, jump, moved := makeThunk(entry, o, n, at)
-	if moved == 0 || len(thunk) > len(thunks) {
+	at, err := thunkSpace()
+	if err != nil {
 		return nil
 	}
-	thunks = thunks[(len(thunk)+align-1)&^(align-1):]
+	thunk, from, jump, moved := makeThunk(entry, o, n, at)
+	if moved == 0 {
+		return nil
+	}
 	old := o.code[from-entry:]
-	r := &stubWrite{o: o, moved: moved, thunk: &write{addr: at, b: thunk}, jump: &write{addr: from, b: jump, want: old[:len(jump)]}}
+	r := &stubWrite{o: o, moved: moved, thunk: useThunk(thunk), jump: &write{addr: from, b: jump, want: old[:len(jump)]}}
 	if covers(old, len(jump)) {
 		r.jump.g.lo, r.jump.g.hi = from, from+uintptr(len(jump))
 	}
@@ -74,8 +91,7 @@ func writeStubs(rs []*stubWrite) {
 	if len(rs) == 0 {
 		return
 	}
-	// No goroutine is ever in the way of a thunk, so all are written before
-	// the first jump to one is.
+	// All thunks are written before the first jump to one is.
 	var ts, js []*write
 	for _, r := range rs {
 		ts, js = append(ts, r.thunk), append(js, r.jump)

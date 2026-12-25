@@ -82,6 +82,65 @@ func TestRedirectLeafUnderLoad(t *testing.T) {
 	}
 }
 
+// framed is a leaf with local variables: no stack check, but a frame.
+//
+//go:noinline
+func framed(c *counter, k int) int {
+	a := [3]int{1, 2, 3}
+	return a[k%3] + c.n
+}
+
+//go:noinline
+func framed2(c *counter, k int) int {
+	a := [4]int{10, 20, 30, 40}
+	return a[k%4] + c.n
+}
+
+// TestRedirectFramedUnderLoad is TestRedirectLeafUnderLoad for a function
+// whose jump goes behind its frame (frame_amd64.go), with the GC walking the
+// stacks of goroutines stopped before and after it.
+func TestRedirectFramedUnderLoad(t *testing.T) {
+	if at := originalOf(funcAddr(framed)).at; at == 0 && runtime.GOARCH == "amd64" {
+		t.Error("the jump goes to the entry")
+	}
+	var stop atomic.Bool
+	var bad atomic.Int64
+	var wg sync.WaitGroup
+	for range max(1, min(runtime.GOMAXPROCS(0)-1, 4)) {
+		wg.Go(func() {
+			for !stop.Load() {
+				c := &counter{n: 100}
+				for i := range 1000 {
+					if r, k := framed(c, i), i%12; r != 101+k%3 && r != 110+k%4*10 {
+						bad.Store(int64(r))
+					}
+				}
+			}
+		})
+	}
+	wg.Go(func() {
+		for !stop.Load() {
+			runtime.GC()
+		}
+	})
+	defer func() { stop.Store(true); wg.Wait() }()
+	for i := range 2000 {
+		p, err := Redirect(framed, framed2)
+		if err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		if r := framed(&counter{n: 100}, 3); r != 140 {
+			t.Fatalf("cycle %d: got %d after the redirect, want 140", i, r)
+		}
+		if err := p.Undo(); err != nil {
+			t.Fatalf("cycle %d: undo: %v", i, err)
+		}
+		if r := bad.Load(); r != 0 {
+			t.Fatalf("cycle %d: a call returned %d", i, r)
+		}
+	}
+}
+
 type state struct{ n int }
 
 //go:noinline
@@ -406,6 +465,94 @@ func TestRedirectAllBusy(t *testing.T) {
 		}
 		if r := bad.Load(); r != 0 {
 			t.Fatalf("cycle %d: a call returned %d", i, r)
+		}
+	}
+}
+
+// Copies of a function whose jump goes behind the frame share the thunk that
+// takes it down.
+func TestRedirectAllFramed(t *testing.T) {
+	js := []Jump{{funcAddr(framed), funcAddr(noFrame)}, {funcAddr(framed3), funcAddr(noFrame)}}
+	if _, err := thunkSpace(); err != nil {
+		t.Fatal(err)
+	}
+	before := len(thunks)
+	ps, err := RedirectAll(js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used := before - len(thunks); runtime.GOARCH == "amd64" && used != 16 {
+		t.Errorf("the thunks take %d bytes, want 16", used)
+	}
+	c := &counter{n: 5}
+	if a, b := framed(c, 1), framed3(c, 1); a != -5 || b != -5 {
+		t.Errorf("got %d and %d, want -5", a, b)
+	}
+	for _, p := range ps {
+		if err := p.Undo(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a, b := framed(c, 1), framed3(c, 1); a != 7 || b != 13 {
+		t.Errorf("undone: got %d and %d, want 7 and 13", a, b)
+	}
+}
+
+// framed3 has the same frame as framed.
+//
+//go:noinline
+func framed3(c *counter, k int) int {
+	a := [3]int{7, 8, 9}
+	return a[k%3] + c.n
+}
+
+//go:noinline
+func noFrame(c *counter, k int) int { return -c.n }
+
+// scanG finds the span of a PC by a binary search, for which none may overlap,
+// whichever functions are redirected together.
+func TestSpansDisjoint(t *testing.T) {
+	var ws []*write
+	kinds := map[string]int{}
+	for pc := funcAddr(runtime.GC); inFunc(runtime.FuncForPC(pc).Entry(), pc); {
+		entry := runtime.FuncForPC(pc).Entry()
+		o := originals[entry]
+		if o == nil {
+			o = newOriginal(entry)
+		}
+		if n := len(jumpTo(0, 0)); len(o.code) >= o.at+n {
+			g := o.guard(entry, n)
+			if o.hasStub {
+				g.slo, g.shi = o.stub.lo, o.stub.hi
+			}
+			ws = append(ws, &write{addr: entry, g: g})
+			switch {
+			case o.hasStub:
+				kinds["stub"]++
+			case o.at > 0:
+				kinds["behind the frame"]++
+			case g.hi > entry+uintptr(n):
+				kinds["loop"]++
+			default:
+				kinds["entry"]++
+			}
+		}
+		pc = entry + uintptr(len(o.code))
+		if runtime.FuncForPC(pc) == nil {
+			break
+		}
+	}
+	t.Log(kinds)
+	if len(kinds) < 4 && runtime.GOARCH == "amd64" {
+		t.Error("not every kind of function is there")
+	}
+	ss := spansOf(ws)
+	for i, s := range ss {
+		if s.lo > s.hi {
+			t.Fatalf("%s: the span %#x-%#x is empty", runtime.FuncForPC(s.w.addr).Name(), s.lo, s.hi)
+		}
+		if i > 0 && ss[i-1].hi >= s.lo {
+			t.Fatalf("the spans of %s and %s overlap", runtime.FuncForPC(ss[i-1].w.addr).Name(), runtime.FuncForPC(s.w.addr).Name())
 		}
 	}
 }

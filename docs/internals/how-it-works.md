@@ -70,7 +70,7 @@ Code goes into a **code pool**, a 48 MiB region reserved inside the program's ow
 
 ## 5. Redirect
 
-The first instruction of each old function is overwritten with a jump to the new one: a 4-byte `B` on arm64, a 5-byte `JMP` on amd64. Callers keep calling the old address and land in the new code. Copies of the function that earlier patches loaded are redirected too, all in one stop of the world.
+The first instruction of each old function is overwritten with a jump to the new one: a 4-byte `B` on arm64, a 5-byte `JMP` on amd64 (for some functions it goes [a little further in](#breakpoints)). Callers keep calling the old address and land in the new code. Copies of the function that earlier patches loaded are redirected too, all in one stop of the world.
 
 How the jump is written safely, while other goroutines may be running the old function, depends on the CPU and OS:
 
@@ -100,6 +100,8 @@ So the agent knows what the bytes it replaces must be: those in the program's fi
 Stopping the world does not stop a debugger, which is another process. So the write itself is a compare-and-swap: a breakpoint that is set after the last look is seen by the instruction that would overwrite it. The jumps written until then are taken back. On macOS on arm64, where a whole page is swapped, that is not possible: a breakpoint that is set in the few microseconds between the last look and the swap is lost.
 
 A breakpoint further into the old function does no harm.
+
+One that is set after the patch is out of the agent's hands, so on amd64 the jump keeps clear of the usual places. The start of most functions is their stack check, where debuggers don't put breakpoints. A small function that calls nothing has none; it sets up its frame (`PUSHQ BP`, `MOVQ SP, BP`, `SUBQ $24, SP`), and a breakpoint on the function goes behind the first or second of these instructions. There the jump goes behind the frame, to a few instructions that take it down again and jump on to the new version. The instruction it replaces is nearly always longer than the jump, so no breakpoint can be inside it. What remains are small functions without even a frame: a breakpoint on their second line can be in the middle of the jump ([what to do](../guide/debugging.md#functions-without-a-frame)). On arm64 the jump is one instruction, as a breakpoint is.
 
 ## Where things live
 

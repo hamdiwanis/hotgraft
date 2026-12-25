@@ -32,28 +32,41 @@ func covers(b []byte, n int) bool {
 //
 // A goroutine in it comes back to the start, wherever it is stopped now.
 func findLoop(b []byte) int {
-	start, calls, lowest := false, false, math.MaxInt
-	for off := 0; ; {
-		inst, ok := decodeAt(b, uintptr(off))
-		if !ok {
-			break
+	start, lowest := false, math.MaxInt
+	calls, _ := branches(b, func(to int) {
+		start = start || to == 0
+		if to > 0 {
+			lowest = min(lowest, to)
 		}
-		off += inst.Len
-		if inst.Op == x86asm.CALL {
-			calls = true
-		} else if rel, ok := inst.Args[0].(x86asm.Rel); ok {
-			switch to := off + int(rel); {
-			case to == 0:
-				start = true
-			case to > 0:
-				lowest = min(lowest, to)
-			}
-		}
-	}
+	})
 	// With a call, the branch to the entry is that of a stub that findStub
 	// does not know.
 	if start && !calls {
 		return 0
 	}
 	return lowest
+}
+
+// branches calls f with where each branch in the function b leads. calls
+// reports whether b calls something, all whether those are all the branches: b
+// has none to an address in a register or a table, and nothing that can't be
+// decoded.
+func branches(b []byte, f func(to int)) (calls, all bool) {
+	for off := 0; off < len(b); {
+		inst, ok := decodeAt(b, uintptr(off))
+		if !ok {
+			return calls, false
+		}
+		off += inst.Len
+		rel, isRel := inst.Args[0].(x86asm.Rel)
+		switch {
+		case inst.Op == x86asm.CALL:
+			calls = true
+		case isRel:
+			f(off + int(rel))
+		case inst.Op == x86asm.JMP:
+			return calls, false
+		}
+	}
+	return calls, true
 }

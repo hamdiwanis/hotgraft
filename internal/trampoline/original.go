@@ -29,8 +29,10 @@ type original struct {
 	head    []byte // its first bytes as they are now, but for breakpoints
 	stub    stub
 	hasStub bool
-	loop    int // where the function's first loop starts, if it has no stub (findLoop)
-	moved   int // the stub ends in a thunk with this many bytes of the prologue
+	moved   int    // the stub ends in a thunk with this many bytes of the prologue
+	loop    int    // without a stub: where the function's first loop starts (findLoop)
+	at      int    // the jump goes to this offset
+	undo    []byte // instructions that undo those before it; nil at the entry
 }
 
 var originals = map[uintptr]*original{}
@@ -42,18 +44,36 @@ const maxPrologue = 32
 func originalOf(entry uintptr) *original {
 	o := originals[entry]
 	if o == nil {
-		o = &original{}
-		n := int(funcEnd(entry) - entry)
-		if o.code = HostCode(entry, n); o.code == nil {
-			o.code = append(o.code, code(entry, n)...)
-		}
-		o.head = append(o.head, o.code[:min(n, maxPrologue)]...)
-		if o.stub, o.hasStub = findStub(entry, o.code); !o.hasStub {
-			o.loop = findLoop(o.code)
-		}
+		o = newOriginal(entry)
 		originals[entry] = o
 	}
 	return o
+}
+
+func newOriginal(entry uintptr) *original {
+	o := &original{}
+	n := int(funcEnd(entry) - entry)
+	if o.code = HostCode(entry, n); o.code == nil {
+		o.code = append(o.code, code(entry, n)...)
+	}
+	o.head = append(o.head, o.code[:min(n, maxPrologue)]...)
+	if o.stub, o.hasStub = findStub(entry, o.code); !o.hasStub {
+		o.loop = findLoop(o.code)
+		o.at, o.undo = pastFrame(o.code)
+	}
+	return o
+}
+
+// guard lists where no goroutine may be stopped when a jump of n bytes is
+// written into the function at entry, but for its stub.
+func (o *original) guard(entry uintptr, n int) (g guard) {
+	if !o.hasStub && o.at == 0 && o.loop < n {
+		g.lo, g.hi = entry, entry+uintptr(len(o.code))
+	} else if covers(o.head[o.at:], n) {
+		g.lo = entry + uintptr(o.at)
+		g.hi = g.lo + uintptr(n)
+	}
+	return g
 }
 
 // isEntry reports whether a function starts at addr. It does not ask the
@@ -80,8 +100,10 @@ func Breakpoint(from uintptr) bool {
 	if !isEntry(from) {
 		return false
 	}
-	head := originalOf(from).head
-	return look(from, head[:min(len(jumpTo(from, from)), len(head))]) == breakpoint
+	o := originalOf(from)
+	old := o.head[o.at:]
+	near := min(len(jumpTo(from, from)), len(old))
+	return look(from+uintptr(o.at), old[:near]) == breakpoint
 }
 
 // verdict is what became of code that is to be replaced. It is a number, since
