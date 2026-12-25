@@ -270,7 +270,8 @@ func TestHgoTest(t *testing.T) {
 	code = strings.Replace(storeGo, "map[string]int{}", "map[string]int{\"b\": 3}", 1)
 	s.run("a variable", map[string]string{"store/store.go": code}, true, "initialization changed: store.init", "run 1 of setup 2\n")
 
-	bad := strings.Replace(tests, "runs++", "var p *int; *p = 1", 1)
+	// With room on the stack: see withRoom in the agent's tests.
+	bad := strings.Replace(tests, "runs++", "var room [32 << 10]byte; var p *int; *p = int(room[copy(room[:], t.Name())])", 1)
 	out := s.run("a panic", map[string]string{"store/store_test.go": bad}, false, "patched store.TestGet", "--- FAIL: TestGet", "nil pointer dereference", "store_test.go:24")
 	if strings.Contains(out, "teardown") {
 		t.Errorf("a panic: TestMain went on:\n%s", out)

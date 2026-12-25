@@ -179,7 +179,7 @@ func TestApply(t *testing.T) {
 		{"panic", "risky", `"risky "`, `"daring "`,
 			func() any { return testprog.Safe(1) + testprog.Safe(0) }, "recovered risky 10", "recovered daring 10"},
 		{"nil dereference", "risky", `panic(fmt.Sprint("risky ", n))`, "var b *Box; return b.n",
-			func() any { return testprog.Safe(5) }, "recovered risky 5", "recovered runtime error: invalid memory address or nil pointer dereference"},
+			func() any { return withRoom(func() any { return testprog.Safe(5) }) }, "recovered risky 5", "recovered runtime error: invalid memory address or nil pointer dereference"},
 		{"recover", "Safe Safe.func1", `"recovered "`, `"saved "`,
 			func() any { return testprog.Safe(2) }, "recovered risky 2", "saved risky 2"},
 		{"defers in a loop", "Order Order.func1", `"v1 "`, `"v2 "`,
@@ -219,6 +219,17 @@ func TestApply(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withRoom calls f with more than 16 KB left on the goroutine's stack. That is
+// for a fault, which Windows describes on that stack: with the registers of a
+// processor that has AMX it writes 12 KB, and Go keeps only 4 free. In a small
+// goroutine that ends any program (go.dev/issue/81238).
+func withRoom(f func() any) any {
+	var room [32 << 10]byte // makes the stack grow to 64 KB
+	res := f()
+	runtime.KeepAlive(&room)
+	return res
 }
 
 // After a recovered panic the runtime jumps to the function's deferreturn

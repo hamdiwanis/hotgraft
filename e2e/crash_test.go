@@ -23,7 +23,7 @@ func init() {
 		http.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { go f() })
 	}
 	on("/panic", func() { panic("boom") })
-	on("/nil", func() { var p *int; *p = len(log) })
+	on("/nil", func() { var room [32 << 10]byte; var p *int; *p = int(room[copy(room[:], log)]) })
 	on("/write", func() { _ = os.WriteFile("log.txt", []byte("written"), 0o600); panic("boom") })
 	on("/exit", func() { os.Exit(2) })
 	on("/exec", func() {

@@ -25,6 +25,8 @@ The program panicked, or something else [ended it by force](cli.md#stopping-and-
 
 If hgo says `program exited: exit status 2` after a panic, and exits, it couldn't tell that this was a crash: the program sets its own output with `debug.SetCrashOutput`, or no one is at a terminal.
 
+On Windows, `fatal error: exception dispatched below goroutine stack bottom` is [a bug in Go](https://go.dev/issue/81238), with or without hgo. If the processor has AMX, as recent Intel Xeons do, a nil dereference in a small goroutine ends the program even if the code recovers from it. Go 1.27.5 still has it. The nil dereference is in the goroutine that the message names.
+
 ## `waiting for the program's packages to initialize`
 
 The agent starts with your program's packages, after the ones it depends on, and before `main`. If a package takes long to initialize (it connects to a database in a `var`, say), hgo waits as long as that takes. A save meanwhile starts the program over with the new code.

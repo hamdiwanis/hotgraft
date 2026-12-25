@@ -36,7 +36,9 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
-      - run: go version && go env GOOS GOARCH
+      # On Windows also the processor: on one with AMX (Intel family 6, model 143
+      # or 207) Go's own handling of a nil dereference can fail, go.dev/issue/81238.
+      - run: go version && go env GOOS GOARCH && echo "$PROCESSOR_IDENTIFIER"
       - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
       - run: go test -count=1 -timeout 10m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       # Some of the TestDebug... need Delve, and the right to attach to a
@@ -131,7 +133,7 @@ jobs:
         with:
           go-version: stable
           cache: false
-      - run: go version && go env GOOS GOARCH
+      - run: go version && go env GOOS GOARCH && echo "$PROCESSOR_IDENTIFIER"
       - name: tables match the candidate
         run: go run ./internal/goloader/toolchain/gen -check -goroot "$(go env GOROOT)"
       - if: ${{ !cancelled() }}
