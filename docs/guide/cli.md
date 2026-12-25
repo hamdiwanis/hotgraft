@@ -123,7 +123,7 @@ For code of the program itself that should run after a patch, there is [`reload.
 
 With `-json`, hgo writes what happens to standard output for editors and scripts, one JSON object per line. Its messages for people still go to standard error, unchanged.
 
-The program shares hgo's terminal, and anything it prints, half a line for example, would break up events on the same stream. So with `-json` standard output is hgo's alone, and **the program's standard output goes to standard error**. If nobody reads the events any more, because the editor has crashed, hgo stops the program and exits.
+The program shares hgo's terminal, and anything it prints, half a line for example, would break up events on the same stream. So with `-json` standard output is hgo's alone, and **the program's standard output goes to standard error**. If nobody reads the events any more, because the editor has crashed, hgo stops the program and exits: at once on Linux and macOS, with the next event on Windows.
 
 ```console
 $ hgo run -json ./cmd/server 2>/dev/null

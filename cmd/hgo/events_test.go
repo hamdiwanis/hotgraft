@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
 )
@@ -70,5 +73,42 @@ func TestEmit(t *testing.T) {
 		if gone != want {
 			t.Errorf("after event %d gone was called %d times, want %d", i, gone, want)
 		}
+	}
+}
+
+// TestReaderGone waits for the other end of a pipe, which is what a script or
+// an editor reads events from, to be closed.
+func TestReaderGone(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("hgo notices with the next event here")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	gone := make(chan bool, 1)
+	go func() { gone <- waitReaderGone(w.Fd()) }()
+	for range 3 {
+		if _, err := w.WriteString("event\n"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Read(make([]byte, 10)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-gone:
+			t.Fatal("returned while the pipe is read")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	r.Close()
+	select {
+	case ok := <-gone:
+		if !ok {
+			t.Error("false after the reader left")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("did not notice that the reader left")
 	}
 }

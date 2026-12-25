@@ -65,12 +65,18 @@ func runCmd(args []string) error {
 		// end the session as if the terminal was closed. SIGPIPE would end
 		// hgo alone and leave the program running.
 		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
-		events = &eventLog{w: os.Stdout, gone: func() {
+		gone := sync.OnceFunc(func() { // a second signal would kill the program
 			select {
 			case sigs <- syscall.SIGHUP:
 			default: // hgo is about to stop anyway
 			}
-		}}
+		})
+		events = &eventLog{w: os.Stdout, gone: gone}
+		go func() { // there may be no event for hours
+			if waitReaderGone(uintptr(syscall.Stdout)) {
+				gone()
+			}
+		}()
 	}
 	if *race {
 		return errors.New("-race is not supported: patches would not be race-instrumented; use go run -race for race testing")

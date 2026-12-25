@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -334,7 +335,9 @@ var made = func() []func() string {
 		if err := s.stdout.Close(); err != nil {
 			t.Fatal(err)
 		}
-		save(t, s, prog(`"v2"`, fmt.Sprintf(add, "a")))
+		if runtime.GOOS == "windows" { // notices only when it writes an event
+			save(t, s, prog(`"v2"`, fmt.Sprintf(add, "a")))
+		}
 		for deadline := time.After(20 * time.Second); ; {
 			select {
 			case _, ok := <-s.lines:

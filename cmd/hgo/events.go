@@ -30,7 +30,7 @@ var events *eventLog
 
 type eventLog struct {
 	w    io.Writer
-	gone func() // called once, when nobody reads the events any more
+	gone func() // called once, when an event can't be written: nobody reads them any more
 	dead bool
 }
 
