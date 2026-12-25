@@ -28,6 +28,8 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - A new `import _ "x"` runs the `init` of the package, so a driver or plugin is there without a restart. It was ignored, like a new import that is only used for a constant or a type. Removing an `import _` restarts.
 - An edit inside literals nested nine or more deep is noticed. hgo said `no function bodies changed`, or patched the rest of the save without it.
 - Editing a function that `go:linkname` gives to another package patches it. It was ignored.
+- Types declared inside functions keep their identity. With several of the same name, or one named like a type of the package, a patch could take one for another, which gave garbage or a crash.
+- Func types, unnamed interfaces with unexported methods and `chan (<-chan T)` are the same types in patched code as in the program. Type assertions and type switches on them failed after a patch (`interface {} is func(), not func()`).
 - A new global with a type of another package, such as `var client *http.Client`, is known to the garbage collector. What it pointed to could be freed while in use, which led to garbage or a crash later. Using such a global in a new way no longer restarts, and changing its type to another one of that package does.
 - Patched code compares string constants correctly where the compiler reads them in place.
 - Changing the size of an array parameter through a constant, or a parameter's type through an alias, restarts. Callers that were running passed the old arguments to the new body, which read garbage.

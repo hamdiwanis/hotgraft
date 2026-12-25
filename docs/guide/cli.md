@@ -71,6 +71,7 @@ Restart reasons:
 | `... code pool full ...` | The pool for patched code is full; a restart empties it. |
 | `the program replaced itself (exec) ...` | The program called `exec` on itself, as some do to load their configuration again. It then runs the code it was built from, so hgo builds it anew. |
 | `needs code the running program does not have: ...` | The patch uses code hgo couldn't find to load. |
+| `the program has already made the type T with reflect` | The program built a type at run time (`reflect.SliceOf`, `reflect.New`, ...) that its code didn't have, and now the code has it. There would be two of it. |
 | `uses a map the program was linked without: V` | A large global map that nothing used was dropped from the program with the code that fills it. Only in programs built without `hgo run`. |
 
 The agent can also refuse a patch and ask for a restart, for example when the program file on disk is no longer the running program. If the build for a restart fails, hgo prints the error and waits for the next save.

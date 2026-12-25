@@ -45,6 +45,7 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	}
 	linker.resolveSymbols()
 	linker.initPcHeader()
+	linker.useHostTypes = symPtr["runtime.unreachableMethod"] != 0
 	// Same prelude as addSymbols: reserve the first word of the data segments
 	// so no real symbol sits at offset 0, which funcdata treats as "absent".
 	linker.NoPtrData = append(linker.NoPtrData, make([]byte, constants.IntSize)...)
@@ -118,6 +119,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 		if _, ok := linker.SymMap[name]; !ok {
 			delete(linker.CgoImportMap, name)
 		}
+	}
+	if err := linker.sortTypes(symPtr); err != nil {
+		return nil, nil, err
 	}
 	linker.ObjSymbolMap = nil
 	return linker, needInit, nil

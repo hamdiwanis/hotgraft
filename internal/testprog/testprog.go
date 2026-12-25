@@ -5,6 +5,7 @@ package testprog
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
 )
 
@@ -200,3 +201,68 @@ func Busy(b *Box) int { return leaf() + 1 }
 func leaf() int { return step() }
 
 func step() int { return 1 }
+
+// First and Second each have a type row, the same to reflect.
+func First(v any) (any, string) {
+	type row struct{ n int }
+	if r, ok := v.(row); ok {
+		return v, fmt.Sprint("first ", r.n)
+	}
+	return row{1}, "none"
+}
+
+func Second(v any) (any, string) {
+	type row struct{ n int }
+	switch r := v.(type) {
+	case int:
+		return v, "int"
+	case row:
+		return v, fmt.Sprint("second ", r.n)
+	}
+	return row{2}, "none"
+}
+
+// Hooks and CallHook use func types that the descriptors of methods have too.
+var Hooks = []any{func() { calls++ }, func(string) error { return nil }}
+
+func CallHook(h any) string {
+	switch h := h.(type) {
+	case func():
+		h()
+		return "func()"
+	case func(string) error:
+		return fmt.Sprint(h(""))
+	}
+	return fmt.Sprintf("unknown %T", h)
+}
+
+// Values has some of types whose names are easy to get wrong, and types that
+// only a value has.
+type (
+	meters      int
+	list[T any] struct {
+		v    T
+		next *list[T]
+	}
+)
+
+var Values = []any{
+	make(chan (<-chan int)), make(chan<- chan int), struct {
+		meters `unit:"m"`
+		b      string
+	}{}, meters(1), list[map[string]meters]{}, [8]string{}, func(...string) (int, error) { return 0, nil },
+	new(interface{ hidden() }), map[struct{ a, b meters }]*list[meters]{},
+}
+
+func Known(vs []any) (n int) { return n }
+
+// Same compares an itab made at run time with one that the patch has.
+func Same(v any) bool { s, ok := v.(Shape); return ok && s != nil }
+
+// Chans makes a type with reflect that nothing here has.
+func Chans(v any) any {
+	return reflect.MakeChan(reflect.ChanOf(reflect.BothDir, reflect.TypeOf(v)), 1).Interface()
+}
+
+// Method returns a value of a func type that only reflect knows here.
+func Method(v any) any { return reflect.ValueOf(v).Method(0).Interface() }

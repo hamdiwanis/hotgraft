@@ -55,13 +55,23 @@ Go 1.28 release candidate.
   graph.
 - Upstream's `.gitignore` (editor and tool folders) was dropped; the
   repository's own `.gitignore` applies.
-- `link/iface.go` `getItabName`: itab names use the linker's spelling of
-  both types (full import paths, `resolveTypeName`) instead of
-  `reflect`'s short `String()`. Otherwise the host's itabs never matched the
-  `go:itab.*` names in a patch's object (seen with Go 1.27), and type
-  assertions in patched code used a second, unregistered itab.
-  `itablink.1.8.go` / `itablink.1.27.go` keep the first itab registered under
-  a name instead of overwriting it.
+- `link/hosttypes.go`: the host's type descriptors and itabs are found by the
+  hash of the symbol name that the compiler puts in each descriptor. Upstream
+  registered them under names it made with `reflect`, which are ambiguous
+  (`main.row·1`, `main.row·2` and `main.row` are the same) and were wrong for
+  some types (`chan (<-chan int)`, interfaces with unexported methods).
+  Descriptors without the functions to compare values (`noalg.`, weak ones) are
+  never used. An itab that the host made at run time is found too.
+  `typelinksRegister` and `regsiterItablinks` are gone, and in `relocate.go`
+  the case for itabs with `R_USEIFACEMETHOD`, which did the same for some.
+- `link/relocate.go`, `link/hosttypes.go` `offsetOf`, `setTypemap`: an offset to a
+  type outside the module goes through the module's `typemap`, with a number
+  that stands for the type. Upstream loaded a second descriptor instead, so the
+  func types in the method table of a patch's type were not the host's.
+- `link/hosttypes.go` `sortTypes`: type descriptors are laid out sorted by
+  their string, as cmd/link does. `reflect` finds the types it is asked to make
+  with a binary search, and made another if it missed. A type that it had made
+  before a patch brought it is refused (`RestartError`).
 - `link/linkname.iface.1.23.go`: `itabLock` points at the runtime's own lock
   and `itabTablePtr` at the runtime's `itabTable` variable. Upstream copied
   the lock word (so `itabAdd` ran under a private lock, racing `getitab`) and

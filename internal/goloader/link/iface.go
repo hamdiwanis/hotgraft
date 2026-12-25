@@ -20,21 +20,6 @@ type mutex struct {
 	key uintptr
 }
 
-//go:inline
-func getTypeNameByItab(name string) (string, string) {
-	result := strings.Split(name, ",")
-	typeName := constants.TypePrefix + strings.TrimPrefix(result[0], constants.ItabPrefix)
-	interTypeName := constants.TypePrefix + result[1]
-	return interTypeName, typeName
-}
-
-//go:inline
-func getItabName(it *itab) string {
-	// hotgraft: the linker's spelling (full import paths), not reflect's short
-	// one, or host itabs never match the names in a patch's object.
-	return constants.ItabPrefix + resolveTypeName(it._type) + "," + resolveTypeName(&it.inter.typ)
-}
-
 func getUnimplementedInterfaceType(symbol *obj.Sym, symPtr map[string]uintptr) []string {
 	methods := make(map[string]string)
 	for i := len(symbol.Reloc) - 1; i > 0; i -= 2 {

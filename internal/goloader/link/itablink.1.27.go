@@ -30,19 +30,6 @@ func additabs(module *moduledata) {
 	unlock(itabLock)
 }
 
-func regsiterItablinks(symPtr map[string]uintptr) {
-	module := firstmoduledata
-	p := module.types + module.itaboffset
-	end := p + module.itabsize
-	for p < end {
-		it := (*itab)(unsafe.Pointer(p))
-		if name := getItabName(it); symPtr[name] == 0 {
-			symPtr[name] = p
-		}
-		p += uintptr(it.Size())
-	}
-}
-
 func (linker *Linker) AddItabLink(codeModule *CodeModule, symbolMap map[string]uintptr) {
 	module := codeModule.module
 	module.itaboffset = uintptr(codeModule.noPtrTypeDataLen)

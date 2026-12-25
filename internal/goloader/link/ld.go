@@ -67,6 +67,7 @@ type CodeModule struct {
 	// again would be a different type to the runtime. Weak ones stay out
 	// (see isTypelink).
 	Types     map[string]uintptr
+	typeOffs  map[uintptr]typeOff // see offsetOf (a hotgraft addition)
 	module    *moduledata
 }
 
@@ -97,7 +98,10 @@ type Linker struct {
 	CUOffset           int32
 	AdaptedOffset      bool
 
-	missing []string // symbols to look for in other packages (a hotgraft addition)
+	// Hotgraft additions, see hosttypes.go.
+	useHostTypes bool
+	itabs        map[[2]uintptr]*itab // the runtime's, by type and interface
+	missing      []string // symbols to look for in other packages
 }
 
 // initialize Linker
@@ -214,6 +218,7 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 	if symbol, ok := linker.SymMap[name]; ok && symbol.Offset != constants.InvalidOffset {
 		return symbol, nil
 	}
+	linker.fromHost(name, symPtr)
 	objsym := linker.ObjSymbolMap[name]
 	symbol = &obj.Sym{Name: objsym.Name, Kind: objsym.Kind, Type: objsym.Type, Weak: objsym.Weak}
 	linker.SymMap[symbol.Name] = symbol
@@ -282,7 +287,9 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 			reloc.Epilogue.Offset += symbol.Offset
 		}
 		if _, ok := linker.ObjSymbolMap[reloc.SymName]; ok {
-			if symPtr != nil && reloctype.IsOffType(loc.Type) {
+			// hotgraft: not a type, or the patch would have one of its own
+			// (see offsetOf).
+			if symPtr != nil && reloctype.IsOffType(loc.Type) && !isTypeName(reloc.SymName) {
 				delete(symPtr, reloc.SymName)
 			}
 			relocSym, err := linker.addSymbol(reloc.SymName, symPtr)
@@ -299,6 +306,7 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 				}
 			}
 		} else {
+			linker.fromHost(reloc.SymName, symPtr)
 			if _, ok := linker.SymMap[reloc.SymName]; !ok && reloc.SymName != constants.EmptyString {
 				relocSym := &obj.Sym{Name: reloc.SymName, Offset: constants.InvalidOffset}
 				if strings.HasPrefix(reloc.SymName, constants.TypeImportPathPrefix) {
@@ -342,6 +350,7 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		}
 		symbol.Type = constants.EmptyString
 	} else if objsym.Type != constants.EmptyString {
+		linker.fromHost(objsym.Type, symPtr)
 		if _, ok := linker.SymMap[objsym.Type]; !ok {
 			if _, ok := linker.ObjSymbolMap[objsym.Type]; !ok {
 				linker.SymMap[objsym.Type] = &obj.Sym{Name: objsym.Type, Offset: constants.InvalidOffset}
@@ -555,6 +564,7 @@ func (linker *Linker) buildModule(codeModule *CodeModule, symbolMap, symPtr map[
 	linker.AddTypeLink(codeModule)
 	linker.AddItabLink(codeModule, symbolMap)
 
+	linker.setTypemap(codeModule)
 	addModule(codeModule.module)
 	moduledataverify1(codeModule.module)
 	modulesinit()

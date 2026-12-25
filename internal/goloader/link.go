@@ -89,6 +89,12 @@ func MethodNames(typ uintptr) []string { return link.MethodNames(typ) }
 // LeftOutMaps is a hotgraft addition; see link.LeftOutMaps.
 type LeftOutMaps = link.LeftOutMaps
 
+// RestartError is a hotgraft addition; see link.RestartError.
+type RestartError = link.RestartError
+
+// HostType is a hotgraft addition; see link.HostType.
+func HostType(name string) uintptr { return link.HostType(name) }
+
 // PathToPrefix is the symbol-name prefix of a package path: the compiler
 // escapes some characters, such as a dot in the last element ("yaml%2ev3").
 // A hotgraft addition.

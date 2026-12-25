@@ -248,6 +248,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	if r := (*goloader.RestartError)(nil); errors.As(err, &r) {
+		resp = fail(r)
+		resp.NeedsRestart = true
+		return resp
+	}
 	if err != nil {
 		return fail(fmt.Errorf("read object: %w", err))
 	}
@@ -279,6 +284,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 	mod, err := goloader.Load(linker, symPtr)
 	if errors.Is(err, goloader.ErrCodePoolFull) {
 		resp = fail(fmt.Errorf("load: %w; a restart starts with an empty pool", err))
+		resp.NeedsRestart = true
+		return resp
+	}
+	if r := (*goloader.RestartError)(nil); errors.As(err, &r) {
+		resp = fail(r)
 		resp.NeedsRestart = true
 		return resp
 	}

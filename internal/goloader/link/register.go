@@ -74,8 +74,7 @@ func RegSymbol(symPtr map[string]uintptr) error {
 	if err = addLinkNameChecked(symPtr); err != nil {
 		return err
 	}
-	typelinksRegister(symPtr)
-	regsiterItablinks(symPtr)
+	registerHostTypes(symPtr) // hotgraft: upstream registers names made by reflect
 	return nil
 }
 
