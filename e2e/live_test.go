@@ -56,6 +56,40 @@ var (
 	}
 }
 
+// TestMemProfile makes a patch the first to use the memory profile. The linker
+// turns it off in a program that doesn't.
+func TestMemProfile(t *testing.T) {
+	const alloc = `var sink []byte
+
+func alloc() string {
+	for range 200 {
+		sink = make([]byte, 1<<20)
+	}
+	return "v"
+}
+`
+	const profile = `
+func profiled() bool {
+	runtime.GC()
+	runtime.GC()
+	records := make([]runtime.MemProfileRecord, 10000)
+	n, _ := runtime.MemProfile(records, true)
+	for _, r := range records[:n] {
+		frames := runtime.CallersFrames(r.Stack())
+		for more := true; more; {
+			var f runtime.Frame
+			if f, more = frames.Next(); f.Function == "main.alloc" && r.AllocObjects > 100 {
+				return true
+			}
+		}
+	}
+	return false
+}
+`
+	s := startOne(t, map[string]string{"main.go": serve("", `alloc() + "1"`, alloc)})
+	step(t, s, "a profile", map[string]string{"main.go": serve("\t\"runtime\"", `alloc() + "2", profiled()`, alloc+profile)}, Patched, "v2 true")
+}
+
 // TestInitImports imports packages for what their init does: with _, or for a
 // constant. No code in the patch refers to them.
 func TestInitImports(t *testing.T) {

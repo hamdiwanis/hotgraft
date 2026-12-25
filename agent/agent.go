@@ -57,6 +57,11 @@ var (
 	initedPkgs = map[string]bool{}
 	// instance is this program's proto.Response.Instance.
 	instance = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+	// memProfile is there for the linker, which turns the memory profile off in
+	// a program without that function. A patch may be the first to use it, with
+	// net/http/pprof for example.
+	memProfile func([]runtime.MemProfileRecord, bool) (int, bool)
 )
 
 func init() {
@@ -68,6 +73,7 @@ func init() {
 		fmt.Fprintln(os.Stderr, "hotgraft: agent disabled:", err)
 		return
 	}
+	memProfile = runtime.MemProfile
 	crashOutput()
 	_ = os.Remove(proto.FailurePath(os.Getpid())) // left by a killed process that had the same id
 	ln, err := proto.Listen(proto.SocketPath(os.Getpid()))
