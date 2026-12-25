@@ -17,6 +17,8 @@ The unit tests cover the diff's rules (restart warnings, matching closures, gene
 
 Two packages patch the test binary itself. `agent` compiles edited copies of `internal/testprog` and loads them: type switches, jump tables, generics, `defer` and `recover`, stack growth, closures that exist already, packages the binary never had, requests that fail, the functions registered with `reload.OnPatch`, also ones that panic, and that a patch stops the program once however many came before it. In `internal/trampoline`, `TestRedirectLeafUnderLoad` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop, `TestRedirectBusy` does so with functions that use different arguments, `TestRedirectLoopAtStart` redirects one while a goroutine is in its loop, and `TestRedirectAll` checks that a set of redirects is made whole or not at all. `TestRedirectBreakpoint`, `TestRedirectAllBreakpoint` and `TestRedirectBehindFrame` write breakpoints the way a debugger does, before, during and after a redirect.
 
+The VS Code extension has tests of its own in `editors/vscode/tests` (`node --test`). A small module stands in for VS Code. They cut the events at every byte, send events and versions that the extension doesn't know, and start, patch, break, restart and stop a program with a real `hgo`, also with an editor that is killed. No process may be left.
+
 ## The suite
 
 | Test | What it checks |
@@ -80,6 +82,8 @@ plus `gofmt`, `go vet` on the whole module, a build of `hgo` without cgo, a dev-
 
 - the [files of a release](releases.md), built twice to see that they come out the same, and the end-to-end tests with the hgo from them, built with Go 1.27, on Go 1.25 and 1.26;
 - `TestContainer`.
+
+The tests of the VS Code extension run on Linux, macOS and Windows with one Go version.
 
 When there is a release candidate of the next Go version, a separate job runs the same tests with it on Linux (amd64 and arm64), macOS arm64 and Windows amd64. A failure there does not fail a pull request, since the candidate may be at fault, but it does fail the weekly run.
 

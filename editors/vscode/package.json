@@ -1,0 +1,120 @@
+{
+  "name": "hotgraft",
+  "displayName": "hotgraft: hot reload for Go",
+  "description": "Runs a Go program under hgo: each save is patched into the running program.",
+  "version": "0.1.0",
+  "publisher": "hamdiwanis",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hamdiwanis/hotgraft",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/hamdiwanis/hotgraft/issues"
+  },
+  "homepage": "https://hamdiwanis.github.io/hotgraft/guide/editors",
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "go",
+    "golang",
+    "hot reload",
+    "live reload"
+  ],
+  "main": "./src/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/go.mod"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "hgo builds and runs the program in the workspace."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "hgo needs the program's files on disk."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "hotgraft.start",
+        "title": "Start hgo",
+        "category": "hotgraft"
+      },
+      {
+        "command": "hotgraft.stop",
+        "title": "Stop hgo",
+        "category": "hotgraft"
+      },
+      {
+        "command": "hotgraft.restart",
+        "title": "Restart hgo",
+        "category": "hotgraft"
+      },
+      {
+        "command": "hotgraft.showOutput",
+        "title": "Show Output",
+        "category": "hotgraft"
+      }
+    ],
+    "configuration": {
+      "title": "hotgraft",
+      "properties": {
+        "hotgraft.hgoPath": {
+          "type": "string",
+          "default": "hgo",
+          "scope": "machine-overridable",
+          "markdownDescription": "The hgo command. A name without a folder is looked up in `PATH`, then where `go install` puts it (`GOBIN`, `GOPATH/bin`, `~/go/bin`). A relative path starts at the workspace folder."
+        },
+        "hotgraft.hgoArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Flags for `hgo run`, one item for each argument: `[\"-tags\", \"dev\", \"-v\"]`. The package and `-json` are added."
+        },
+        "hotgraft.programArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "markdownDescription": "Arguments for the program, one item for each: `[\"-addr\", \":8080\"]`."
+        },
+        "hotgraft.env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default": {},
+          "scope": "resource",
+          "markdownDescription": "Environment variables for hgo and the program, on top of those of VS Code. `null` removes one."
+        },
+        "hotgraft.startOnOpen": {
+          "type": "boolean",
+          "default": false,
+          "scope": "window",
+          "description": "Start hgo when the workspace is opened."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1"
+  }
+}

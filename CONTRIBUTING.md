@@ -50,6 +50,12 @@ go build -gcflags=all=-l -ldflags=-checklinkname=0 -o /dev/null ./examples/...
 
 `-unsafeptr=false` because the loader and the trampoline turn addresses into pointers on purpose. `hgo` must build without cgo, and the examples must build in dev mode.
 
+For the VS Code extension in `editors/vscode`, with Node.js 22 (nothing from npm is needed):
+
+```sh
+cd editors/vscode && node --test --test-concurrency=1
+```
+
 ## Documentation
 
 The site in `docs/` is built with [VitePress](https://vitepress.dev) and needs Node.js 20 or newer:

@@ -65,6 +65,26 @@ jobs:
       - name: examples build in dev mode
         run: go build -gcflags=all=-l -ldflags=-checklinkname=0 -o /dev/null ./examples/...
 
+  # The VS Code extension, with a stand-in for VS Code and a real hgo.
+  vscode:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test --test-concurrency=1
+        working-directory: editors/vscode
+
   # The newest release candidate of a Go version that is not out yet, if any.
   find-rc:
     runs-on: ubuntu-latest

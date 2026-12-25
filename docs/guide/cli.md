@@ -121,7 +121,7 @@ For code of the program itself that should run after a patch, there is [`reload.
 
 ### `-json`
 
-With `-json`, hgo writes what happens to standard output for editors and scripts, one JSON object per line. Its messages for people still go to standard error, unchanged.
+With `-json`, hgo writes what happens to standard output for editors and scripts, one JSON object per line. Its messages for people still go to standard error, unchanged. [Editors](editors.md) has an extension for VS Code, and what to look out for in one of your own.
 
 The program shares hgo's terminal, and anything it prints, half a line for example, would break up events on the same stream. So with `-json` standard output is hgo's alone, and **the program's standard output goes to standard error**. If nobody reads the events any more, because the editor has crashed, hgo stops the program and exits: at once on Linux and macOS, with the next event on Windows.
 

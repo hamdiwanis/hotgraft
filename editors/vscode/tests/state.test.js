@@ -1,0 +1,114 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { idle, started, next, unknownVersion, ended, shortName, status, place } = require('../src/state');
+
+const e = (event, fields) => ({ version: 1, time: '2026-12-25T09:30:00.120Z', event, ...fields });
+const building = e('building', { package: './cmd/server', dir: '/src/cmd/server' });
+const watching = e('watching', { package: './cmd/server', dir: '/src/cmd/server', pid: 7, packages: 3 });
+const patched = e('patched', { functions: ['example.com/app/store.Name'], duration_ms: 31.204, kept_closures: [] });
+const mistake = { file: '/src/a.go', line: 3, column: 2, message: 'undefined: x' };
+const compileError = e('compile_error', { errors: [mistake], message: 'a.go:3:2: undefined: x' });
+const error = e('error', { message: 'no space left\nmore' });
+const restarting = e('restarting', { reasons: ['type changed: store.Pair', 'go.mod changed'] });
+const waiting = e('waiting');
+
+const after = (...events) => events.reduce(next, started('./cmd/server'));
+const texts = (...events) => {
+  let s = started('./cmd/server');
+  return events.map((x) => status(s = next(s, x)).text);
+};
+
+test('what the status bar says', () => {
+  assert.equal(status(idle).text, 'not started');
+  assert.equal(status(started('.')).text, 'building .');
+  assert.deepEqual(texts(building, watching, patched, e('unchanged'), compileError, patched, error), [
+    'building ./cmd/server', 'watching ./cmd/server', 'patched store.Name · 31 ms', 'saved, nothing to patch',
+    'compile error', 'patched store.Name · 31 ms', 'error: no space left']);
+  // The reasons stay until the next save.
+  assert.deepEqual(texts(watching, restarting, building, building, watching, patched, e('unchanged')), [
+    'watching ./cmd/server', 'restarting: type changed: store.Pair +1 more', 'restarting: type changed: store.Pair +1 more',
+    'restarting: type changed: store.Pair +1 more', 'restarted: type changed: store.Pair +1 more', 'patched store.Name · 31 ms',
+    'saved, nothing to patch']);
+  assert.deepEqual(texts(restarting, building, compileError, waiting, building, watching).slice(2), [
+    'compile error', 'compile error', 'building ./cmd/server', 'watching ./cmd/server']);
+  const many = e('patched', { functions: ['a.A', 'a.B', 'a.C', 'a.D'], duration_ms: 4.26, kept_closures: ['a.B'] });
+  assert.equal(status(after(watching, many)).text, 'patched a.A, a.B +2 more · 4.3 ms');
+  assert.ok(status(after(watching, e('error', { message: 'x'.repeat(500) }))).text.length <= 90);
+});
+
+test('colors and tooltips', () => {
+  const level = (...events) => status(after(...events)).level;
+  assert.equal(level(building), undefined);
+  assert.equal(level(watching, patched), undefined);
+  assert.equal(level(watching, restarting), 'warning');
+  assert.equal(level(watching, restarting, building, watching), 'warning');
+  assert.equal(level(watching, compileError), 'error');
+  const tip = (...events) => status(after(...events)).tooltip;
+  assert.match(tip(watching), /pid 7/);
+  assert.match(tip(watching, compileError), /a\.go:3:2: undefined: x\nThe program runs the last good code/);
+  assert.match(tip(watching, restarting, building, compileError, waiting), /No program runs/);
+  assert.match(tip(watching, e('patched', { ...patched, kept_closures: ['main.run'] })), /old code:\n {2}main\.run/);
+  const other = e('restarting', { reasons: ['uses cgo'] });
+  assert.match(tip(watching, restarting, building, watching, other, building, watching, patched), /uses cgo\n.*store\.Pair, go\.mod changed$/);
+  let s = after(watching);
+  for (let i = 0; i < 20; i++) s = next(s, restarting);
+  assert.equal(s.restarts.length, 5);
+});
+
+test('an event that it does not know changes nothing', () => {
+  for (const events of [[], [building], [watching], [compileError], [restarting]]) {
+    const s = after(...events);
+    assert.equal(next(s, e('waiting_for_debugger', { pid: 1, message: 'x', errors: [1] })), s);
+  }
+  // Nor does a field that is missing.
+  for (const name of ['building', 'watching', 'patched', 'unchanged', 'compile_error', 'error', 'waiting', 'warning', 'exited', 'restarting']) {
+    status(next(started('.'), { version: 1, event: name }));
+  }
+  const s = unknownVersion(after(watching, compileError));
+  assert.deepEqual(s.errors, []);
+  assert.match(status(s).text, /unknown/);
+});
+
+test('compile errors stay until they are fixed', () => {
+  assert.deepEqual(after(watching, compileError).errors, [mistake]);
+  assert.deepEqual(after(watching, compileError, e('warning', { message: 'x' }), error).errors, [mistake]);
+  for (const fixed of [patched, e('unchanged'), watching]) assert.deepEqual(after(watching, compileError, fixed).errors, []);
+  assert.deepEqual(after(watching, compileError, restarting, building).errors, [mistake]);
+  const s = after(building, compileError);
+  assert.deepEqual(ended(s, { code: 1, stopped: false }).errors, [mistake]);
+  assert.deepEqual(ended(s, { code: 143, stopped: true }).errors, []);
+});
+
+test('how hgo ended', () => {
+  const end = (s, how) => status(ended(s, { code: null, signal: null, stopped: false, ...how })).text;
+  assert.equal(end(after(watching, e('exited', { code: 143 })), { code: 143, stopped: true }), 'stopped');
+  assert.equal(end(after(watching, e('exited', { code: 0 })), { code: 0 }), 'stopped');
+  assert.equal(end(after(watching, e('exited', { code: 3 })), { code: 3 }), 'exited (3)');
+  assert.equal(end(after(watching), { signal: 'SIGKILL' }), 'exited (SIGKILL)');
+  assert.equal(end(after(building, compileError), { code: 1 }), 'compile error');
+  assert.equal(end(after(), { code: 2 }), 'error: hgo exited (2), see the output');
+  assert.equal(end(after(), { error: new Error('no hgo') }), 'error: no hgo');
+  assert.equal(ended(after(watching), { code: 0 }).pid, undefined);
+});
+
+test('names of functions', () => {
+  for (const [name, want] of [
+    ['main.main', 'main.main'],
+    ['example.com/app/store.(*DB).Get', 'store.(*DB).Get'],
+    ['example.com/app/store.Map[example.com/x/y.T]', 'store.Map[example.com/x/y.T]'],
+    ['store.(*DB[a/b.T]).Get', 'store.(*DB[a/b.T]).Get'],
+  ]) assert.equal(shortName(name), want);
+});
+
+test('the place of an error counts UTF-16 units, not bytes', () => {
+  const at = (column, text) => { const p = place({ line: 5, column }, text); return [p.line, p.start, p.end]; };
+  assert.deepEqual(at(2, '\tmissing()'), [4, 1, 8]);
+  assert.deepEqual(at(15, '\tö := "🙂" + größe'), [4, 11, 12]); // the +
+  assert.deepEqual(at(17, '\tö := "🙂" + größe'), [4, 13, 18]);
+  assert.deepEqual(at(0, '\tx := 1'), [4, 1, 7]); // the line
+  assert.deepEqual(at(99, 'short'), [4, 5, 5]); // the file has changed
+  assert.deepEqual(at(3, undefined), [4, 0, 0]);
+  assert.deepEqual(place({ line: 0, column: 0 }, undefined), { line: 0, start: 0, end: 0 });
+});
