@@ -1,6 +1,9 @@
 package build
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,71 +12,67 @@ import (
 	"time"
 )
 
-// A file that someone else has open for himself, as in the middle of a save,
-// is read a moment later.
+// What Windows says to someone who opens a.go while a save replaces it.
+var errInUse error = &fs.PathError{Op: "open", Path: "a.go", Err: syscall.Errno(32)}
+
+// A file that is in the middle of a save is read a moment later.
 func TestReadInUse(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "a.go")
-	if err := os.WriteFile(file, []byte("package a\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	end := inUse(t, file, 100*time.Millisecond)
-	if data, err := FS.ReadFile(file); err != nil || string(data) != "package a\n" {
-		t.Errorf("%q, %v", data, err)
-	}
-	if time.Now().Before(end) {
-		t.Error("read a file that was in use")
-	}
-	if _, err := FS.ReadFile(file + "x"); err == nil {
-		t.Error("read a file that is not there")
-	}
-}
-
-// inUse has file open for this test alone, for a time, and returns when that
-// ends.
-func inUse(t *testing.T, file string, d time.Duration) (end time.Time) {
-	t.Helper()
-	// For nobody else is only possible once a virus scanner is done with it.
-	h, err := whenFree(func(file string) (syscall.Handle, error) {
-		name, err := syscall.UTF16PtrFromString(file)
-		if err != nil {
-			return 0, err
+	for _, tc := range []struct {
+		err   error
+		tries int
+	}{{errInUse, 3}, {&fs.PathError{Op: "open", Path: "a.go", Err: syscall.Errno(5)}, 3}, {fs.ErrNotExist, 1}} {
+		tries := 0
+		data, err := whenFree(func(string) (string, error) {
+			if tries++; tries < 3 {
+				return "", tc.err
+			}
+			return "package a", nil
+		}, "a.go")
+		if tries != tc.tries || (err == nil) != (tries == 3) || (data == "package a") != (tries == 3) {
+			t.Errorf("%v: %d tries, %q, %v", tc.err, tries, data, err)
 		}
-		const nobody = 0
-		return syscall.CreateFile(name, syscall.GENERIC_READ, nobody, nil, syscall.OPEN_EXISTING, 0, 0)
-	}, file)
-	if err != nil {
-		t.Fatal(err)
 	}
-	end = time.Now().Add(d)
-	time.AfterFunc(d, func() { _ = syscall.CloseHandle(h) })
-	return end
 }
 
-// So is one that the go command reads, also with -e, where it does not fail.
+// This program is the go command of TestRunInUse: it can't read a file the
+// first times. With -e it doesn't fail for that.
+func init() {
+	count, free := os.Getenv("HGO_TEST_COUNT"), os.Getenv("HGO_TEST_FREE")
+	if count == "" {
+		return
+	}
+	was, _ := os.ReadFile(count)
+	if err := os.WriteFile(count, append(was, '.'), 0o600); err != nil {
+		panic(err)
+	}
+	switch {
+	case free != "" && len(was) >= len(free):
+		fmt.Println("listed")
+	case os.Args[len(os.Args)-1] == "-e":
+		fmt.Printf("{\"Error\": {\"Err\": %q}}\n", errInUse)
+	default:
+		fmt.Fprintln(os.Stderr, errInUse)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// So is one that the go command reads.
 func TestRunInUse(t *testing.T) {
-	dir := t.TempDir()
-	for name, data := range map[string]string{"go.mod": "module example.com/a\n\ngo 1.25\n", "a.go": "package a\n\nimport _ \"errors\"\n"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
+	for _, args := range [][]string{{"list"}, {"list", "-e"}} {
+		count := filepath.Join(t.TempDir(), "count")
+		out, err := Run(t.TempDir(), []string{"HGO_TEST_COUNT=" + count, "HGO_TEST_FREE=.."}, os.Args[0], args...)
+		if tries, _ := os.ReadFile(count); err != nil || out != "listed\n" || len(tries) != 3 {
+			t.Errorf("%q: %q, %v after %d tries", args, out, err, len(tries))
 		}
 	}
-	args := []string{"list", "-json=Imports,Error"}
-	if _, err := Run(dir, nil, "go", args...); err != nil { // the first can take seconds
-		t.Fatal(err)
+	// It is not for ever.
+	began, count := time.Now(), filepath.Join(t.TempDir(), "count")
+	_, err := Run(t.TempDir(), []string{"HGO_TEST_COUNT=" + count}, os.Args[0], "list")
+	if ce := (*CmdError)(nil); !errors.As(err, &ce) || !strings.Contains(ce.Stderr, errInUse.Error()) {
+		t.Errorf("a file that stays in use: %v", err)
 	}
-	for _, args := range [][]string{args, append(args, "-e")} {
-		// The go command does not open a file that has been the same for 2s.
-		file, now := filepath.Join(dir, "a.go"), time.Now()
-		if err := os.Chtimes(file, now, now); err != nil {
-			t.Fatal(err)
-		}
-		end := inUse(t, file, 500*time.Millisecond)
-		out, err := Run(dir, nil, "go", args...)
-		if err != nil || !strings.Contains(out, `"errors"`) || strings.Contains(out, "Error") {
-			t.Errorf("%q: %s, %v", args, out, err)
-		}
-		if time.Now().Before(end) {
-			t.Errorf("%q did not read a.go", args)
-		}
+	if d := time.Since(began); d < 900*time.Millisecond || d > 30*time.Second {
+		t.Errorf("gave up after %v", d)
 	}
 }
