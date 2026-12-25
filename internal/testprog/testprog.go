@@ -111,6 +111,51 @@ func Order() (s string) {
 	return "v1 "
 }
 
+// SafeLoop recovers with a defer in a loop, and SafeReturns with too many
+// returns: the compiler doesn't open-code either defer. Without parameters
+// they have less funcdata than Safe.
+func SafeLoop() (s string) {
+	for range 2 {
+		defer func() {
+			if r := recover(); r != nil {
+				s = fmt.Sprint("loop ", r)
+			}
+		}()
+	}
+	return fmt.Sprint(risky(3))
+}
+
+func SafeReturns() (s string) {
+	defer func() {
+		if r := recover(); r != nil {
+			s = fmt.Sprint("returns ", r)
+		}
+	}()
+	defer leaf()
+	if risky(0) == 1 {
+		return "a"
+	}
+	if risky(0) == 2 {
+		return "b"
+	}
+	if risky(0) == 3 {
+		return "c"
+	}
+	if risky(0) == 4 {
+		return "d"
+	}
+	if risky(0) == 5 {
+		return "e"
+	}
+	if risky(0) == 6 {
+		return "f"
+	}
+	if risky(0) == 7 {
+		return "g"
+	}
+	return fmt.Sprint(risky(4))
+}
+
 func Where() (string, int) {
 	pc, _, line, _ := runtime.Caller(0)
 	return runtime.FuncForPC(pc).Name(), line

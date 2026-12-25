@@ -18,6 +18,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - On amd64, about one function in ten could not be patched at once while goroutines called it without a pause, and could take a restart.
 - A new import in a program with a `default.pgo` no longer restarts it. hgo now builds without the profile.
 - `-race` in `GOFLAGS` is refused like the flag. It used to get through, and the first patch ended the program with `fatal error: checkptr`. `-msan`, `-asan` and `-cover` are refused there too.
+- A patched function without parameters that recovers a panic no longer ends the program with `fatal error: no deferreturn` if it defers in a loop or has many returns.
 
 ## v0.5.0 — 2026-12-23
 

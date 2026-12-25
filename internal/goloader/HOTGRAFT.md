@@ -108,3 +108,8 @@ Go 1.28 release candidate.
   such a descriptor panicked when it compared the values.
 - Files for Go 1.27 (`*.1.27.go`) are also built for Go 1.28, whose runtime
   structures are the same as of go1.28rc1.
+- `link/deferreturn.go`: the offset of a function's `runtime.deferreturn` call
+  is recorded as cmd/link does it, for every function that has one. Upstream
+  skipped functions with few funcdata entries, such as one without parameters
+  that defers in a loop, and a panic recovered there ended the program with
+  "no deferreturn".

@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"unsafe"
 
 	"github.com/hamdiwanis/hotgraft/internal/archives"
 	"github.com/hamdiwanis/hotgraft/internal/goloader"
@@ -136,6 +137,10 @@ func TestApply(t *testing.T) {
 			func() any { return testprog.Safe(2) }, "recovered risky 2", "saved risky 2"},
 		{"defers in a loop", "Order Order.func1", `"v1 "`, `"v2 "`,
 			func() any { return testprog.Order() }, "v1 210", "v2 210"},
+		{"recover, defer in a loop", "SafeLoop SafeLoop.func1", `"loop "`, `"LOOP "`,
+			func() any { return testprog.SafeLoop() }, "loop risky 3", "LOOP risky 3"},
+		{"recover, many returns", "SafeReturns SafeReturns.func1", `"returns "`, `"RETURNS "`,
+			func() any { return testprog.SafeReturns() }, "returns risky 4", "RETURNS risky 4"},
 		{"names", "Where", "pc, _, line, _ := runtime.Caller(0)", "pc, _, line, _ := runtime.Caller(0)\n\tline += 0",
 			func() any { return where() }, progPkg + ".Where", progPkg + ".Where"},
 		{"stack growth", "Deep", "return p.n + 1", "return p.n + 2",
@@ -166,6 +171,32 @@ func TestApply(t *testing.T) {
 				runtime.GC()
 			}
 		})
+	}
+}
+
+// After a recovered panic the runtime jumps to the function's deferreturn
+// call, whose place the linker records (cmd/link's computeDeferReturn). The
+// loader has to record the same one, for every kind of defer and for functions
+// without any.
+func TestDeferReturn(t *testing.T) {
+	const funcs = "Safe SafeLoop SafeReturns Order Greet"
+	apply(t, request(t, funcs))
+	deferReturn := func(pc uintptr) uint32 {
+		f := runtime.FuncForPC(pc)
+		if f == nil || f.Entry() != pc {
+			t.Fatalf("no function at %#x", pc)
+		}
+		// A runtime.Func of a function's entry is its runtime._func: entryOff,
+		// nameOff, args, deferreturn.
+		return (*[4]uint32)(unsafe.Pointer(f))[3]
+	}
+	for f := range strings.FieldsSeq(funcs) {
+		name := progPkg + "." + f
+		copies := loadedFuncs[name]
+		got, want := deferReturn(copies[len(copies)-1]), deferReturn(hostSyms[name])
+		if got != want || (want == 0) != (f == "Greet") {
+			t.Errorf("%s: the call is at +%#x, and at +%#x as linked", f, got, want)
+		}
 	}
 }
 
