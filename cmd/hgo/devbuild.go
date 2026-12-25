@@ -370,7 +370,7 @@ func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 				to = rel
 			}
 		}
-		lines[i] = mod + " => " + filepath.ToSlash(to)
+		lines[i] = mod + " => " + to // on Windows with backslashes, as the go command has it
 	}
 	if !forWorkspace(data) {
 		lines = append([]string{"## workspace"}, lines...)

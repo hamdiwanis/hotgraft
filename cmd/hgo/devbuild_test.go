@@ -200,10 +200,10 @@ func TestVendorWorkspace(t *testing.T) {
 	want := strings.Join([]string{
 		"## workspace",
 		"# example.com/a v1.0.0", "## explicit; go 1.25", "example.com/a",
-		"# example.com/b v0.0.0 => ../../b", "## explicit", "example.com/b",
+		"# example.com/b v0.0.0 => " + filepath.FromSlash("../../b"), "## explicit", "example.com/b",
 		"# example.com/c v1.0.0 => example.com/fork v1.2.0",
 		"# example.com/d => " + abs,
-		"# example.com/w => " + filepath.ToSlash(filepath.Join(root, "app", "w")),
+		"# example.com/w => " + filepath.Join(root, "app", "w"),
 		"",
 	}, "\n")
 	if string(got) != want {
@@ -221,6 +221,41 @@ func TestVendorWorkspace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(vendor, "example.com", "a", "a.go")); err != nil {
 		t.Errorf("the program's vendor folder was damaged: %v", err)
+	}
+}
+
+// The go command has to take the copy for consistent with the go.mod files and
+// the workspace, whose folders it has in its own notation.
+func TestVendorWorkspaceConsistent(t *testing.T) {
+	root := t.TempDir()
+	ws, src, dst := filepath.Join(root, "ws"), filepath.Join(root, "src"), filepath.Join(root, "cache", "dev-1", "go.work")
+	app := filepath.Join(ws, "app")
+	t.Setenv("GOWORK", filepath.Join(ws, "go.work"))
+	t.Setenv("GOFLAGS", "")
+	write(t, filepath.Join(ws, "go.work"), "go 1.25\n\nuse ./app\n\nreplace example.com/w => ./w\n")
+	write(t, filepath.Join(app, "go.mod"), "module example.com/app\n\ngo 1.25\n\nrequire (\n\texample.com/m v0.0.0\n\texample.com/w v0.0.0\n)\n\nreplace example.com/m => ../m\n")
+	write(t, filepath.Join(app, "main.go"), "package main\n\nimport (\n\t_ \"example.com/m\"\n\t_ \"example.com/w\"\n)\n\nfunc main() {}\n")
+	for _, m := range []string{"m", "w"} {
+		write(t, filepath.Join(ws, m, "go.mod"), "module example.com/"+m+"\n\ngo 1.25\n")
+		write(t, filepath.Join(ws, m, m+".go"), "package "+m+"\n")
+	}
+	write(t, filepath.Join(src, "go.mod"), "module "+hotgraftModule+"\n\ngo 1.25\n")
+	if _, err := goOutput("go", ws, nil, "work", "vendor"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	replaced, err := workspaceCopy("go", app, filepath.Join(ws, "go.work"), src, dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vendorWorkspace(filepath.Join(ws, "vendor"), filepath.Join(filepath.Dir(dst), "vendor"), replaced); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOWORK", dst)
+	if out, err := goOutput("go", app, nil, "list", "-mod=vendor", "-deps", "."); err != nil || !strings.Contains(out, "example.com/m\nexample.com/w\n") {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 
@@ -256,7 +291,7 @@ func TestVendorWorkspaceReload(t *testing.T) {
 	}
 	want := strings.Join([]string{
 		"## workspace",
-		"# github.com/hamdiwanis/hotgraft-extras v1.0.0 => ../../extras",
+		"# github.com/hamdiwanis/hotgraft-extras v1.0.0 => " + filepath.FromSlash("../../extras"),
 		mod + " v0.6.0",
 		"## explicit; go 1.25",
 		hotgraftModule + "/reload",
