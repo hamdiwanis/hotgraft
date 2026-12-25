@@ -21,7 +21,8 @@ import (
 // goroutine would resume inside it. Otherwise the world is started again
 // and the write retried a moment later. The same check keeps goroutines out
 // of the old function's stack-growth stub when that is unsafe and the stub
-// can't be changed (stub.go, reroute.go).
+// can't be changed (stub.go, reroute.go), and out of the whole function if a
+// loop in it leads back to the bytes the jump replaces (findLoop).
 //
 // Jumps written together share the stop and one walk of the stacks. Each is
 // still checked by itself: those that a goroutine is in the way of are left for
@@ -51,7 +52,7 @@ func (w *write) ready() bool { return !w.done && !w.busy }
 // guard lists the resume PCs at which no goroutine may be stopped while a
 // jump is written. The zero guard checks nothing.
 type guard struct {
-	lo, hi   uintptr // inside the jump: (lo+1, hi]
+	lo, hi   uintptr // inside the jump, or in the whole function: (lo+1, hi]
 	slo, shi uintptr // in the old function's stack-growth stub: [slo, shi]
 }
 
@@ -63,8 +64,9 @@ type span struct {
 	w      *write
 }
 
-// spansOf returns what the guards of ws list, sorted. No two overlap, since
-// each function has one write at most.
+// spansOf returns what the guards of ws list, sorted. No two overlap: each
+// function has one write at most, whose guard stays in that function. The end
+// of one can be the entry of the next, where no span begins.
 func spansOf(ws []*write) []span {
 	var ss []span
 	for _, w := range ws {
@@ -166,7 +168,7 @@ func whenQuiet(ws []*write, apply func() bool) error {
 
 // errBusy is returned when goroutines kept being paused where the jump may not
 // be written under them.
-var errBusy = errors.New("trampoline: goroutines call the function so often that one was always paused at its start")
+var errBusy = errors.New("trampoline: goroutines call the function so often, or loop in it so long, that one was always in the way")
 
 // retry gives up after this long, but not before it made this many attempts:
 // on a loaded system stopping the world takes a while.

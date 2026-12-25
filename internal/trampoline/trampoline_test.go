@@ -1,6 +1,7 @@
 package trampoline
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 //go:noinline
@@ -291,7 +293,14 @@ func second(a *state, b int) int { return work() + 2 }
 func both(a *state, b int) int { return work() + a.n + b }
 
 //go:noinline
-func park(ch chan bool) { ch <- true; <-ch }
+func park(ch chan bool) { <-ch }
+
+// waitUntilIn waits until a goroutine is in the function f of this package.
+func waitUntilIn(f string) {
+	for buf := make([]byte, 64<<10); !bytes.Contains(buf[:runtime.Stack(buf, true)], []byte("trampoline."+f+"(")); {
+		time.Sleep(time.Millisecond)
+	}
+}
 
 // All redirects of a call are made, or none: here a goroutine never gets out
 // of the way of the second one.
@@ -313,7 +322,7 @@ func TestRedirectAll(t *testing.T) {
 	mu.Unlock()
 	ch := make(chan bool)
 	go park(ch)
-	<-ch // it is in park now, not only about to start
+	waitUntilIn("park")
 	ps, err := RedirectAll(js)
 	close(ch)
 	if !errors.Is(err, errBusy) || ps != nil {
@@ -417,5 +426,51 @@ func TestPages(t *testing.T) {
 	want := []pages{{0x1000, 0x2000}, {0x5000, 0x1000}, {0x8000, 0x3000}}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %#x, want %#x", got, want)
+	}
+}
+
+type node struct {
+	next *node
+	n    int
+}
+
+// last is a frameless leaf whose loop starts at its second byte, right behind
+// a short jump to the condition: inside the bytes a 5-byte jump replaces.
+//
+//go:noinline
+func last(l *node) int {
+	for l.next != nil {
+		l = l.next
+	}
+	return l.n
+}
+
+//go:noinline
+func last2(l *node) int { return -1 }
+
+// A goroutine in a loop that starts in the bytes the jump replaces comes back
+// to them, so the jump has to wait until it has left the function.
+func TestRedirectLoopAtStart(t *testing.T) {
+	end := &node{n: 7}
+	for i := range 20 {
+		ring := &node{}
+		ring.next = ring
+		res := make(chan int)
+		go func() { res <- last(ring) }()
+		waitUntilIn("last")
+		time.AfterFunc(20*time.Millisecond, func() { ring.next = end })
+		p, err := Redirect(last, last2)
+		if err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		if r := <-res; r != 7 {
+			t.Fatalf("cycle %d: the call that was in the loop returned %d, want 7", i, r)
+		}
+		if r := last(end); r != -1 {
+			t.Fatalf("cycle %d: got %d after the redirect, want -1", i, r)
+		}
+		if err := p.Undo(); err != nil {
+			t.Fatalf("cycle %d: undo: %v", i, err)
+		}
 	}
 }

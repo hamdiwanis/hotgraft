@@ -61,3 +61,15 @@ func inFunc(entry, pc uintptr) bool {
 	f := runtime.FuncForPC(pc)
 	return f != nil && f.Entry() == entry
 }
+
+// funcEnd returns the end of the function that starts at entry, with the
+// padding behind it.
+func funcEnd(entry uintptr) uintptr {
+	end := entry
+	for step := uintptr(1) << 20; step > 0; step /= 2 {
+		for inFunc(entry, end+step) {
+			end += step
+		}
+	}
+	return end + 1
+}

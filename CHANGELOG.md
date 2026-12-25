@@ -18,6 +18,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - Backup and swap files that an editor leaves in an embedded folder no longer turn the next patch of that package into a restart.
 - On amd64, about one function in ten could not be patched at once while goroutines called it without a pause, and could take a restart.
 - A new import in a program with a `default.pgo` no longer restarts it. hgo now builds without the profile.
+- Patching a small function while a goroutine is in its loop no longer crashes the program. Some loops (`for l.next != nil { l = l.next }`) begin inside the 5 bytes that the jump to the new version takes on amd64, and the goroutine came back to the middle of it. hgo now waits until no goroutine is in such a function, and restarts if one stays for more than a second.
 - `-race` in `GOFLAGS` is refused like the flag. It used to get through, and the first patch ended the program with `fatal error: checkptr`. `-msan`, `-asan` and `-cover` are refused there too.
 - A patched function without parameters that recovers a panic no longer ends the program with `fatal error: no deferreturn` if it defers in a loop or has many returns.
 - Patching the same functions again and again no longer gets slower. Every copy that an earlier patch loaded was redirected with a stop of the program of its own; now all are in one. After 1,000 patches of one function that goroutines were calling, this step took 2.9 s; it takes 26 ms now.

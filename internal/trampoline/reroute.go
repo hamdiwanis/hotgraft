@@ -25,6 +25,7 @@ type original struct {
 	prologue []byte // the start of the function before any redirect
 	stub     stub
 	hasStub  bool
+	loop     int // where the function's first loop starts, if it has no stub (findLoop)
 	moved    int // the stub ends in a thunk with this many bytes of the prologue
 }
 
@@ -46,7 +47,9 @@ func originalOf(entry uintptr) *original {
 			n--
 		}
 		o = &original{prologue: append([]byte(nil), code(entry, n)...)}
-		o.stub, o.hasStub = findStub(entry)
+		if o.stub, o.hasStub = findStub(entry); !o.hasStub {
+			o.loop = findLoop(entry)
+		}
 		originals[entry] = o
 	}
 	return o

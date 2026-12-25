@@ -114,7 +114,9 @@ func RedirectAll(js []Jump) ([]*Patch, error) {
 			return fail(j.From, errors.New("trampoline: the new version is too far away for a second redirect"))
 		}
 		w := &write{addr: j.From, b: jmp}
-		if covers(j.From, len(jmp)) {
+		if !o.hasStub && o.loop < len(jmp) {
+			w.g.lo, w.g.hi = j.From, funcEnd(j.From)
+		} else if covers(j.From, len(jmp)) {
 			w.g.lo, w.g.hi = j.From, j.From+uintptr(len(jmp))
 		}
 		// A second redirect needs this too: a goroutine may be in the stub
