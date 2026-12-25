@@ -190,7 +190,13 @@ func compilePkg(t *testing.T, dir, name, pkgPath, src string) Object {
 	if err != nil {
 		t.Fatalf("compile: %v\n%s", err, b)
 	}
-	caps, leaks := ParseReport(string(b), map[string][]byte{f: []byte(src)})
+	var r Report
+	for part := range slices.Chunk(b, 1000) { // as from a pipe, at no line's end
+		if n, err := r.Write(part); n != len(part) || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	caps, leaks := r.Parse(map[string][]byte{f: []byte(src)})
 	return Object{File: out, Captures: func() Captures { return caps }, Leaks: func() Leaks { return leaks }}
 }
 
@@ -426,5 +432,78 @@ func TestVariableOfOtherPackage(t *testing.T) {
 		if got := hasWarning(objects(t, "main", prog(tc.old, text), prog(tc.new, tc.use)), "main.v"); got != tc.changed {
 			t.Errorf("%s: reported %v, want %v", tc.name, got, tc.changed)
 		}
+	}
+}
+
+// The objects compared last are kept, but not more than fit: a large program
+// has packages that take a hundred MB each.
+func TestSymCache(t *testing.T) {
+	saved := symCache.objs
+	size := symCache.size
+	defer func() { symCache.objs, symCache.size = saved, size }()
+	symCache.objs, symCache.size = nil, 0
+	add := func(key string, size int64) {
+		t.Helper()
+		syms := map[string]*obj.ObjSymbol{key: nil}
+		if got := cached(key, &parsed{key, size, syms}); got == nil || len(got) != 1 {
+			t.Fatalf("%s: got %v", key, got)
+		}
+	}
+	keys := func() (s string) {
+		var sum int64
+		for _, p := range symCache.objs {
+			s += p.key
+			sum += p.size
+		}
+		if sum != symCache.size {
+			t.Errorf("%s: %d bytes, counted %d", s, sum, symCache.size)
+		}
+		return s
+	}
+	const quarter = cacheSize / 4
+	for _, k := range []string{"a", "b", "c", "d"} {
+		add(k, quarter)
+	}
+	if got := keys(); got != "abcd" {
+		t.Errorf("kept %q, want all of abcd", got)
+	}
+	if cached("a", nil) == nil || cached("x", nil) != nil {
+		t.Error("a is missing, or x is there")
+	}
+	add("a", quarter) // there already
+	add("e", quarter)
+	if got := keys(); got != "cdae" {
+		t.Errorf("kept %q, want what was used last: cdae", got)
+	}
+	add("large", 10*cacheSize)
+	if got := keys(); got != "large" {
+		t.Errorf("kept %q, want the last one, however large", got)
+	}
+	add("f", 1)
+	if got := keys(); got != "f" {
+		t.Errorf("kept %q, want f", got)
+	}
+}
+
+// What is kept of an object has no debug information and no part of the file.
+func TestCompactSymbols(t *testing.T) {
+	o := compile(t, t.TempDir(), "a", "package main\n\ntype T struct{ A, B int }\n\nvar big [1 << 20]byte\n\nvar p = &T{1, 2}\n\nfunc f(t *T) int { return t.A + int(big[t.B]) }\n\nfunc main() { println(f(p)) }\n")
+	syms, err := readSymbols(o.File, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, s := range syms {
+		if strings.HasPrefix(name, "go:info.") {
+			t.Errorf("debug information: %s", name)
+		}
+		if f := s.Func; f != nil && (len(f.PCLine) > 32 || len(f.PCSP)+len(f.InlTree) > 0 || len(f.File) != 1 && name == "main.f") {
+			t.Errorf("%s: %+v", name, f)
+		}
+		if cap(s.Data) != len(s.Data) {
+			t.Errorf("%s: %d bytes with room for %d", name, len(s.Data), cap(s.Data))
+		}
+	}
+	if s := syms["main.big"]; s == nil || s.Size != 1<<20 || len(s.Data) != 1<<20 {
+		t.Errorf("main.big: %v", s)
 	}
 }

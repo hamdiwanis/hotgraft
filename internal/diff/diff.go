@@ -11,6 +11,7 @@ import (
 	"go/printer"
 	"go/token"
 	"hash"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -25,10 +26,10 @@ import (
 // Object is one compilation of a package.
 type Object struct {
 	File string
-	// Captures returns what its closures capture (ParseCaptures), nil if
+	// Captures returns what its closures capture (Report), nil if
 	// that is unknown. It is called only if closures may have changed.
 	Captures func() Captures
-	Leaks    func() Leaks // where its parameters go (ParseReport), nil if that is unknown
+	Leaks    func() Leaks // where its parameters go (Report), nil if that is unknown
 	Gone     Gone         // for the old object: what the process has besides it
 	Remains  Remains      // for the old object: what code older than it calls
 	Replaced *Replaced    // for the new one: what Replace returned, if signatures changed
@@ -651,39 +652,68 @@ func initWrites(syms map[string]*obj.ObjSymbol, prefix, name string) bool {
 }
 
 // symCache keeps recently parsed objects by content: the new object of one
-// save is the old object of the next, so each compilation is parsed once.
+// save is the old object of the next, so each compilation is parsed once. It
+// has at least the last one, which can be large, and more if they are smaller
+// than cacheSize together.
 var symCache struct {
 	sync.Mutex
-	keys []string
-	syms map[string]map[string]*obj.ObjSymbol
+	objs []*parsed // the ones used last at the end
+	size int64
+}
+
+// parsed is an object in symCache.
+type parsed struct {
+	key  string // the package and a hash of the file
+	size int64  // of the file; the symbols take up to twice as much
+	syms map[string]*obj.ObjSymbol
+}
+
+const cacheSize = 32 << 20
+
+// cached returns the symbols of the object with the key, nil if symCache does
+// not have it. add is put into the cache first, if it is not nil.
+func cached(key string, add *parsed) map[string]*obj.ObjSymbol {
+	c := &symCache
+	c.Lock()
+	defer c.Unlock()
+	i := slices.IndexFunc(c.objs, func(p *parsed) bool { return p.key == key })
+	switch {
+	case i >= 0:
+		p := c.objs[i]
+		c.objs = append(slices.Delete(c.objs, i, i+1), p)
+	case add != nil:
+		c.objs = append(c.objs, add)
+		c.size += add.size
+		for c.size > cacheSize && len(c.objs) > 1 {
+			c.size -= c.objs[0].size
+			c.objs = slices.Delete(c.objs, 0, 1)
+		}
+	default:
+		return nil
+	}
+	return c.objs[len(c.objs)-1].syms
 }
 
 func readSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
-	data, err := os.ReadFile(file)
+	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(data)
-	key := pkgPath + "\x00" + string(sum[:])
-	symCache.Lock()
-	defer symCache.Unlock()
-	if s, ok := symCache.syms[key]; ok {
+	defer f.Close()
+	h := sha256.New()
+	size, err := io.Copy(h, f)
+	if err != nil {
+		return nil, err
+	}
+	key := pkgPath + "\x00" + string(h.Sum(nil))
+	if s := cached(key, nil); s != nil {
 		return s, nil
 	}
 	s, err := link.ReadObjSymbols(file, pkgPath)
 	if err != nil {
 		return nil, err
 	}
-	if symCache.syms == nil {
-		symCache.syms = map[string]map[string]*obj.ObjSymbol{}
-	}
-	if len(symCache.keys) >= 16 {
-		delete(symCache.syms, symCache.keys[0])
-		symCache.keys = symCache.keys[1:]
-	}
-	symCache.keys = append(symCache.keys, key)
-	symCache.syms[key] = s
-	return s, nil
+	return cached(key, &parsed{key, size, s}), nil
 }
 
 // Signatures returns the signature of every function and method declared in

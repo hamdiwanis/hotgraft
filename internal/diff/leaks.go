@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 )
 
 // Leaks says for each function declared in a package where its parameters go,
@@ -52,12 +51,12 @@ type leakReports struct {
 }
 
 func (r *leakReports) add(line string) {
-	if !strings.Contains(line, " leaks to ") && !strings.Contains(line, "moved to heap: ") && !strings.Contains(line, "calls param: ") {
-		return // most lines
-	}
 	m := leakReport.FindStringSubmatch(line)
 	if m == nil {
 		return
+	}
+	if r.flows == nil {
+		r.flows, r.moved = map[string][]Leak{}, map[string]bool{}
 	}
 	pos := filepath.ToSlash(m[1])
 	switch {

@@ -488,8 +488,8 @@ func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map
 	if info.lang != "" {
 		args = append(args, "-lang="+info.lang) // same language rules (loop variables, ...) as the build
 	}
-	run := func(files []string, flags ...string) (string, error) {
-		args := slices.Concat(args, flags, files)
+	run := func(out io.Writer, flags ...string) error {
+		args := slices.Concat(args, flags, res.Files)
 		c := exec.CommandContext(ctx, b.Go, args...)
 		c.Dir = existing(abs)
 		b.Flags.trace(c.Dir, b.Env, b.Go, args)
@@ -503,33 +503,35 @@ func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map
 		}
 		c.WaitDelay = 2 * time.Second
 		c.Env = append(c.Environ(), b.Env...)
-		msgs, err := c.CombinedOutput()
+		c.Stdout, c.Stderr = out, out
+		err := c.Run()
 		if errors.Is(err, exec.ErrWaitDelay) {
 			err = nil // it is done, but left a process that holds the pipe
 		}
-		return string(msgs), err
+		return err
 	}
 	t0 := time.Now()
 	object := append(names.flags(), "-o", res.Object, fmt.Sprintf("-c=%d", min(cores, runtime.GOMAXPROCS(0), 8)))
-	var msg string
+	var msgs strings.Builder
 	var reported func() (diff.Captures, diff.Leaks)
 	if cores > 1 {
-		reported = report(run, res.Files, names, sources, out)
-		if msg, err = run(res.Files, object...); err != nil {
+		reported = report(run, names, sources, out)
+		if err = run(&msgs, object...); err != nil {
 			reported()
 		}
 	} else {
-		if msg, err = run(res.Files, slices.Concat(names.flags(), []string{"-o", res.Object}, diff.ReportFlags)...); err != nil {
-			msg, err = run(res.Files, object...) // for the errors alone
+		var r diff.Report
+		if err = run(&r, slices.Concat(names.flags(), []string{"-o", res.Object}, diff.ReportFlags)...); err != nil {
+			err = run(&msgs, object...) // for the errors alone
 		}
-		caps, leaks := diff.ParseReport(msg, names.named(sources))
+		caps, leaks := r.Parse(names.named(sources))
 		reported = func() (diff.Captures, diff.Leaks) { return caps, leaks }
 	}
 	res.Captures = func() diff.Captures { caps, _ := reported(); return caps }
 	res.Leaks = func() diff.Leaks { _, leaks := reported(); return leaks }
 	if err != nil {
 		// Show the compiler's messages, as go build would, not the command.
-		msg = strings.TrimSpace(names.located(msg))
+		msg := strings.TrimSpace(names.located(msgs.String()))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -539,22 +541,21 @@ func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map
 	return res, sources, nil
 }
 
-// report starts a compilation of files, which are copies of sources, only for
-// what the compiler says about closures and parameters, and returns a function
-// that waits for it.
-func report(run func(files []string, flags ...string) (string, error), files []string, src sourceNames, sources map[string][]byte, out string) func() (diff.Captures, diff.Leaks) {
+// report starts a compilation of sources only for what the compiler says about
+// closures and parameters, and returns a function that waits for it.
+func report(run func(out io.Writer, flags ...string) error, src sourceNames, sources map[string][]byte, out string) func() (diff.Captures, diff.Leaks) {
 	type reports struct {
 		caps  diff.Captures
 		leaks diff.Leaks
 	}
 	done := make(chan reports, 1)
 	go func() {
-		msgs, err := run(files, slices.Concat(src.flags(), []string{"-o", filepath.Join(out, "report.o")}, diff.ReportFlags)...)
-		if err != nil {
+		var r diff.Report
+		if err := run(&r, slices.Concat(src.flags(), []string{"-o", filepath.Join(out, "report.o")}, diff.ReportFlags)...); err != nil {
 			done <- reports{} // unknown: closures keep their code
 			return
 		}
-		caps, leaks := diff.ParseReport(msgs, src.named(sources))
+		caps, leaks := r.Parse(src.named(sources))
 		done <- reports{caps, leaks}
 	}()
 	return sync.OnceValues(func() (diff.Captures, diff.Leaks) {
@@ -1222,27 +1223,34 @@ func (b *Builder) symabis(info *pkgInfo, files []string, pkgPath, outDir string)
 // ExportData returns the export data (the __.PKGDEF member) of a compiled
 // package archive or object: what importers of the package compile against.
 func ExportData(file string) ([]byte, error) {
-	data, err := os.ReadFile(file)
+	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
 	const magic = "!<arch>\n"
-	if !bytes.HasPrefix(data, []byte(magic)) {
+	hdr := make([]byte, 60)
+	if n, _ := f.ReadAt(hdr, 0); !bytes.HasPrefix(hdr[:n], []byte(magic)) {
 		return nil, fmt.Errorf("build: %s is not an archive", file)
 	}
-	for off := len(magic); off+60 <= len(data); {
-		hdr := data[off : off+60]
-		name := strings.TrimSpace(string(hdr[:16]))
-		var size int
-		if _, err := fmt.Sscan(strings.TrimSpace(string(hdr[48:58])), &size); err != nil || size < 0 || off+60+size > len(data) {
+	// It comes first. The code after it can be much larger.
+	for off := int64(len(magic)); ; {
+		if _, err := f.ReadAt(hdr, off); err != nil {
+			return nil, fmt.Errorf("build: %s has no export data", file)
+		}
+		var size int64
+		if _, err := fmt.Sscan(strings.TrimSpace(string(hdr[48:58])), &size); err != nil || size < 0 {
 			return nil, fmt.Errorf("build: %s: bad archive header", file)
 		}
-		if name == "__.PKGDEF" {
-			return data[off+60 : off+60+size], nil
+		if strings.TrimSpace(string(hdr[:16])) == "__.PKGDEF" {
+			data, err := io.ReadAll(io.NewSectionReader(f, off+60, size))
+			if err == nil && int64(len(data)) != size {
+				err = fmt.Errorf("build: %s ends too early", file)
+			}
+			return data, err
 		}
 		off += 60 + size + size%2
 	}
-	return nil, fmt.Errorf("build: %s has no export data", file)
 }
 
 // Stamp summarizes the contents of files (hgo rewrites its copies of go.mod

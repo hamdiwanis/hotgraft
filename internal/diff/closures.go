@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -52,23 +53,53 @@ type report struct {
 	vars []string
 }
 
-// ParseReport reads the compiler's output with ReportFlags. The reports name
-// the variables; files, the sources by path as passed to the compiler, tell
-// which variable each name is.
-func ParseReport(output string, files map[string][]byte) (Captures, Leaks) {
-	reports := map[string]report{}
-	params := leakReports{map[string][]Leak{}, map[string]bool{}}
-	for l := range strings.Lines(output) {
-		l = strings.TrimRight(l, "\r\n")
-		if strings.Contains(l, " closure, captured vars = ") {
-			if m := closureReport.FindStringSubmatch(l); m != nil {
-				// On Windows too the compiler prints paths with slashes.
-				reports[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
-			}
-			continue
+// Report reads what the compiler prints with ReportFlags. That can be hundreds
+// of bytes for each line of the source, so it keeps only what counts.
+type Report struct {
+	line     []byte // the start of one that is not complete yet
+	closures map[string]report
+	params   leakReports
+}
+
+func (r *Report) Write(p []byte) (int, error) {
+	n := len(p)
+	for {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			r.line = append(r.line, p...)
+			return n, nil
 		}
-		params.add(l)
+		if len(r.line) > 0 {
+			r.line = append(r.line, p[:i]...)
+			r.add(r.line)
+			r.line = r.line[:0]
+		} else {
+			r.add(p[:i])
+		}
+		p = p[i+1:]
 	}
+}
+
+func (r *Report) add(line []byte) {
+	line = bytes.TrimRight(line, "\r")
+	switch {
+	case bytes.Contains(line, []byte(" closure, captured vars = ")):
+		if m := closureReport.FindStringSubmatch(string(line)); m != nil {
+			if r.closures == nil {
+				r.closures = map[string]report{}
+			}
+			// On Windows too the compiler prints paths with slashes.
+			r.closures[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
+		}
+	case bytes.Contains(line, []byte(" leaks to ")), bytes.Contains(line, []byte("moved to heap: ")), bytes.Contains(line, []byte("calls param: ")):
+		r.params.add(string(line))
+	}
+}
+
+// Parse returns what the report says, once the compiler is done. It names the
+// variables; files, the sources by path as passed to the compiler, tell which
+// variable each name is.
+func (r *Report) Parse(files map[string][]byte) (Captures, Leaks) {
 	caps, leaks := Captures{}, Leaks{}
 	for path, src := range files {
 		fset := token.NewFileSet()
@@ -80,8 +111,8 @@ func ParseReport(output string, files map[string][]byte) (Captures, Leaks) {
 		}
 		qualify(f)
 		s := &sourceFile{fset, f}
-		caps.add(path, s, reports)
-		leaks.add(s, params)
+		caps.add(path, s, r.closures)
+		leaks.add(s, r.params)
 	}
 	return caps, leaks
 }

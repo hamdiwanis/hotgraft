@@ -1,6 +1,7 @@
 package link
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"slices"
@@ -280,14 +281,86 @@ func (linker *Linker) HostUses(pkgs []string) []string {
 
 // ReadObjSymbols is a hotgraft addition. It reads one compiled package object
 // and returns its symbols with relocation targets resolved to names, for
-// comparing two compilations of the same package.
+// comparing two compilations of the same package. What that has no use for is
+// left out: the debug information, and of the functions' tables all but the
+// first file name. PCLine is a hash, which tells whether the lines are the same.
 func ReadObjSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
 	linker := initLinker()
 	if err := linker.readObj(file, pkgPath); err != nil {
 		return nil, err
 	}
 	linker.resolveSymbols()
-	return linker.ObjSymbolMap, nil
+	return compact(linker.ObjSymbolMap), nil
+}
+
+// compact returns the symbols without what ReadObjSymbols leaves out. Nothing
+// in them refers to the contents of the file: a name or a few bytes of data
+// would keep all of it in memory.
+func compact(syms map[string]*obj.ObjSymbol) map[string]*obj.ObjSymbol {
+	size, zeros := 0, 0
+	for name, s := range syms {
+		switch {
+		case isDwarf(name):
+			delete(syms, name)
+		case isZero(s.Kind):
+			zeros = max(zeros, len(s.Data))
+		default:
+			size += len(s.Data)
+		}
+		if s.Func != nil {
+			size += sha256.Size
+		}
+	}
+	data, zero := make([]byte, 0, size), make([]byte, zeros)
+	names := make(map[string]string, len(syms))
+	clone := func(name string) string {
+		if n, ok := names[name]; ok {
+			return n
+		}
+		n := strings.Clone(name)
+		names[n] = n
+		return n
+	}
+	out := make(map[string]*obj.ObjSymbol, len(syms))
+	for name, s := range syms {
+		c := &obj.ObjSymbol{Name: clone(s.Name), Kind: s.Kind, DupOK: s.DupOK, Size: s.Size, Type: clone(s.Type), ABI: s.ABI, Weak: s.Weak}
+		if isZero(s.Kind) {
+			c.Data = zero[:len(s.Data):len(s.Data)]
+		} else {
+			n := len(data)
+			data = append(data, s.Data...)
+			c.Data = data[n:len(data):len(data)]
+		}
+		if len(s.Reloc) > 0 {
+			c.Reloc = slices.Clone(s.Reloc)
+			for i, r := range c.Reloc {
+				c.Reloc[i].SymName = clone(r.SymName)
+			}
+		}
+		if f := s.Func; f != nil {
+			c.Func = &obj.FuncInfo{Args: f.Args, Locals: f.Locals, FuncID: f.FuncID, FuncFlag: f.FuncFlag, StartLine: f.StartLine}
+			if len(f.File) > 0 {
+				c.Func.File = []string{clone(f.File[0])}
+			}
+			n, sum := len(data), sha256.Sum256(f.PCLine)
+			data = append(data, sum[:]...)
+			c.Func.PCLine = data[n:len(data):len(data)]
+		}
+		out[clone(name)] = c
+	}
+	return out
+}
+
+// isDwarf reports whether a symbol is debug information (dwarf.InfoPrefix and
+// the others). That of functions has no name and is not read at all.
+func isDwarf(name string) bool {
+	return strings.HasPrefix(name, "go:info.") || strings.HasPrefix(name, "go:constinfo.") || strings.HasPrefix(name, "go:cuinfo.")
+}
+
+// isZero reports whether symbols of the kind are all zeros at first: the
+// object has only their size.
+func isZero(kind int) bool {
+	return kind == symkind.SBSS || kind == symkind.SNOPTRBSS || kind == symkind.STLSBSS
 }
 
 // hostHasPackage reports whether the host binary contains any symbol of pkg.
