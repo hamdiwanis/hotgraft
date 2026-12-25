@@ -109,6 +109,7 @@ var unset int
 		{"blank", "var _ = mk(1)\n", "var _ = mk(1)\n\nvar a = mk(1)\n", "a"},
 		{"another blank", "var _ = mk(1)\n", "var _ = mk(2)\n\nvar a = mk(1)\n", "error: a variable _ has another initial value"},
 		{"new blank", "", "var _ = mk(2)\n\nvar a = mk(1)\n", "error: a variable _ has another initial value"},
+		{"reads some without a value", "", "var e any\n\nvar a = mk(unset)\n\nvar b = e == any(a)\n", "a b unset unset e"},
 		{"blank that does nothing", "", "var _ any = 1\n\nvar a = mk(1)\n", "a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,6 +134,9 @@ var unset int
 					s += fmt.Sprint("(", strings.Join(cs, " "), ")")
 				}
 				got = append(got, s)
+			}
+			if len(inits) > 0 && inits[0].Unset != nil {
+				got = append(got, "unset", strings.ReplaceAll(strings.Join(inits[0].Unset, " "), "main.", ""))
 			}
 			if err != nil {
 				got = []string{"error: " + err.Error()}

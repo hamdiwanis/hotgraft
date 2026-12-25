@@ -322,7 +322,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 	for _, in := range computed {
 		load = append(load, in.Func)
 	}
-	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, load, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "", made...)
+	complete := slices.Clone(made) // the variables that are not missing anything
+	for _, in := range computed {
+		complete = append(complete, in.Unset...)
+	}
+	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, load, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "", complete...)
 	if maps := (*goloader.LeftOutMaps)(nil); errors.As(err, &maps) {
 		resp = fail(err)
 		resp.NeedsRestart = true

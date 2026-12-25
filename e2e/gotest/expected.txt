@@ -54,12 +54,9 @@ floatcmp.go
 initialize.go
 
 == new: uses a variable the program was linked without
-# A table with computed values. In the others, the initial value of a new
-# variable is computed from another new one.
+# A table with computed values, in a file that the save does not change. Nothing
+# used it before.
 cmplxdivide.go
-fixedbugs/issue18661.go
-fixedbugs/issue19040.go
-fixedbugs/issue43444.go
 
 == all: may now keep a variable
 # Closures that call a generic function. hgo does not know what those do with

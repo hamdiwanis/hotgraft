@@ -94,6 +94,18 @@ var initConf = &Config{Name: "conf", Port: port()}
 
 var initList = []*Box{nil, NewBox(initConf.Port)}
 `, "8080conf2 {8080} true"},
+		{"no value", "fmt.Sprint(initSame, initNone, initI)", `var (
+	initNone any
+	initZero struct{ p *int }
+	initSame = initNone == initZero
+	initT    *initNil
+	initI    fmt.Stringer = initT
+)
+
+type initNil struct{}
+
+func (*initNil) String() string { return "none" }
+`, "false <nil> none"},
 		{"goroutine", "<-initC1", "var initC1 = initGo()\n\nfunc initGo() chan string {\n\tc := make(chan string)\n\tgo func() { for { c <- \"from it\" } }()\n\treturn c\n}\n", "from it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

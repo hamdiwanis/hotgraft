@@ -50,4 +50,8 @@ type Init struct {
 	// Reads are variables that must still have their initial value, Old: the
 	// functions use them.
 	Reads []Value `json:"reads,omitempty"`
+	// Unset are variables without an initial value that the package's init
+	// refers to, to compute that of others. If the program was linked without
+	// one, it is zero, and init has not set it.
+	Unset []string `json:"unset,omitempty"`
 }

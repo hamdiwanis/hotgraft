@@ -218,6 +218,13 @@ func NewInits(before, after Compilation, pkgPath string, d *Result) ([]proto.Ini
 		}
 		out = append(out, p)
 	}
+	if init := newSyms[prefix+".init"]; init != nil && len(out) > 0 {
+		for _, r := range init.Reloc { // the first of them tells for all
+			if s := newSyms[r.SymName]; s != nil && isGlobal(r.SymName, prefix) && isVariable(s) && !laidOut(s) && n.of[r.SymName].Func == "" && !slices.Contains(out[0].Unset, r.SymName) {
+				out[0].Unset = append(out[0].Unset, r.SymName)
+			}
+		}
+	}
 	return out, nil
 }
 
