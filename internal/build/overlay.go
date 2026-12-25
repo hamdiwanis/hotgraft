@@ -184,11 +184,18 @@ func whenFree[T any](open func(string) (T, error), path string) (T, error) {
 	}
 }
 
+// What Windows says if someone else has a file open.
+const sharingViolation, accessDenied = syscall.Errno(32), syscall.Errno(5)
+
 // InUse reports whether err can be there because someone else has the file
 // open, as Windows says it.
 func InUse(err error) bool {
-	const sharingViolation, accessDenied = syscall.Errno(32), syscall.Errno(5)
 	return runtime.GOOS == "windows" && (errors.Is(err, sharingViolation) || errors.Is(err, accessDenied))
+}
+
+// saysInUse is InUse for what a program written in Go printed.
+func saysInUse(output string) bool {
+	return runtime.GOOS == "windows" && (strings.Contains(output, sharingViolation.Error()) || strings.Contains(output, accessDenied.Error()))
 }
 
 // ReadDir is os.ReadDir.

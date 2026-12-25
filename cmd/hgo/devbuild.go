@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -425,18 +424,11 @@ func linkFolders(src, dst, except string) error {
 
 // goOutput runs the go command in dir and returns its standard output.
 func goOutput(goBin, dir string, env []string, args ...string) (string, error) {
-	c := exec.Command(goBin, args...)
-	c.Dir = dir
-	if env != nil {
-		c.Env = append(c.Environ(), env...)
+	out, err := build.Run(dir, env, goBin, args...)
+	if ce := (*build.CmdError)(nil); errors.As(err, &ce) {
+		ce.Cmd = "go " + args[0]
 	}
-	var stderr strings.Builder
-	c.Stderr = &stderr
-	out, err := c.Output()
-	if err != nil {
-		return "", &build.CmdError{Cmd: "go " + args[0], Err: err, Stderr: stderr.String(), Dir: dir}
-	}
-	return string(out), nil
+	return out, err
 }
 
 // workspaceCopy writes a copy of the workspace file work to dst with every

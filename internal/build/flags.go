@@ -162,7 +162,7 @@ func asmDefines(env map[string]string) []string {
 // run runs the go command in dir and returns its standard output.
 func (b *Builder) run(dir string, args ...string) (string, error) {
 	b.Flags.trace(dir, b.Env, b.Go, args)
-	return runEnv(dir, b.Env, b.Go, args...)
+	return Run(dir, b.Env, b.Go, args...)
 }
 
 // existing returns dir, or the nearest folder above it if only the overlay has

@@ -1389,7 +1389,7 @@ func (r *runner) imported(dir string) (own map[string]string, patterns map[strin
 	own, patterns = map[string]string{}, map[string][]string{}
 	dir, pkg := build.PlaceOf(dir)
 	out, err := goOutput(r.goBin, dir, r.dev.Env, append(append([]string{"list", "-e", "-deps"}, r.dev.Flags...),
-		"-json=ImportPath,Dir,Module,EmbedPatterns", pkg)...)
+		"-json=ImportPath,Dir,Module,EmbedPatterns,Error", pkg)...) // Error for build.Run
 	if err != nil {
 		return own, patterns
 	}

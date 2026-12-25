@@ -383,7 +383,7 @@ func TestDebug(t *testing.T) {
 		if _, err := b.Load(dir); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := runEnv(dir, nil, goBin, "build", "-gcflags=all="+flags, "-o", filepath.Join(t.TempDir(), "app"), "."); err != nil {
+		if out, err := Run(dir, nil, goBin, "build", "-gcflags=all="+flags, "-o", filepath.Join(t.TempDir(), "app"), "."); err != nil {
 			t.Fatal(err, string(out))
 		}
 		res, err := b.Compile(t.Context(), lib, t.TempDir(), nil, 1)

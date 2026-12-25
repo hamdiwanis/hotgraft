@@ -1004,18 +1004,29 @@ func parseImports(dir string, files []string) (imports, blank []string, err erro
 	return imports, blank, nil
 }
 
-func runEnv(dir string, env []string, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
-	if env != nil {
-		cmd.Env = append(cmd.Environ(), env...) // with PWD=dir
+// Run runs a program in dir, with env added to the environment, and returns its
+// output. The go command does not wait for a file in the middle of a save as
+// ReadFile does, so if that is what it says, it runs again.
+func Run(dir string, env []string, name string, args ...string) (string, error) {
+	for t0, try := time.Now(), 1; ; try++ {
+		cmd := exec.Command(name, args...)
+		cmd.Dir = dir
+		if env != nil {
+			cmd.Env = append(cmd.Environ(), env...) // with PWD=dir
+		}
+		var out, errb bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		// go list -e has the error in its output.
+		if (saysInUse(errb.String()) || saysInUse(out.String())) && (try < 3 || time.Since(t0) < time.Second) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		if err != nil {
+			return "", &CmdError{name + " " + args[0], err, errb.String(), dir}
+		}
+		return out.String(), nil
 	}
-	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		return "", &CmdError{name + " " + args[0], err, errb.String(), dir}
-	}
-	return out.String(), nil
 }
 
 // CmdError is a command that failed, with its messages.
