@@ -117,7 +117,9 @@ type Builder struct {
 	// as last listed. Unlike cache it has all of them.
 	imports map[string][]string
 	embeds  map[string]Embeds // the same for what they embed, by directory
-	asmD    []string          // -D flags for the assembler, from go env
+	// archives are all that go list has reported, by import path.
+	archives map[string]string
+	asmD     []string // -D flags for the assembler, from go env
 	// goVersion is what go env GOVERSION says.
 	goVersion string
 }
@@ -194,6 +196,14 @@ func (b *Builder) Linked(pkg string) bool {
 	defer b.mu.Unlock()
 	_, ok := b.linked[pkg]
 	return ok
+}
+
+// Archives returns the compiled packages the program consists of, by import
+// path, and those that packages of its own import by now.
+func (b *Builder) Archives() map[string]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return maps.Clone(b.archives)
 }
 
 // Imported reports whether one of the program's own packages imports pkg now.
@@ -539,6 +549,10 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	}
 	b.mu.Lock()
 	linked := b.linked
+	if b.archives == nil {
+		b.archives = map[string]string{}
+	}
+	maps.Copy(b.archives, files)
 	b.mu.Unlock()
 	var stale []string
 	for pkg, file := range linked {

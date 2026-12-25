@@ -33,6 +33,9 @@ type Request struct {
 	// something the running program never linked (a std function it never
 	// called, a package it never imported).
 	Archives []Archive `json:"archives,omitempty"`
+	// Find asks which of these symbols the process has. Such a request
+	// patches nothing.
+	Find []string `json:"find,omitempty"`
 	// Patched is set in the last request of a save: the functions that all of
 	// its requests patch, by full name (without a symbol's escapes). Once this
 	// one is applied, the agent calls what the program registered with
@@ -67,8 +70,12 @@ type Response struct {
 	Inited       []string `json:"inited,omitempty"` // packages this patch initialized
 	Steps        []string `json:"steps,omitempty"`
 	Micros       int64    `json:"micros"`
-	PoolUsed     int64    `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
-	PoolSize     int64    `json:"pool_size,omitempty"`
+	// Found answers Request.Find. For a type ("type:*main.T") it has the names
+	// of the methods. Unexported ones follow the symbol prefix of their package
+	// ("example.com/app.run").
+	Found    map[string][]string `json:"found,omitempty"`
+	PoolUsed int64               `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
+	PoolSize int64               `json:"pool_size,omitempty"`
 }
 
 // SocketPath is where the agent of process pid listens: a folder only the

@@ -79,6 +79,9 @@ type Result struct {
 	// did not keep their name: to another number, or nowhere (""), when no
 	// closure of the new code can take over from one that already exists.
 	Closures map[string]string
+	// Methods has the types whose method set changed, by name, except named
+	// types that are not pointers: those are in Warnings.
+	Methods map[string]MethodSets
 	// Kept are the functions with such closures that can outlive the call
 	// that made them: those keep their old code.
 	Kept []string
@@ -209,6 +212,15 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	slices.Sort(res.Changed)
 	slices.Sort(res.Added)
 
+	res.Methods = methodSets(oldSyms, newSyms, func(name string) bool { return strings.HasPrefix(name, "type:"+prefix+".") })
+	for typ, sets := range res.Methods {
+		for name, t := range sets.Old {
+			if now, ok := sets.New[name]; ok && now != t {
+				res.Warnings = append(res.Warnings, "signature changed (a type or constant in it did): "+methodSymbol(typ, name))
+			}
+		}
+	}
+
 	// Type descriptors and globals of this package that changed shape.
 	for name := range newSyms {
 		now, ok := declOf(newHash, prefix, name)
@@ -245,6 +257,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		}
 	}
 	slices.Sort(res.Warnings)
+	res.Warnings = slices.Compact(res.Warnings)
 	return res, nil
 }
 

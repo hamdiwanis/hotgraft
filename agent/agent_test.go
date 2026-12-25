@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"runtime/metrics"
 	"slices"
@@ -303,6 +304,36 @@ func TestApplyNewPackage(t *testing.T) {
 	t.Cleanup(func() { apply(t, request(t, "Encode")) })
 	if got := testprog.Encode("hi"); got != "NBUQ====" {
 		t.Errorf("got %q, want NBUQ====", got)
+	}
+}
+
+// embeds has unexported methods of its own package and of another.
+type embeds struct{ reflect.Type }
+
+func (*embeds) own()    {}
+func (*embeds) Public() {}
+
+// hgo compares these names with those in objects (internal/diff.Methods).
+func TestFind(t *testing.T) {
+	var x any = &embeds{}
+	x.(interface{ own() }).own()
+	testprog.Code(&testprog.Failure{})
+	const self = "github.com/hamdiwanis/hotgraft/agent"
+	resp := Apply(proto.Request{Find: []string{"type:*" + self + ".embeds", "type:*" + progPkg + ".Failure", "type:*nothing.T", progPkg + ".Greet", progPkg + ".nothing"}})
+	if !resp.OK || len(resp.Found) != 3 {
+		t.Fatalf("got %+v", resp)
+	}
+	if _, ok := resp.Found[progPkg+".Greet"]; !ok {
+		t.Errorf("did not find Greet: %v", resp.Found)
+	}
+	if got := resp.Found["type:*"+progPkg+".Failure"]; !slices.Equal(got, []string{"Error"}) {
+		t.Errorf("*Failure has the methods %v, want Error", got)
+	}
+	got := resp.Found["type:*"+self+".embeds"]
+	for _, want := range []string{"Public", "Kind", self + ".own", "reflect.common"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("*embeds has the methods %v, want %s among them", got, want)
+		}
 	}
 }
 

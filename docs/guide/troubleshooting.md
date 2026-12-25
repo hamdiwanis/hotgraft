@@ -57,6 +57,7 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time; let it write somewhere else.
 - `assembly changed`: assembly is never patched.
 - `dependency changed`, `go.mod changed`: a save needs a package that isn't the one the program was built with.
+- `method set changed`: a type gained or lost a method that code looks for while the program runs, such as `String` or, for a template, any exported one ([more](what-patches-live.md#methods-and-interfaces)). Editing the method's body afterwards patches live.
 - `import removed`: a package that was imported as `_`, for what its `init` does, isn't any more.
 - `new global set by init`: a global is initialized by a function call. Initialize it lazily ([example](what-patches-live.md#globals-and-state)).
 - `uses cgo`: the package uses cgo. Move cgo code into a small package of its own.

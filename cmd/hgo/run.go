@@ -295,6 +295,17 @@ func (r *runner) patch(dirs []string) {
 		})
 		changes[i] = d
 	}
+	for _, d := range changes {
+		r.methods.add(d.Methods)
+	}
+	if err := r.methods.check(known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: overrides, linked: r.builder.Linked, all: true}); err != nil {
+		why := reasons(err)
+		if why == nil {
+			why = []string{err.Error()}
+		}
+		r.restartNow(why...)
+		return
+	}
 	var patched, old []string
 	last := -1 // of the packages to patch
 	for i, d := range changes {
@@ -529,6 +540,7 @@ type runner struct {
 	ldflags         string              // the user's, added to hgo's own
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
+	methods         methodSets          // changed since the program started
 	pending         map[string]bool     // changed packages not patched yet
 	added           int                 // how many packages add added
 	agent           map[string]bool     // the agent's packages, if the go command counts them as the program's
@@ -840,7 +852,7 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 	defer os.RemoveAll(out)
 	r.cleanup()
 	dirs := r.dirs
-	r.sessions = map[string]*session{}
+	r.sessions, r.methods = map[string]*session{}, methodSets{dynamic: r.methods.dynamic}
 	for i, d := range dirs {
 		imports, err := r.builder.Imports(d)
 		if err != nil {

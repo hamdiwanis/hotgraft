@@ -171,6 +171,24 @@ func Apply(req proto.Request) (resp proto.Response) {
 		step("read %d host symbols", len(hostSyms))
 	}
 
+	if len(req.Find) > 0 {
+		resp.Found = map[string][]string{}
+		for _, name := range req.Find {
+			addr, ok := hostSyms[name]
+			if !ok {
+				addr, ok = shared[name]
+			}
+			switch {
+			case ok && strings.HasPrefix(name, "type:"):
+				resp.Found[name] = goloader.MethodNames(addr)
+			case ok || len(loadedFuncs[name]) > 0:
+				resp.Found[name] = nil
+			}
+		}
+		resp.OK = true
+		return resp
+	}
+
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
 	funcs, away := renumber(req.Closures)

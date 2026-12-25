@@ -120,3 +120,7 @@ Go 1.28 release candidate.
 - `link/hotgraft.go` `ReadObjFuncs` takes the packages that the patched one
   imports: those new to the host are loaded and initialized even if no code
   refers to them (`import _ "x"`).
+- `link/hotgraft.go` `MethodNames` lists the methods in a type descriptor of
+  the process, and `obj/dynamic.go` reads what a compiled package can find
+  methods by at run time (interface types, lookups by name): hgo restarts if
+  the descriptor lacks a method that code would look for.

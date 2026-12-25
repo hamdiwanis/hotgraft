@@ -50,6 +50,8 @@ The diff also decides when **not** to patch:
 
 Those need a restart, and `hgo run` does it.
 
+**Method sets** are decided with the agent's help. The process keeps its type descriptors: a patch can't add a method to one, because the descriptor has 32-bit offsets into the binary, and libraries such as `encoding/json` remember what they once found out about a type. So when the methods of a type differ, hgo asks the agent which ones the process's descriptor has. If it has none for the type, the patch brings the new one. Otherwise hgo reads the interface types in the archives of all packages of the program (0.1 to 0.3 s for a web server, once per run, and only then) and restarts if the type implements one of them with the old methods but not with the new, or the reverse. It also restarts for an exported method if the process has a function that the compiler marked as looking up methods by name. It keeps comparing at later saves, since those can bring an interface that a method added earlier makes the type implement.
+
 ## 4. Load into the process
 
 The agent links the changed functions into the running process with a modified copy of [goloader](https://github.com/pkujhd/goloader):

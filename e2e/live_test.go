@@ -50,3 +50,38 @@ func TestInitImports(t *testing.T) {
 		`func() string { _, f, err := image.DecodeConfig(strings.NewReader("GIF89a\x01\x00\x01\x00\x00\x00\x00")); return fmt.Sprint(len(reg.Names), c.C, " ", f, err) }()`), Patched, "3c gif<nil>")
 	step(t, s, "import _ removed", prog(b, "reg.Names"), Restart, "[b]")
 }
+
+// TestMethodSets adds methods to a type that is in an interface already: the
+// process has its method set, and code that looks for methods goes by that.
+func TestMethodSets(t *testing.T) {
+	prog := func(imports, value, decls string) map[string]string {
+		return map[string]string{"main.go": serve(imports, value, "type T struct{ N int }\n\nvar p any = &T{3}\n\n"+decls)}
+	}
+	const (
+		double = "func (t *T) Double() int { return 2 * t.N }\n"
+		str    = "func (t *T) String() string { return \"T!\" }\n"
+		total  = "func (t *T) Total() int { return 3 * t.N }\n"
+		half   = "func (t *T) half() int { return t.N / 2 }\n"
+	)
+	s := startOne(t, prog("", "p", ""))
+	step(t, s, "helper", prog("", "p, p.(*T).Double()", double), Patched, "&{3} 6")
+	step(t, s, "interface with the helper of an earlier save", prog("", "is(p)",
+		double+"func is(x any) bool { _, ok := x.(interface{ Double() int }); return ok }\n"), Restart, "true")
+	step(t, s, "String and nothing else", prog("", "is(p)",
+		double+str+"func is(x any) bool { _, ok := x.(interface{ Double() int }); return ok }\n"), Restart, "true")
+	step(t, s, "String is found", prog("", "p", double+str), Patched, "T!")
+	step(t, s, "helper removed", prog("", `p, "one less"`, str), Patched, "T! one less")
+	step(t, s, "String removed", prog("", "p", ""), Restart, "&{3}")
+	if want := "method set changed: *main.T no longer implements fmt.Stringer"; !strings.Contains(s.Log(), want) {
+		t.Errorf("hgo did not say %q", want)
+	}
+
+	// A template finds methods by name.
+	const imports = "\t\"strings\"\n\t\"text/template\""
+	show := func(text string) string {
+		return "func show() string {\n\tvar sb strings.Builder\n\terr := template.Must(template.New(\"\").Parse(\"" + text + "\")).Execute(&sb, p)\n\treturn fmt.Sprint(sb.String(), \" \", err)\n}\n"
+	}
+	s = startOne(t, prog(imports, "show()", show("{{.N}}")))
+	step(t, s, "helper no template can use", prog(imports, "show(), p.(*T).half()", half+show("{{.N}}")), Patched, "3 <nil> 1")
+	step(t, s, "method for a template", prog(imports, "show()", half+total+show("{{.Total}}")), Restart, "9 <nil>")
+}

@@ -83,6 +83,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	return (*Linker)(linker), needInit, err
 }
 
+// MethodNames is a hotgraft addition; see link.MethodNames.
+func MethodNames(typ uintptr) []string { return link.MethodNames(typ) }
+
 // LeftOutMaps is a hotgraft addition; see link.LeftOutMaps.
 type LeftOutMaps = link.LeftOutMaps
 

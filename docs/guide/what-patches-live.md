@@ -13,7 +13,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Constants, including ones used by other packages (the packages that import it are recompiled and patched too) | <span class="chip live">live</span> |
 | New functions, including one called from another package in the same save | <span class="chip live">live</span> |
 | Editing a function an earlier patch added | <span class="chip live">live</span> |
-| New methods with a pointer receiver | <span class="chip live">live</span> |
+| New methods with a pointer receiver, unless [something looks for them](#methods-and-interfaces) | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
@@ -23,6 +23,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
 | A function's or method's signature (parameter, result or receiver types, or the size of an array in it), even with every caller updated | <span class="chip restart">restart</span> |
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
+| A method with a pointer receiver that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | New methods with a value receiver (they change the type's method set) | <span class="chip restart">restart</span> |
 | New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
@@ -128,6 +129,15 @@ hgo ✓ patched main.routes · 34ms
 Restart (Ctrl-C and run again) if you need those to change as well.
 
 The compiler names closures by their position in the function. hgo matches them by what they are, so adding or removing one doesn't mix up the others. Where it can't tell which is which, for example when one of several is removed and the rest are edited in the same save, those that already exist keep their old code.
+
+## Methods and interfaces
+
+Code that calls a new method directly finds it. Code that asks a value for its methods while the program runs doesn't: a type assertion like `v.(fmt.Stringer)`, and with it `fmt`, `encoding/json`, `errors` and `net/http`, looks in a table that the program was built with. So hgo compares the methods in that table with those of the new code and restarts if the difference could be noticed:
+
+- The type now implements an interface that any package of the program knows, or no longer does. hgo names it: `method set changed: *store.Item now implements fmt.Stringer`. It can be one that a later save adds.
+- An exported method is new or gone, and the program has code that looks methods up by name: `text/template`, `html/template`, `net/rpc` or a use of `reflect`. In such a program a new helper method stays live if it is unexported.
+
+A method that none of this applies to is live, and so is any method of a type whose values never get into an interface.
 
 ## Signatures and packages
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
@@ -201,4 +202,59 @@ func isGlobalVar(sym *obj.Sym) bool {
 	}
 	i := strings.LastIndexByte(name, '.')
 	return i > 0 && i < len(name)-1
+}
+
+// MethodNames returns the names of the methods in the type descriptor at typ:
+// the exported ones as they are, the others after the symbol prefix of their
+// package ("example.com/app.run").
+func MethodNames(typ uintptr) []string {
+	t := (*_type)(adduintptr(typ, 0))
+	u := t.uncommon()
+	if u == nil {
+		return nil
+	}
+	var out []string
+	for i, m := range u.methods() {
+		n := t.nameOff(m.name)
+		name := n.Name()
+		if i >= int(u.xcount) {
+			pkg, ok := namePkgPath(t, unsafe.Pointer(n.Bytes))
+			if !ok {
+				pkg = t.nameOff(u.pkgPath).Name()
+			}
+			name = obj.PathToPrefix(pkg) + "." + name
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// namePkgPath returns the package path that an unexported name (an
+// internal/abi.Name) has if it is of another package than t.
+func namePkgPath(t *_type, p unsafe.Pointer) (string, bool) {
+	const hasTag, hasPkgPath = 1 << 1, 1 << 2
+	flags := *(*byte)(p)
+	if flags&hasPkgPath == 0 {
+		return "", false
+	}
+	end := uintptr(1)
+	skip := func() { // a length and that many bytes
+		n, shift := uintptr(0), 0
+		for {
+			b := *(*byte)(unsafe.Add(p, end))
+			end++
+			n |= uintptr(b&0x7f) << shift
+			if shift += 7; b&0x80 == 0 {
+				break
+			}
+		}
+		end += n
+	}
+	skip()
+	if flags&hasTag != 0 {
+		skip()
+	}
+	var off nameOff
+	copy((*[4]byte)(unsafe.Pointer(&off))[:], unsafe.Slice((*byte)(unsafe.Add(p, end)), 4))
+	return t.nameOff(off).Name(), true
 }

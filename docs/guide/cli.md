@@ -64,6 +64,7 @@ Restart reasons:
 | `assembly changed: pkg` | A `.s` file changed. |
 | `dependency changed: P` | A package outside your module isn't the one the program was built with any more, and the save needs it. |
 | `go.mod changed` | The save imports something that `go.mod` gained since the program was built. |
+| `method set changed: T ...` | A method makes the type implement an interface, or its removal ends that, or code can look it up by name. The line says which. See [Methods and interfaces](what-patches-live.md#methods-and-interfaces). |
 | `import removed: P` | An `import _` is gone. What the `init` of the package did can't be undone. |
 | `new global set by init: V` | A new global whose value is computed at startup. |
 | `... uses cgo, which cannot be patched` | The package uses cgo. |
@@ -165,6 +166,8 @@ hgo patch -pid PID [-funcs FUNCS] [-go CMD] [-v] PKG
 Patches a running program once. The program must import `github.com/hamdiwanis/hotgraft/agent` and be built with `-gcflags=all=-l -ldflags=-checklinkname=0`, by the same toolchain. `PKG` is the directory of the package to compile.
 
 A patch can't be the first code to use a large global map in a program built this way: the linker dropped the map, and hgo patch says so. `hgo run` builds its programs so that they keep such maps.
+
+Unless `PKG` is the main package, hgo patch doesn't know what else is in the program. It refuses to add or remove an exported method of a type whose [methods can be looked for](what-patches-live.md#methods-and-interfaces).
 
 | Flag | Meaning |
 |---|---|

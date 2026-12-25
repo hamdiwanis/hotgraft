@@ -60,6 +60,13 @@ func patchCmd(args []string) error {
 		if d, err = s.check(c); err != nil {
 			return err
 		}
+		s.methods.add(d.Methods)
+		k := known{pid: s.pid, instance: *s.instance, archives: s.builder.Archives(), own: map[string]string{c.res.ImportPath: c.res.Object}}
+		k.linked = func(pkg string) bool { return !slices.Contains(c.init, pkg) } // those may be new
+		k.all = c.res.PkgPath == "main"                                           // nothing imports that
+		if err := s.methods.check(k); err != nil {
+			return err
+		}
 		if len(d.Changed) == 0 && len(c.init) == 0 {
 			return errors.New("no function bodies changed")
 		}
@@ -97,6 +104,7 @@ type session struct {
 	captures   func() diff.Captures // what the closures of the running code capture; nil if unknown
 	asm        string               // build.Result.Asm of the running code
 	added      bool                 // new to the program: there is no running code yet
+	methods    methodSets           // for hgo patch; hgo run has one for all packages
 	blank      []string             // packages the running code imports as _ for what their init does
 }
 
@@ -119,6 +127,7 @@ type saved struct {
 	Asm      string
 	Instance string
 	Blank    []string
+	Methods  map[string]methodSet
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -127,7 +136,7 @@ func (s *session) save() error {
 	if s.captures != nil {
 		caps = s.captures()
 	}
-	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm, *s.instance, s.blank})
+	data, err := json.Marshal(saved{s.sigs, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types})
 	if err != nil {
 		return err
 	}
@@ -147,7 +156,7 @@ func (s *session) load() {
 			}
 		}
 		*s.instance = v.Instance
-		s.sigs, s.gone, s.asm, s.blank = v.Sigs, v.Gone, v.Asm, v.Blank
+		s.sigs, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Gone, v.Asm, v.Blank, v.Methods
 		s.captures = func() diff.Captures { return v.Captures }
 	}
 }
