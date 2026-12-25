@@ -230,6 +230,7 @@ func (s *Session) stop() { s.stopOnce.Do(s.end) }
 
 func (s *Session) end() {
 	if err := s.interrupt(s.cmd.Process); err != nil {
+		s.t.Logf("killing hgo, no Ctrl-C: %v", err)
 		_ = s.cmd.Process.Kill()
 	}
 	done := make(chan struct{})

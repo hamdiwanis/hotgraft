@@ -123,6 +123,7 @@ func (s *testSession) stop() int {
 	default:
 	}
 	if err := interrupt(s.cmd.Process); err != nil {
+		s.t.Logf("killing hgo test, no Ctrl-C: %v", err)
 		_ = s.cmd.Process.Kill()
 	}
 	select {
