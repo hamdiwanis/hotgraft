@@ -272,6 +272,52 @@ func TestEmbedsDuringBuild(t *testing.T) {
 	}
 }
 
+// What a program does to its files when it starts is not a save. What comes
+// later is.
+func TestEmbedsStarted(t *testing.T) {
+	dir := embedModule(t)
+	in := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }
+	b := &build.Builder{Go: filepath.Join(runtime.GOROOT(), "bin", "go")}
+	age(t, dir)
+	own, err := b.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &embeds{}
+	e.builtFrom(b, slices.Collect(maps.Keys(own)), time.Now())
+	e.remember()
+	for _, p := range e.pkgs {
+		p.sums() // of what is there now
+	}
+	if got := e.started(); len(got) > 0 {
+		t.Errorf("nothing changed: %q", got)
+	}
+	write(t, in("web/index.html"), "two")
+	write(t, in("schema.sql"), "schema") // the same
+	write(t, in("web/new.html"), "new")
+	write(t, in("web/_draft.html"), "not embedded")
+	if err := os.Remove(in("web/sub/a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join("web", "index.html"), filepath.Join("web", "new.html"), filepath.Join("web", "sub", "a.txt")}
+	if got := e.started(); !slices.Equal(got, want) {
+		t.Errorf("started: %q, want %q", got, want)
+	}
+	check := func(what string, wantWhy ...string) {
+		t.Helper()
+		if _, why, _ := e.after(t, b); !slices.Equal(why, wantWhy) {
+			t.Errorf("%s: %q, want %q", what, why, wantWhy)
+		}
+	}
+	check("then nothing")
+	write(t, in("conf/app.json"), "{ }")
+	check("a save", "embedded file changed: "+filepath.Join("conf", "app.json"))
+	write(t, in("conf/app.json"), "{}")
+	write(t, in("web/index.html"), "three")
+	write(t, in("web/other.html"), "other")
+	check("saves of the same files", "embedded file added: "+filepath.Join("web", "other.html"), "embedded file changed: "+filepath.Join("web", "index.html"))
+}
+
 // A pattern can ask for a file that is still to be written.
 func TestEmbedsExpect(t *testing.T) {
 	dir := embedModule(t)

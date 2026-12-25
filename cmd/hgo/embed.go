@@ -427,6 +427,38 @@ func (e *embeds) saved() bool {
 	return false
 }
 
+// started is called when the program has started. What changed in the files
+// meanwhile is most likely its own doing, and would be again the next time: it
+// is not a save. started returns the files that are not known to be the same as
+// in the program.
+func (e *embeds) started() []string {
+	e.scan()
+	var differ []string
+	for dir, p := range e.pkgs {
+		for f := range p.files {
+			if !p.seen.files[f].there {
+				delete(p.files, f)
+				differ = append(differ, shown(dir, f))
+			}
+		}
+		for f, st := range p.seen.files {
+			switch {
+			case p.files[f] && st != p.built[f]:
+				p.built[f] = st
+				was, ok := p.sums()[f]
+				if now, err := contents(filepath.Join(dir, filepath.FromSlash(f))); !ok || err != nil || now != was {
+					differ = append(differ, shown(dir, f))
+				}
+			case st.there && !p.files[f] && !p.left[f]:
+				p.files[f], p.built[f] = true, st
+				differ = append(differ, shown(dir, f))
+			}
+		}
+	}
+	e.why, e.dirty, e.moved = nil, false, false
+	return sortedOnce(differ)
+}
+
 // settle is how long files have to stay the same before a save is over: poll,
 // or longer if one came or went. Many programs save by writing a temporary
 // file beside the old one, or delete the old one first.
@@ -522,16 +554,21 @@ func (e *embeds) drop(dir string) {
 }
 
 // differs adds a reason to restart: file, embedded by the package in dir,
-// changed or was added or removed. It is named like files in compile errors,
-// relative to the working directory.
+// changed or was added or removed.
 func (e *embeds) differs(how, dir, file string) {
+	e.why = append(e.why, "embedded file "+how+": "+shown(dir, file))
+}
+
+// shown returns how to name file, embedded by the package in dir: like files in
+// compile errors, relative to the working directory.
+func shown(dir, file string) string {
 	file = filepath.FromSlash(file)
 	if wd, err := os.Getwd(); err == nil {
 		if rel, err := filepath.Rel(wd, filepath.Join(dir, file)); err == nil && !strings.HasPrefix(rel, "..") {
-			file = rel
+			return rel
 		}
 	}
-	e.why = append(e.why, "embedded file "+how+": "+file)
+	return file
 }
 
 // reasons returns how the files in the program differ from those on disk, a

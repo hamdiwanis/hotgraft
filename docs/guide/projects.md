@@ -61,6 +61,7 @@ It could change the variable in the running program instead, but most programs p
 
 - hgo watches the embedded files of every package it watches, in subfolders too. A file that is added to an embedded folder, or matches a pattern such as `templates/*.html`, or is removed, counts as well. The go command decides which files are embedded: without `all:`, names in an embedded folder that begin with `.` or `_` are not.
 - A file saved with the same contents changes nothing.
+- What changes between the start of the program and the `watching` line is not taken for a save. It is most likely the program that writes there, and it would do so after each restart. If the contents are others now, hgo says `changed while the program started, which does not count as a save`; if it was you, save the file again.
 - As long as the code on disk doesn't build, hgo shows the error and the program keeps running. That includes a pattern that no file matches any more.
 - Backup, swap and lock files of editors (`index.html~`, `.index.html.swp`, `#index.html#`) and `.DS_Store` never count, also where `go build` would embed them.
 - With thousands of embedded files, hgo checks a part of them at each look, so that patches don't wait for them. It can take a second or two to notice a save among 10,000 files.

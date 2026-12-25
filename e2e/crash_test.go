@@ -144,7 +144,7 @@ func init() {
 	go panic("at once")
 }
 `))
-	next("building", "watching")
+	next("building", "watching", "warning")
 	crashed("panic: at once", "")
 	quiet()
 	save(t, s, crashing(`"v6"`, "var state struct{ A int }\n"))

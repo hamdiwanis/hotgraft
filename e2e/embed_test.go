@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -171,6 +172,47 @@ func TestEmbedDuringBuild(t *testing.T) {
 	if got := s.Body("/"); got != "v1 conf/x=2;web/a.txt=3;web/b.txt=4; hey\n" {
 		t.Errorf("after a build that failed: the page is %q", got)
 	}
+}
+
+// TestEmbedOwn: a program that writes to a file that it embeds while it starts
+// is built once for each save. hgo would not get to the end of that otherwise.
+func TestEmbedOwn(t *testing.T) {
+	prog := func(value, data string) map[string]string {
+		return map[string]string{"main.go": serve("\t_ \"embed\"\n\n\t_ \"example.com/app/early\"", value+`, log != ""`, `
+//go:embed log.txt
+var log string
+
+func init() { _ = os.WriteFile("log.txt", `+data+`, 0o600) }
+`)}
+	}
+	files := prog(`"v1"`, "fmt.Append(nil, os.Getpid())")
+	files["log.txt"] = ""
+	files["early/early.go"] = "package early\n\nfunc init() {}\n"
+	s := startOne(t, files)
+	builds := func(want int) {
+		t.Helper()
+		time.Sleep(500 * time.Millisecond) // for hgo to look again
+		if n := strings.Count(s.Log(), "hgo › building"); n != want {
+			t.Fatalf("%d builds, want %d:\n%s", n, want, s.Log())
+		}
+	}
+	const note = "hgo ! changed while the program started, which does not count as a save: log.txt"
+	builds(1)
+	if !strings.Contains(s.Log(), note) {
+		t.Errorf("no word about it:\n%s", s.Log())
+	}
+	step(t, s, "a patch", prog(`"v2"`, "fmt.Append(nil, os.Getpid())"), Patched, "v2 false")
+	restarted(t, s, "a save of the file", func() { save(t, s, map[string]string{"log.txt": "mine"}) }, `embedded file changed: log\.txt`, "v2 true")
+	builds(2)
+	step(t, s, "now the same contents each time", prog(`"v2"`, `[]byte("same")`), Restart, "v2 true")
+	builds(3)
+
+	// It ends before its agent starts.
+	save(t, s, map[string]string{"early/early.go": "package early\n\nimport \"os\"\n\nfunc init() {\n\t_ = os.WriteFile(\"log.txt\", []byte(\"early\"), 0o600)\n\tos.Exit(3)\n}\n"})
+	if _, ok := s.Wait(regexp.MustCompile("^hgo · waiting for the next save"), time.Minute); !ok {
+		t.Fatalf("the program did not end:\n%s", s.Log())
+	}
+	builds(4)
 }
 
 // TestEmbedNewPackage: what a package embeds that the program gets by a patch

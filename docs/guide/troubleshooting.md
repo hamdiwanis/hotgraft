@@ -73,7 +73,7 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `global changed type`: a package-level variable has a new type.
 - `function became a variable`, `variable became a function`: code in the program still uses the old one.
 - `generic function uses its type parameters differently`: running callers pass it a table of the types it needs, and the new body needs more.
-- `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time; let it write somewhere else.
+- `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time, unless it does so [while it starts](projects.md#embedded-files); let it write somewhere else.
 - `assembly changed`: assembly is never patched.
 - `dependency changed`, `go.mod changed`: a save needs a package that isn't the one the program was built with.
 - `method set changed`: a type gained or lost a method that code looks for while the program runs, such as `String` or, for a template, any exported one ([more](what-patches-live.md#methods-and-interfaces)). Editing the method's body afterwards patches live.

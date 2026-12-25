@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -124,14 +125,18 @@ func shortName(sym string) string {
 // names lists symbols short, at most four.
 func names(syms []string) string {
 	var out []string
-	for i, s := range syms {
-		if i == 4 {
-			out = append(out, fmt.Sprintf("+%d more", len(syms)-4))
-			break
-		}
+	for _, s := range syms {
 		out = append(out, shortName(s))
 	}
-	return strings.Join(out, ", ")
+	return few(out)
+}
+
+// few lists at most four items.
+func few(items []string) string {
+	if n := len(items); n > 4 {
+		items = append(slices.Clone(items[:4]), fmt.Sprintf("+%d more", n-4))
+	}
+	return strings.Join(items, ", ")
 }
 
 // ms rounds a duration for messages.

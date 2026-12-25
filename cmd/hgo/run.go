@@ -924,18 +924,12 @@ func (r *runner) startOnce() error {
 	defer func() {
 		if !started { // do not leave the program running if hgo gives up
 			app.stop()
+			r.embeds.begin() // what it wrote is not a save
 		}
 	}()
 
 	err = r.baselines(own, app)
-	select {
-	case <-app.done:
-		if app.crash != nil {
-			r.embeds.begin() // as in runCmd
-		}
-	default:
-	}
-	if r.saved() {
+	if r.savedSource() {
 		return errSaved // if there is an err, it can be for half of an edit
 	}
 	if err != nil {
@@ -946,8 +940,12 @@ func (r *runner) startOnce() error {
 	}
 	started = true
 	r.app, r.why, r.pending = app, nil, map[string]bool{}
+	wrote := r.embeds.started() // first: what is saved after the next line counts
 	ready("watching %s · %s · pid %d", relDir(r.dir), plural(len(r.dirs), "package", "packages"), app.cmd.Process.Pid)
 	emit("watching", watchingEvent{relDir(r.dir), r.dir, app.cmd.Process.Pid, len(r.dirs)})
+	if len(wrote) > 0 {
+		warn("changed while the program started, which does not count as a save: %s", few(wrote))
+	}
 	r.hook.live(change{restarted: true, pid: app.cmd.Process.Pid})
 	return nil
 }
@@ -970,9 +968,12 @@ func (r *runner) watchDirs(own map[string]string, t0 time.Time) {
 	r.seen = seen
 }
 
-// saved reports whether a file changed since the state in r.seen.
+// savedSource reports whether a source file changed since the state in r.seen.
+func (r *runner) savedSource() bool { return !maps.Equal(r.watch.snapshot(r.dirs), r.seen) }
+
+// saved is savedSource, for embedded files too.
 func (r *runner) saved() bool {
-	if !maps.Equal(r.watch.snapshot(r.dirs), r.seen) {
+	if r.savedSource() {
 		return true
 	}
 	t0 := time.Now()
@@ -1211,7 +1212,7 @@ func (r *runner) waitForAgent(p *process) error {
 			return interrupted{sig}
 		case <-time.After(wait):
 		}
-		if slow && r.saved() {
+		if slow && r.savedSource() {
 			step("saved: starting over")
 			return errSaved
 		}

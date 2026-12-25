@@ -62,6 +62,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestDependency` | A dependency edited in place is never mixed into a patch. |
 | `TestEmbed` | Embedded files of two packages, among 3,000 others: changed, added and removed files restart with the file's name, also when Go code is saved with them; the same contents, files that aren't embedded and temporary files don't; a restart that would not build doesn't happen. |
 | `TestEmbedDuringBuild` | Embedded files saved while the program is built, or missing for a build. |
+| `TestEmbedOwn` | A program that writes to a file it embeds while it starts is built once for each save, also if it exits before its agent starts. |
 | `TestEmbedNewPackage` | Files embedded by a package that a patch brings in, also one written after the code. |
 | `TestEditorFiles` | Lock files and drafts next to the source change nothing. |
 | `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
