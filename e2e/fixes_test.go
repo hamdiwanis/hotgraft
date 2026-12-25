@@ -125,8 +125,7 @@ func TestPackages(t *testing.T) {
 	// One save breaks store and edits main: nothing is applied. Fixing store
 	// applies both.
 	broken := []Replace{r("store/store.go", `return "+x2"`, `return x2`)}
-	s.Save(broken, false)
-	s.Save([]Replace{r("main.go", `"A=%d B=%d"`, `"a=%d b=%d"`)}, false)
+	s.Save(append([]Replace{r("main.go", `"A=%d B=%d"`, `"a=%d b=%d"`)}, broken...), false)
 	if v, d := s.Verdict(); v != Refused {
 		t.Fatalf("broken save: %s %s", v, d)
 	}

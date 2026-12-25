@@ -24,13 +24,16 @@ func serve(imports, value, decls string) string {
 // save writes whole files, as saves.
 func save(t *testing.T, s *Session, files map[string]string) {
 	t.Helper()
+	var order []string
+	paths := map[string]string{}
 	for p, data := range files {
 		p = filepath.Join(s.dir, p)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		writeAtomic(t, p, data)
+		order, paths[p] = append(order, p), data
 	}
+	writeTogether(t, order, paths)
 }
 
 // step saves files and checks hgo's verdict and the page.

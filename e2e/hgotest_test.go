@@ -112,18 +112,24 @@ const resultLine = "^(ok  |FAIL)\t"
 // it passed or not, and that each of wants is in the output.
 func (s *testSession) run(name string, files map[string]string, pass bool, wants ...string) string {
 	s.t.Helper()
+	var gone, order []string
+	paths := map[string]string{}
 	for _, f := range slices.Sorted(maps.Keys(files)) {
 		file := filepath.Join(s.dir, f)
 		if files[f] == "" {
-			if err := os.Remove(file); err != nil {
-				s.t.Fatal(err)
-			}
+			gone = append(gone, file)
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			s.t.Fatal(err)
 		}
-		writeAtomic(s.t, file, files[f])
+		order, paths[file] = append(order, file), files[f]
+	}
+	writeTogether(s.t, order, paths)
+	for _, file := range gone {
+		if err := os.Remove(file); err != nil {
+			s.t.Fatal(err)
+		}
 	}
 	out := s.until(resultLine)
 	if got := strings.Contains(out, "\nok  \t") || strings.HasPrefix(out, "ok  \t"); got != pass {

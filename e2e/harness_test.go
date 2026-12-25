@@ -369,25 +369,35 @@ func (s *Session) Save(rs []Replace, undo bool) {
 		}
 		files[p] = strings.Replace(src, old, new, 1)
 	}
-	for _, p := range order {
-		writeAtomic(s.t, p, files[p])
-	}
+	writeTogether(s.t, order, files)
 }
 
 func writeAtomic(t *testing.T, path, data string) {
 	t.Helper()
-	tmp := path + ".e2e-tmp"
-	if err := os.WriteFile(tmp, []byte(data), 0o644); err != nil {
-		t.Fatal(err)
+	writeTogether(t, []string{path}, map[string]string{path: data})
+}
+
+// writeTogether saves files, in this order, as close together as it can: hgo
+// takes a pause of 20ms for the end of a save, and a busy CI machine easily
+// makes one while a file is written.
+func writeTogether(t *testing.T, order []string, files map[string]string) {
+	t.Helper()
+	const tmp = ".e2e-tmp"
+	for _, path := range order {
+		if err := os.WriteFile(path+tmp, []byte(files[path]), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	err := os.Rename(tmp, path)
-	// Windows does not replace a file while someone, such as hgo, reads it.
-	for i := 0; err != nil && runtime.GOOS == "windows" && i < 100; i++ {
-		time.Sleep(10 * time.Millisecond)
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		t.Fatal(err)
+	for _, path := range order {
+		err := os.Rename(path+tmp, path)
+		// Windows does not replace a file while someone, such as hgo, reads it.
+		for i := 0; err != nil && runtime.GOOS == "windows" && i < 100; i++ {
+			time.Sleep(10 * time.Millisecond)
+			err = os.Rename(path+tmp, path)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
