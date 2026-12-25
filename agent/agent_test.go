@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/hamdiwanis/hotgraft/internal/archives"
+	"github.com/hamdiwanis/hotgraft/internal/goloader"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 	"github.com/hamdiwanis/hotgraft/internal/testprog"
 )
@@ -174,6 +175,72 @@ func TestApplyState(t *testing.T) {
 	patch(t, "Count", "calls++;", "calls += 10;")
 	if got := testprog.Count(); got != n+10 {
 		t.Errorf("got %d, want %d", got, n+10)
+	}
+}
+
+// The compiler leaves a type's functions to compare and hash values out of a
+// package that only allocates them (weak definitions, from Go 1.28). A later
+// patch may need them, and whatever knows the type has to agree on which it is.
+func TestApplyWeakType(t *testing.T) {
+	const body = `return "none" }`
+	fixed := func() (s string) {
+		defer func() {
+			if r := recover(); r != nil {
+				s = fmt.Sprint("panic: ", r)
+			}
+		}()
+		return testprog.Fixed(7)
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		{"allocate", `fixed = []int16{n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; return "allocated" }`, "allocated"},
+		{"compare", `x, y := any([11]int16{n}), any([11]int16{n}); fixed = map[any]string{x: "found"}; return fmt.Sprint(x == y) }`, "true"},
+		{"allocate again", `if len([]int16{n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) != 11 { fixed = nil }; return "allocated" }`, "allocated"},
+		{"know the type", `m := fixed.(map[any]string)
+			for k := range m {
+				switch k.(type) {
+				case [11]int16:
+					return m[[11]int16{n}]
+				}
+			}
+			return "another type" }`, "found"},
+	} {
+		apply(t, request(t, "Fixed", body, tc.body))
+		if got := fixed(); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+		runtime.GC()
+	}
+	apply(t, request(t, "Fixed"))
+}
+
+// When a patch and a package it brings in both define a type, the definition
+// that is not weak counts.
+func TestWeakTypeInTwoPackages(t *testing.T) {
+	dir := t.TempDir()
+	compile := func(pkg, src string, args ...string) string {
+		file, obj := filepath.Join(dir, pkg+".go"), filepath.Join(dir, pkg+".o")
+		if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("go", append(append([]string{"tool", "compile", "-l", "-p", pkg, "-o", obj}, args...), file)...).CombinedOutput(); err != nil {
+			t.Fatalf("compile: %v\n%s", err, out)
+		}
+		return obj
+	}
+	dep := compile("dep", "package dep\n\nvar X any\n\nfunc F(n int16) bool { return any([11]int16{n}) == X }\n")
+	cfg := filepath.Join(dir, "importcfg")
+	if err := os.WriteFile(cfg, []byte("packagefile dep="+dep+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app := compile("app", "package app\n\nimport \"dep\"\n\nvar S []int16\n\nfunc F(n int16) bool { S = []int16{n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; return dep.F(n) }\n", "-importcfg", cfg)
+	for range 50 { // the packages are read in random order
+		linker, _, err := goloader.ReadObjFuncs(app, "app", []string{"app.F"}, map[string]uintptr{}, [][2]string{{dep, "dep"}}, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sym := linker.SymMap["type:[11]int16"]; sym == nil || sym.Weak {
+			t.Fatalf("type:[11]int16 is %+v, want the definition of package dep", sym)
+		}
 	}
 }
 

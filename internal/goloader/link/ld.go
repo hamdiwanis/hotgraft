@@ -64,7 +64,8 @@ type CodeModule struct {
 	Globals   map[string]uintptr
 	// Types holds the type descriptors and itabs placed in this module (a
 	// hotgraft addition), for the same reason: a type a later patch loads
-	// again would be a different type to the runtime.
+	// again would be a different type to the runtime. Weak ones stay out
+	// (see isTypelink).
 	Types     map[string]uintptr
 	stringMap map[string]*string
 	module    *moduledata
@@ -172,7 +173,7 @@ func (linker *Linker) adaptSymbolOffset(codeModule *CodeModule) {
 			offset := 0
 			switch sym.Kind {
 			case symkind.SNOPTRDATA, symkind.SRODATA, symkind.SNOPTRDATAFIPS, symkind.SRODATAFIPS:
-				if isTypeName(sym.Name) {
+				if isTypelink(sym) {
 					offset += segment.dataLen
 				} else if isItabName(sym.Name) {
 					offset += segment.dataLen + segment.noPtrTypeDataLen
@@ -216,7 +217,7 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		return symbol, nil
 	}
 	objsym := linker.ObjSymbolMap[name]
-	symbol = &obj.Sym{Name: objsym.Name, Kind: objsym.Kind, Type: objsym.Type}
+	symbol = &obj.Sym{Name: objsym.Name, Kind: objsym.Kind, Type: objsym.Type, Weak: objsym.Weak}
 	linker.SymMap[symbol.Name] = symbol
 	if symPtr != nil {
 		if _, ok := symPtr[name]; ok {
@@ -245,7 +246,7 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		linker.Data = append(linker.Data, objsym.Data...)
 		bytearrayAlign(&linker.Data, constants.PtrSize)
 	case symkind.SNOPTRDATA, symkind.SRODATA, symkind.SNOPTRDATAFIPS, symkind.SRODATAFIPS:
-		if isTypeName(symbol.Name) {
+		if isTypelink(symbol) {
 			//golang 1.27 remove moduledata.typelink, store all type symbols together
 			symbol.Offset = len(linker.NoPtrTypeData)
 			linker.NoPtrTypeData = append(linker.NoPtrTypeData, objsym.Data...)
@@ -451,7 +452,7 @@ func (linker *Linker) addSymbolMap(symPtr map[string]uintptr, codeModule *CodeMo
 			symbolMap[name] = uintptr(sym.Offset + segment.dataBase)
 			if isGlobalVar(sym) {
 				codeModule.Globals[sym.Name] = symbolMap[name]
-			} else if isTypeName(sym.Name) || isItabName(sym.Name) {
+			} else if isTypelink(sym) || isItabName(sym.Name) {
 				codeModule.Types[sym.Name] = symbolMap[name]
 			}
 		}
@@ -687,7 +688,7 @@ func UnresolvedSymbols(linker *Linker, symPtr map[string]uintptr) []string {
 
 func checkUnimplementedInterface(linker *Linker, symPtr map[string]uintptr) map[string]map[string]int {
 	for _, sym := range linker.SymMap {
-		if isTypeName(sym.Name) && sym.Offset != constants.InvalidOffset {
+		if isTypelink(sym) && sym.Offset != constants.InvalidOffset {
 			typ := (*_type)(unsafe.Pointer(&(linker.NoPtrTypeData[sym.Offset])))
 			if typ.Kind() == reflect.Interface {
 				for _, typeName := range getUnimplementedInterfaceType(linker.SymMap[sym.Name], symPtr) {

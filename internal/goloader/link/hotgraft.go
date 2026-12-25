@@ -126,6 +126,16 @@ func hostHasPackage(symPtr map[string]uintptr, pkg string) bool {
 	return false
 }
 
+// isTypelink reports whether sym is a type descriptor for the runtime and for
+// later modules to find. From Go 1.28 the compiler marks one as weak if the
+// package only allocates values of the type, such as the array of a slice
+// literal: the functions that compare and hash the values are missing. As the
+// linker does, the loader keeps those apart from the others. If a later patch
+// got one, comparing two interfaces with such arrays would panic. Two
+// descriptors of a type do no harm here: code to which it matters which type a
+// value has makes the compiler write a full one, and those are shared.
+func isTypelink(sym *obj.Sym) bool { return isTypeName(sym.Name) && !sym.Weak }
+
 // isGlobalVar reports whether sym is a package-level variable (not type,
 // string, funcdata or other compiler-generated data).
 func isGlobalVar(sym *obj.Sym) bool {

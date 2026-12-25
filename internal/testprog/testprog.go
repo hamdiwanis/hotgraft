@@ -127,6 +127,11 @@ func Deep(n int, p *Box) int {
 	return Deep(n-1, p) + buf[n%64] - n
 }
 
+// Fixed is patched to use an array type that the program does not have.
+func Fixed(n int16) string { return "none" }
+
+var fixed any
+
 func Encode(s string) string { return "plain " + s }
 
 func Make(name string) func() string {

@@ -237,6 +237,12 @@ func (pkg *Pkg) ResolveSymbols(packages map[string]*Pkg, ObjSymbolMap map[string
 	}
 	for _, sym := range pkg.Syms {
 		replacePkgPath(sym, pkg.PkgPath)
+		// From Go 1.28 the descriptor of a type that a package only allocates
+		// is weak: it has no functions to compare and hash values. As in the
+		// linker, another package's, which has them, wins.
+		if have := ObjSymbolMap[sym.Name]; have != nil && sym.Weak && !have.Weak {
+			continue
+		}
 		ObjSymbolMap[sym.Name] = sym
 	}
 }
@@ -272,7 +278,7 @@ func symRef2Index(s goobj.SymRef, r *goobj.Reader) uint32 {
 
 func (pkg *Pkg) addSym(r *goobj.Reader, index uint32, goArchive *Archive) *ObjSymbol {
 	s := r.Sym(index)
-	symbol := ObjSymbol{Name: s.Name(r), Kind: int(s.Type()), DupOK: s.Dupok(), Size: (int64)(s.Siz()), ABI: uint(s.ABI()), Func: nil}
+	symbol := ObjSymbol{Name: s.Name(r), Kind: int(s.Type()), DupOK: s.Dupok(), Weak: s.WeakDef(), Size: (int64)(s.Siz()), ABI: uint(s.ABI()), Func: nil}
 
 	if symbol.Kind == symkind.Sxxx || symbol.Name == constants.EmptyString {
 		return &symbol
