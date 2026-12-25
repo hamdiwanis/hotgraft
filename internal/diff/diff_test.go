@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/hamdiwanis/hotgraft/internal/archives"
 )
 
 // compile compiles one file of package main and returns the object.
@@ -69,9 +71,19 @@ func importcfg(t *testing.T) string {
 }
 
 var fmtArchives = sync.OnceValues(func() ([]byte, error) {
-	c := exec.Command(filepath.Join(runtime.GOROOT(), "bin", "go"), "list", "-export", "-deps", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "fmt")
-	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
-	return c.Output()
+	dir, err := filepath.Abs(".")
+	if err != nil {
+		return nil, err
+	}
+	files, err := archives.Go{Cmd: filepath.Join(runtime.GOROOT(), "bin", "go"), Env: []string{"GOTOOLCHAIN=local"}}.Linked(dir, []string{"fmt"})
+	if err != nil {
+		return nil, err
+	}
+	var cfg strings.Builder
+	for pkg, file := range files {
+		fmt.Fprintf(&cfg, "packagefile %s=%s\n", pkg, file)
+	}
+	return []byte(cfg.String()), nil
 })
 
 // compilePkg compiles one file as package pkgPath and returns the object.

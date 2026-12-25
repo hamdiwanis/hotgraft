@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/hamdiwanis/hotgraft/internal/archives"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 	"github.com/hamdiwanis/hotgraft/internal/testprog"
 )
@@ -28,17 +29,20 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// exports lists the export files of testprog's dependencies and of packages
-// that patches import.
+// exports lists the archives of testprog's dependencies and of packages that
+// patches import.
 var exports = sync.OnceValues(func() ([]proto.Archive, error) {
-	out, err := exec.Command("go", "list", "-export", "-deps", "-f", "{{if .Export}}{{.ImportPath}}={{.Export}}{{end}}",
-		progPkg, "encoding/base32", "strings").Output()
+	dir, err := filepath.Abs(".")
 	if err != nil {
-		return nil, fmt.Errorf("go list: %w", err)
+		return nil, err
+	}
+	files, err := archives.Go{Cmd: "go"}.Linked(dir, []string{progPkg, "encoding/base32", "strings"})
+	if err != nil {
+		return nil, err
 	}
 	var as []proto.Archive
-	for l := range strings.Lines(string(out)) {
-		if pkg, file, ok := strings.Cut(strings.TrimSpace(l), "="); ok && pkg != progPkg {
+	for pkg, file := range files {
+		if pkg != progPkg {
 			as = append(as, proto.Archive{Path: file, PkgPath: pkg})
 		}
 	}

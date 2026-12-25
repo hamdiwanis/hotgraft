@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/hamdiwanis/hotgraft/internal/archives"
 	"github.com/hamdiwanis/hotgraft/internal/diff"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
@@ -99,6 +100,8 @@ type Builder struct {
 	imports map[string][]string
 	embeds  map[string]Embeds // the same for what they embed, by directory
 	asmD    []string          // -D flags for the assembler, from go env
+	// goVersion is what go env GOVERSION says.
+	goVersion string
 }
 
 // Load asks the go command about the program in dir, which was just built,
@@ -418,6 +421,7 @@ func CacheDir() (string, error) {
 type listed struct {
 	ImportPath, Name, Dir, Export string
 	GoFiles, CgoFiles, SFiles     []string
+	Imports                       []string
 	EmbedPatterns, EmbedFiles     []string
 	Module                        *struct {
 		Main             bool
@@ -430,21 +434,29 @@ type listed struct {
 // knew nothing about.
 func (b *Builder) list(dir string) (*pkgInfo, error) {
 	t0 := time.Now()
+	export, err := b.exportsArchives(dir)
+	if err != nil {
+		return nil, err
+	}
 	// Same compiler flags as the host's dev build, so these are the very
 	// archives the host was linked from: patches may load code from them.
-	out, err := runEnv(dir, b.Env, b.Go, append(append([]string{"list"}, b.ListFlags...), "-export", "-deps", "-gcflags=all=-l",
-		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,EmbedPatterns,EmbedFiles,Module", ".")...)
+	flags := append(slices.Clip(b.ListFlags), "-gcflags=all=-l")
+	args := append(append([]string{"list"}, flags...), "-deps",
+		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,Imports,EmbedPatterns,EmbedFiles,Module")
+	if export {
+		args = append(args, "-export")
+	}
+	out, err := runEnv(dir, b.Env, b.Go, append(args, ".")...)
 	if err != nil {
 		var ce *CmdError
-		if errors.As(err, &ce) && strings.HasPrefix(ce.Stderr, "# ") {
-			// "# example.com/app/store" and the compiler's messages: -export
-			// compiles what is not in the build cache.
-			_, msg, _ := strings.Cut(ce.Stderr, "\n")
-			return nil, &CompileError{strings.TrimSpace(msg), ParseDiagnostics(msg, dir)}
+		if errors.As(err, &ce) {
+			if err := buildError(ce.Stderr, dir); err != nil {
+				return nil, err
+			}
 		}
 		return nil, err
 	}
-	archives, own := map[string]string{}, map[string]string{}
+	files, own := map[string]string{}, map[string]string{}
 	var pkgs []listed // the program's own; the one in dir is the last
 	for dec := json.NewDecoder(strings.NewReader(out)); ; {
 		var p listed
@@ -454,7 +466,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 			return nil, fmt.Errorf("build: parse go list: %w", err)
 		}
 		if p.Export != "" {
-			archives[p.ImportPath] = p.Export
+			files[p.ImportPath] = p.Export
 		}
 		if p.Module != nil && p.Module.Main {
 			own[p.Dir] = p.ImportPath
@@ -464,12 +476,28 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	if len(pkgs) == 0 {
 		return nil, fmt.Errorf("%s is not a package of the main module", dir)
 	}
+	if !export {
+		p := pkgs[len(pkgs)-1]
+		imports := slices.DeleteFunc(slices.Clone(p.Imports), func(i string) bool { return i == "C" })
+		if len(p.CgoFiles) > 0 {
+			imports = append(imports, "runtime/cgo", "syscall") // in the code cgo generates
+		}
+		if files, err = (archives.Go{Cmd: b.Go, Flags: flags, Env: b.Env}).Linked(p.Dir, imports); err != nil {
+			var ge *archives.Error
+			if errors.As(err, &ge) {
+				if err := buildError(ge.Stderr, dir); err != nil {
+					return nil, err
+				}
+			}
+			return nil, err
+		}
+	}
 	b.mu.Lock()
 	linked := b.linked
 	b.mu.Unlock()
 	var stale []string
 	for pkg, file := range linked {
-		if now, ok := archives[pkg]; ok && now != file && !slices.ContainsFunc(pkgs, func(p listed) bool { return p.ImportPath == pkg }) {
+		if now, ok := files[pkg]; ok && now != file && !slices.ContainsFunc(pkgs, func(p listed) bool { return p.ImportPath == pkg }) {
 			stale = append(stale, pkg)
 		}
 	}
@@ -490,7 +518,7 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 		if err != nil {
 			return nil, err
 		}
-		info.archives, info.own, last = archives, own, info
+		info.archives, info.own, last = files, own, info
 		b.mu.Lock()
 		if b.imports == nil {
 			b.imports, b.embeds = map[string][]string{}, map[string]Embeds{}
@@ -509,6 +537,43 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 		}
 	}
 	return last, nil
+}
+
+// buildError returns the compiler's messages in what the go command printed
+// when it had to compile a package that is not in the build cache:
+// "# example.com/app/store" and the messages. It returns nil if there are none.
+func buildError(stderr, dir string) error {
+	if !strings.HasPrefix(stderr, "# ") {
+		return nil
+	}
+	_, msg, _ := strings.Cut(stderr, "\n")
+	return &CompileError{strings.TrimSpace(msg), ParseDiagnostics(msg, dir)}
+}
+
+// exportsArchives reports whether go list -export names the archives. From Go
+// 1.28 on it names files with type information only.
+func (b *Builder) exportsArchives(dir string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.goVersion == "" {
+		out, err := runEnv(dir, b.Env, b.Go, "env", "GOVERSION")
+		if err != nil {
+			return false, err
+		}
+		b.goVersion = strings.TrimSpace(out)
+	}
+	return exportsArchives(b.goVersion), nil
+}
+
+// exportsArchives is for a version as go env GOVERSION has it: go1.27.5,
+// go1.28rc1, devel go1.29-1a2b3c4 or go1.28.1-X:jsonv2.
+func exportsArchives(goVersion string) bool {
+	_, v, _ := strings.Cut(goVersion, "go1.")
+	if i := strings.IndexFunc(v, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+		v = v[:i]
+	}
+	minor, err := strconv.Atoi(v)
+	return err == nil && minor < 28
 }
 
 // newInfo takes from go list's answer what compiling the package needs.
