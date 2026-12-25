@@ -149,7 +149,8 @@ func startCmd(t *testing.T, cmd *exec.Cmd, moduleDir, pkg, addr string, stop fun
 	if s.cmd.Env == nil {
 		s.cmd.Env = env()
 	}
-	s.cmd.Dir = moduleDir
+	// As a shell does: on macOS the temp folder is reached by a symbolic link.
+	s.cmd.Dir, s.cmd.Env = moduleDir, append(s.cmd.Env, "PWD="+moduleDir)
 	out, err := s.cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
