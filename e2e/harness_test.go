@@ -129,7 +129,8 @@ func Start(t *testing.T, moduleDir, pkg, addr string, args ...string) *Session {
 func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, args ...string) *Session {
 	t.Helper()
 	// -v: timings and code pool use, for the report.
-	cmdArgs := append(append([]string{"run", "-v", "-go", goBin()}, hgoFlags...), pkg)
+	cmdArgs := append([]string{"run", "-v", "-go", goBin()}, strings.Fields(os.Getenv("HOTGRAFT_E2E_FLAGS"))...)
+	cmdArgs = append(append(cmdArgs, hgoFlags...), pkg)
 	cmd := exec.Command(hgo(t), append(cmdArgs, args...)...)
 	newGroup(cmd)
 	return startCmd(t, cmd, moduleDir, pkg, addr, interrupt)

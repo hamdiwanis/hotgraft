@@ -11,6 +11,8 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - Saving a file that a package embeds with `//go:embed` restarts the program right away, with the reason (`embedded file changed: web/index.html`). So does adding a file to an embedded folder or removing one. Nothing happened until the next save of Go code in that package.
 - The Go 1.28 release candidate (go1.28rc1) works. Its support is not final until Go 1.28 is out.
 - From this release on, there is hgo as a [binary](https://hamdiwanis.github.io/hotgraft/getting-started#binaries) for every platform, with checksums, an SBOM and build provenance. [Releases and support](https://hamdiwanis.github.io/hotgraft/project/releases) says how to check them, and what is supported.
+- `hgo run -debug` builds the program and its patches without optimizations, so that a debugger finds every variable. `hgo patch -debug` patches a program built that way.
+- A page about [debugging](https://hamdiwanis.github.io/hotgraft/guide/debugging): how to attach, what a debugger sees of a patched program, and what it doesn't.
 
 ### Fixed
 - Writing `interface{}` as `any` in a signature, `uint8` as `byte` or `int32` as `rune`, patches live. It restarted, although the types are the same.

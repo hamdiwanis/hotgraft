@@ -124,6 +124,15 @@ type Builder struct {
 	goVersion string
 }
 
+// patchFlags are the compiler flags for a patch: those of the program's dev
+// build but for DevGCFlags' setting. -l: with inlining on, a changed function
+// would be copied into its callers and they would look changed too. -N, if a
+// debugger is to find the variables: functions compiled with and without it can
+// call each other, but each would look changed.
+func (b *Builder) patchFlags() []string {
+	return slices.DeleteFunc(strings.Fields(cmp.Or(b.GCFlags, "-l")), func(f string) bool { return strings.HasPrefix(f, "-d=") })
+}
+
 // Load asks the go command about the program in dir, which was just built,
 // and returns its own packages (those of the main module or the workspace,
 // the code a developer edits) as a map from directory to import path.
@@ -320,9 +329,7 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 		return nil, nil, err
 	}
 	res.Object = filepath.Join(out, path.Base(info.importPath)+".o")
-	// -l matches the host's dev build: with inlining on, a changed function
-	// would be copied into its callers and they would look changed too.
-	args := []string{"tool", "compile", "-p", res.PkgPath, "-l", "-importcfg", res.ImportCfg}
+	args := append([]string{"tool", "compile", "-p", res.PkgPath, "-importcfg", res.ImportCfg}, b.patchFlags()...)
 	if len(info.sFiles) > 0 {
 		// Without the assembly functions' ABIs the compiler would call them
 		// with the register ABI and pass them garbage.

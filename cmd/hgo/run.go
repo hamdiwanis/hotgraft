@@ -26,8 +26,26 @@ import (
 )
 
 // devFlags are required for patching: no inlining, runtime linknames, and the
-// symbol table (-s=false, after the user's -ldflags, wins over their -s).
-var devFlags = []string{"-gcflags=all=" + build.DevGCFlags, "-ldflags=-checklinkname=0"}
+// symbol table (-s=false, after the user's -ldflags, wins over their -s). With
+// debug, optimizations are off too, and the debug information is kept.
+func devFlags(ldflags string, debug bool) []string {
+	ld := "-ldflags=-checklinkname=0"
+	if ldflags != "" {
+		ld += " " + ldflags
+	}
+	ld += " -s=false"
+	if debug {
+		ld += " -w=false"
+	}
+	return []string{"-gcflags=all=" + gcflags(debug), ld}
+}
+
+func gcflags(debug bool) string {
+	if debug {
+		return "-N " + build.DevGCFlags
+	}
+	return build.DevGCFlags
+}
 
 func runCmd(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
@@ -35,6 +53,7 @@ func runCmd(args []string) error {
 	poll := fs.Duration("poll", 20*time.Millisecond, "how often to check files for changes")
 	tags := fs.String("tags", "", "build tags, as for go build")
 	ldflags := fs.String("ldflags", "", "linker flags, as for go build (e.g. -X main.version=dev)")
+	debug := fs.Bool("debug", false, "turn off optimizations, for debuggers: slower, but every variable can be inspected")
 	onPatch := fs.String("on-patch", "", "shell command to run after each save that is live, patched or with a restart")
 	jsonOut := fs.Bool("json", false, "write events to standard output, one JSON object per line; the program's standard output goes to standard error")
 	race := fs.Bool("race", false, "not supported: race-instrumented code cannot be patched")
@@ -87,7 +106,7 @@ func runCmd(args []string) error {
 		return err
 	}
 	defer removeTemp(tmp)
-	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], opts: devOptions{Tags: *tags}, ldflags: *ldflags,
+	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], opts: devOptions{Tags: *tags}, ldflags: *ldflags, debug: *debug,
 		tmp: tmp, bin: filepath.Join(tmp, "bin", filepath.Base(dir)+exeSuffix()), sigs: sigs}
 	// Catch signals before starting the program: a program started while
 	// hgo still ignores SIGINT (as a background job of a script does) would
@@ -586,6 +605,7 @@ type runner struct {
 	dev             *devBuild
 	opts            devOptions
 	ldflags         string              // the user's, added to hgo's own
+	debug           bool                // build without optimizations
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
 	methods         methodSets          // changed since the program started
@@ -702,16 +722,7 @@ func (e interrupted) exitCode() exitCode {
 func (r *runner) build() error {
 	step("building %s", relDir(r.dir))
 	emit("building", buildingEvent{relDir(r.dir), r.dir})
-	flags := slices.Clone(devFlags)
-	for i, f := range flags {
-		if strings.HasPrefix(f, "-ldflags=") {
-			if r.ldflags != "" {
-				f += " " + r.ldflags
-			}
-			flags[i] = f + " -s=false"
-		}
-	}
-	args := append(append(append([]string{"build"}, flags...), r.dev.Flags...), "-o", r.bin, ".")
+	args := append(append(append([]string{"build"}, devFlags(r.ldflags, r.debug)...), r.dev.Flags...), "-o", r.bin, ".")
 	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
 	var output bytes.Buffer
@@ -791,7 +802,7 @@ func (r *runner) startOnce() error {
 		r.watchBroken(t0)
 		return err
 	}
-	r.builder = &build.Builder{Go: r.goBin, GCFlags: build.DevGCFlags, ListFlags: dev.Flags, Env: dev.Env}
+	r.builder = &build.Builder{Go: r.goBin, GCFlags: gcflags(r.debug), ListFlags: dev.Flags, Env: dev.Env}
 	own, err := r.builder.Load(r.dir)
 	if err != nil {
 		return err

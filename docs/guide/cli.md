@@ -13,6 +13,7 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | `-go CMD` | `go` | Go command to build and patch with. Use it to pick a toolchain, e.g. `-go go1.26.12`. |
 | `-tags LIST` | | Build tags, as for `go build`. |
 | `-ldflags FLAGS` | | Extra linker flags, e.g. `-X main.version=dev`. `-s` is overridden (with a warning): patching needs the symbol table. |
+| `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable ([Debugging](debugging.md)). |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
 | `-on-patch CMD` | | Shell command to run after each save that is live. See [below](#on-patch). |
 | `-json` | | Write [events](#json) to standard output, one JSON object per line. The program's standard output goes to standard error. |
@@ -45,7 +46,7 @@ hgo ✗ compile error
 | `·` | Nothing to do: the save changed nothing compiled (a comment, formatting) or left an embedded file as it was, the program exited cleanly, or hgo is waiting for the next save. |
 | `↻` | Restarting, with the reasons under it. |
 | `!` | A warning; hgo carries on. |
-| `✗` | An error. A compile error keeps the program running the last good code. |
+| `✗` | An error. A compile error keeps the program running the last good code, and so does a debugger's breakpoint that is [in the way of a patch](debugging.md#save-while-debugging). |
 
 Colors are used only when standard error is a terminal. `NO_COLOR` (any value) or `TERM=dumb` turns them off; `FORCE_COLOR` turns them on.
 
@@ -104,7 +105,7 @@ hgo ✓ patched store.Name · 31ms
 hgo run -on-patch 'curl -s --retry 10 --retry-delay 1 --retry-connrefused localhost:8080/health && ./refresh-browser' ./cmd/server
 ```
 
-Runs a command when a save is live, to refresh a browser or run a test. It runs through `sh -c` (`cmd /c` on Windows), in the folder hgo was started in, once per save, however many packages the save changed. It doesn't run when the program first starts, for a save that changed nothing, or for one that doesn't compile or is [refused](troubleshooting.md#not-patched-a-debugger-has-a-breakpoint-at-the-start-of).
+Runs a command when a save is live, to refresh a browser or run a test. It runs through `sh -c` (`cmd /c` on Windows), in the folder hgo was started in, once per save, however many packages the save changed. It doesn't run when the program first starts, for a save that changed nothing, or for one that doesn't compile or is [refused](debugging.md#save-while-debugging).
 
 It also runs **after a restart**, since that makes a save live as well, and what has to be refreshed doesn't care how the new code got there. `HOTGRAFT_EVENT` tells the two apart. After a restart the new program may still be starting, so a command that needs its port has to wait for it, like the one above.
 
@@ -164,7 +165,7 @@ hgo ✗ program exited before the agent started (exit status 3)
 ## `hgo patch`
 
 ```
-hgo patch -pid PID [-funcs FUNCS] [-go CMD] [-v] PKG
+hgo patch -pid PID [-funcs FUNCS] [-go CMD] [-debug] [-v] PKG
 ```
 
 Patches a running program once. The program must import `github.com/hamdiwanis/hotgraft/agent` and be built with `-gcflags=all=-l -ldflags=-checklinkname=0`, by the same toolchain. `PKG` is the directory of the package to compile.
@@ -178,6 +179,7 @@ Unless `PKG` is the main package, hgo patch doesn't know what else is in the pro
 | `-pid PID` | Process to patch. |
 | `-funcs LIST` | Comma-separated functions to patch, by full symbol name, e.g. `main.render,main.(*Server).hello`. |
 | `-go CMD` | Go command; must be the toolchain the program was built with. |
+| `-debug` | The program was built with `-gcflags='all=-N -l'`: compile the patch like that too. |
 | `-v` | Print timings and the packages loaded for the patch. |
 
 A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup) is told about these patches too.

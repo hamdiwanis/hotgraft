@@ -2,6 +2,8 @@
 // way hgo builds a program (-s=false because go test drops the symbol table):
 //
 //	go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent
+//
+// or with '-gcflags=all=-N -l', as hgo run -debug does.
 package agent
 
 import (
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"runtime/debug"
 	"runtime/metrics"
 	"slices"
 	"strings"
@@ -58,6 +61,18 @@ var exports = sync.OnceValues(func() ([]proto.Archive, error) {
 	return as, nil
 })
 
+// compileArgs returns the go command's arguments to compile a patch with the
+// flags that this program was compiled with, as hgo does.
+func compileArgs(args ...string) []string {
+	flags := []string{"tool", "compile", "-l"}
+	if info, ok := debug.ReadBuildInfo(); ok && slices.ContainsFunc(info.Settings, func(s debug.BuildSetting) bool {
+		return s.Key == "-gcflags" && strings.Contains(s.Value, "-N")
+	}) {
+		flags = append(flags, "-N")
+	}
+	return append(flags, args...)
+}
+
 // request compiles testprog with the replacements (old, new, ...) and returns
 // a request to patch funcs, named without the package.
 func request(t *testing.T, funcs string, edits ...string) proto.Request {
@@ -86,7 +101,7 @@ func request(t *testing.T, funcs string, edits ...string) proto.Request {
 	if err := errors.Join(os.WriteFile(file, []byte(src), 0o600), os.WriteFile(cfgFile, []byte(cfg.String()), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("go", "tool", "compile", "-l", "-p", progPkg, "-importcfg", cfgFile, "-o", obj, file).CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", compileArgs("-p", progPkg, "-importcfg", cfgFile, "-o", obj, file)...).CombinedOutput(); err != nil {
 		t.Fatalf("compile: %v\n%s", err, out)
 	}
 	req := proto.Request{Object: obj, PkgPath: progPkg}
@@ -260,7 +275,7 @@ func TestWeakTypeInTwoPackages(t *testing.T) {
 		if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("go", append(append([]string{"tool", "compile", "-l", "-p", pkg, "-o", obj}, args...), file)...).CombinedOutput(); err != nil {
+		if out, err := exec.Command("go", append(compileArgs(append([]string{"-p", pkg, "-o", obj}, args...)...), file)...).CombinedOutput(); err != nil {
 			t.Fatalf("compile: %v\n%s", err, out)
 		}
 		return obj

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotgraft/internal/diff"
 )
 
 func TestSymbolPackage(t *testing.T) {
@@ -336,6 +338,51 @@ func TestBuilder(t *testing.T) {
 		if _, err := compileQuick(t, b, filepath.Join(dir, "cgo"), t.TempDir()); !errors.Is(err, ErrCgo) {
 			t.Errorf("Compile of a cgo package = %v, want ErrCgo", err)
 		}
+	}
+}
+
+// Patches are compiled like the program, with -debug and without: otherwise
+// everything in the package would look changed.
+func TestDebug(t *testing.T) {
+	const pkg = "example.com/app/lib"
+	dir := module(t, map[string]string{
+		"go.mod":     "module example.com/app\n\ngo 1.25\n",
+		"main.go":    "package main\n\nimport \"example.com/app/lib\"\n\nfunc main() { println(lib.F(1)()) }\n",
+		"lib/lib.go": "package lib\n\nfunc F(x int) func() int {\n\ty := x * 2\n\tz := y + 1\n\treturn func() int { return y * z }\n}\n",
+	})
+	lib := filepath.Join(dir, "lib")
+	var objects []diff.Object
+	for _, flags := range []string{DevGCFlags, "-N " + DevGCFlags} {
+		b := &Builder{Go: goBin, GCFlags: flags}
+		if _, err := b.Load(dir); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runEnv(dir, nil, goBin, "build", "-gcflags=all="+flags, "-o", filepath.Join(t.TempDir(), "app"), "."); err != nil {
+			t.Fatal(err, string(out))
+		}
+		res, err := b.Compile(lib, t.TempDir(), nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps := res.Captures(); len(caps) != 1 {
+			t.Errorf("%s: captures = %v, want those of one closure", flags, caps)
+		}
+		patch := diff.Object{File: res.Object, Captures: res.Captures}
+		objects = append(objects, patch)
+		d, err := diff.Objects(diff.Object{File: b.linked[pkg], Captures: res.Captures}, patch, pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(d.Changed) > 0 {
+			t.Errorf("%s: %v differ from what the program was linked from", flags, d.Changed)
+		}
+	}
+	d, err := diff.Objects(objects[0], objects[1], pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Changed) == 0 {
+		t.Error("-N changes nothing")
 	}
 }
 

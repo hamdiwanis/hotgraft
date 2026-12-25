@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotgraft/internal/build"
 )
 
 func TestVersionLess(t *testing.T) {
@@ -56,6 +58,23 @@ func TestPackageDirRejectsFiles(t *testing.T) {
 	_, err := packageDir("go", "main.go", "")
 	if err == nil || !strings.Contains(err.Error(), "not files") {
 		t.Errorf("packageDir(main.go) = %v, want an error about files", err)
+	}
+}
+
+// The go command and the linker let the last of several flags win.
+func TestDevFlags(t *testing.T) {
+	for _, tc := range []struct {
+		ldflags string
+		debug   bool
+		want    []string
+	}{
+		{"", false, []string{"-gcflags=all=" + build.DevGCFlags, "-ldflags=-checklinkname=0 -s=false"}},
+		{"-s -w", false, []string{"-gcflags=all=" + build.DevGCFlags, "-ldflags=-checklinkname=0 -s -w -s=false"}},
+		{"-s -w", true, []string{"-gcflags=all=-N " + build.DevGCFlags, "-ldflags=-checklinkname=0 -s -w -s=false -w=false"}},
+	} {
+		if got := devFlags(tc.ldflags, tc.debug); !slices.Equal(got, tc.want) {
+			t.Errorf("devFlags(%q, %v) = %q, want %q", tc.ldflags, tc.debug, got, tc.want)
+		}
 	}
 }
 

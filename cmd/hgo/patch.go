@@ -26,6 +26,7 @@ func patchCmd(args []string) error {
 	pid := fs.Int("pid", 0, "process id of the running program")
 	funcs := fs.String("funcs", "", "comma-separated functions to patch (default: detect changes)")
 	goBin := fs.String("go", "go", "go command; must be the toolchain the program was built with")
+	debug := fs.Bool("debug", false, "the program was built with -gcflags='all=-N -l': compile the patch like that")
 	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use")
 	_ = fs.Parse(args)
 	if *pid == 0 || fs.NArg() != 1 {
@@ -40,7 +41,10 @@ func patchCmd(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	s := &session{pid: *pid, instance: new(string), builder: &build.Builder{Go: *goBin}, dir: dir}
+	s := &session{pid: *pid, instance: new(string), builder: &build.Builder{Go: *goBin, GCFlags: "-l"}, dir: dir}
+	if *debug {
+		s.builder.GCFlags = "-N -l"
+	}
 	if s.base, err = s.cachedBasePath(); err != nil {
 		return err
 	}
