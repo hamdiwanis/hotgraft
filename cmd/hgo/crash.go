@@ -48,6 +48,13 @@ var crashSignals = map[syscall.Signal]string{
 
 var signalName = regexp.MustCompile(`(?m)^(?:\[signal )?(SIG[A-Z]+): `)
 
+// isException reports whether a program on Windows with that exit code ended
+// with an exception: an error (the first two bits) for which bit 28 is 0, as in
+// every such code but not in that of os.Exit(-1). Ctrl-C is no crash.
+func isException(code int) bool {
+	return code>>28&0b1101 == 0b1100 && code != 0xC000013A
+}
+
 // readCrash returns how a program crashed that ended with err; nil if it did
 // not, as far as can be known.
 func readCrash(err error, file string) *crash {
@@ -62,7 +69,7 @@ func readCrash(err error, file string) *crash {
 		if signal = crashSignals[ws.Signal()]; signal == "" {
 			return nil // someone ended it
 		}
-	case runtime.GOOS == "windows" && code >= 0xC0000000 && code != 0xC000013A: // an exception, and not Ctrl-C
+	case runtime.GOOS == "windows" && isException(code):
 	case code != 2:
 		return nil
 	}
