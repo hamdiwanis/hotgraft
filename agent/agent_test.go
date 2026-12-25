@@ -5,8 +5,10 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +17,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/hamdiwanis/hotgraft/internal/archives"
@@ -439,6 +443,54 @@ func TestApplyStops(t *testing.T) {
 	n := len(loadedFuncs[progPkg+".Greet"])
 	if got := stops() - before; n < copies || got > 5 {
 		t.Errorf("a patch that redirects %d copies stopped the world %d times", n, got)
+	}
+}
+
+// flakyListener fails to accept a few times, as when the program has no free
+// file descriptors.
+type flakyListener struct {
+	net.Listener
+	failures atomic.Int32
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.failures.Add(-1) >= 0 {
+		return nil, &net.OpError{Op: "accept", Net: "unix", Err: syscall.EMFILE}
+	}
+	return l.Listener.Accept()
+}
+
+// The agent goes on listening after an error, until the listener is closed.
+func TestServeErrors(t *testing.T) {
+	dir, err := os.MkdirTemp("", "hg") // t.TempDir can be too long for a socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flaky := &flakyListener{Listener: ln}
+	flaky.failures.Store(5)
+	served := make(chan bool)
+	go func() { serve(flaky); close(served) }()
+
+	c, err := net.Dial("unix", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
+	var resp proto.Response
+	if err := errors.Join(json.NewEncoder(c).Encode(proto.Request{}), json.NewDecoder(c).Decode(&resp)); err != nil || !resp.OK {
+		t.Errorf("no answer after errors: %v %+v", err, resp)
+	}
+	ln.Close()
+	select {
+	case <-served:
+	case <-time.After(30 * time.Second):
+		t.Error("serve did not return when the listener was closed")
 	}
 }
 

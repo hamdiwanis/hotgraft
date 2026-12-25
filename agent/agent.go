@@ -82,11 +82,20 @@ func init() {
 }
 
 func serve(ln net.Listener) {
+	var wait time.Duration
 	for {
 		c, err := ln.Accept()
-		if err != nil {
+		if errors.Is(err, net.ErrClosed) {
 			return
 		}
+		if err != nil {
+			// The program may be out of file descriptors for now. hgo is in
+			// the queue and can wait for one.
+			wait = min(max(2*wait, 5*time.Millisecond), 250*time.Millisecond)
+			time.Sleep(wait)
+			continue
+		}
+		wait = 0
 		go func() {
 			defer c.Close()
 			var req proto.Request

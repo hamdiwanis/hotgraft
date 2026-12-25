@@ -44,6 +44,8 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestEmbedNewPackage` | Files embedded by a package that a patch brings in, also one written after the code. |
 | `TestEditorFiles` | Lock files and drafts next to the source change nothing. |
 | `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
+| `TestRecover` | Panics recovered in patched functions, with each kind of `defer`. |
+| `TestNoFiles` | A save while the program is out of file descriptors patches once it has some again. |
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |
