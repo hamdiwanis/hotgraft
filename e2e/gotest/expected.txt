@@ -15,6 +15,7 @@
 # out. Startup is over.
 blank.go
 convert4.go
+fixedbugs/bug203.go
 fixedbugs/bug264.go
 fixedbugs/bug500.go
 fixedbugs/issue18906.go
@@ -34,9 +35,12 @@ fixedbugs/issue58671.go
 fixedbugs/issue5963.go
 fixedbugs/issue80004.go
 fixedbugs/issue80517_1.go
+fixedbugs/issue81266.go
+fixedbugs/issue83803.go
 init1.go
 ken/chan.go
 ken/range.go
+ken/shift.go
 ken/slicearray.go
 ken/sliceslice.go
 peano.go
