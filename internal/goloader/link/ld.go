@@ -96,6 +96,8 @@ type Linker struct {
 	ExtraData          int
 	CUOffset           int32
 	AdaptedOffset      bool
+
+	missing []string // symbols to look for in other packages (a hotgraft addition)
 }
 
 // initialize Linker
@@ -333,12 +335,18 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		symbol.Reloc = append(symbol.Reloc, reloc)
 	}
 
-	if objsym.Type != constants.EmptyString {
+	if _, _, ok := obj.UnnamedType(objsym.Type); ok {
+		// hotgraft: the garbage collector needs the type, if it has pointers.
+		if symkind.IsData(symbol.Kind) || symkind.IsBss(symbol.Kind) {
+			linker.missing = append(linker.missing, objsym.Type)
+		}
+		symbol.Type = constants.EmptyString
+	} else if objsym.Type != constants.EmptyString {
 		if _, ok := linker.SymMap[objsym.Type]; !ok {
 			if _, ok := linker.ObjSymbolMap[objsym.Type]; !ok {
 				linker.SymMap[objsym.Type] = &obj.Sym{Name: objsym.Type, Offset: constants.InvalidOffset}
-			} else {
-				return linker.addSymbol(objsym.Type, symPtr)
+			} else if _, err := linker.addSymbol(objsym.Type, symPtr); err != nil {
+				return nil, err // hotgraft: upstream returns the type instead of the symbol
 			}
 		}
 	}
@@ -656,7 +664,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 }
 
 func UnresolvedSymbols(linker *Linker, symPtr map[string]uintptr) []string {
-	unresolvedSymbols := make([]string, 0)
+	unresolvedSymbols := append(make([]string, 0), linker.missing...)
 	for name, sym := range linker.SymMap {
 		if sym.Offset == constants.InvalidOffset {
 			if _, ok := linker.CgoImportMap[name]; !ok {

@@ -28,6 +28,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - A new `import _ "x"` runs the `init` of the package, so a driver or plugin is there without a restart. It was ignored, like a new import that is only used for a constant or a type. Removing an `import _` restarts.
 - An edit inside literals nested nine or more deep is noticed. hgo said `no function bodies changed`, or patched the rest of the save without it.
 - Editing a function that `go:linkname` gives to another package patches it. It was ignored.
+- A new global with a type of another package, such as `var client *http.Client`, is known to the garbage collector. What it pointed to could be freed while in use, which led to garbage or a crash later. Using such a global in a new way no longer restarts, and changing its type to another one of that package does.
 - Patched code compares string constants correctly where the compiler reads them in place.
 - Changing the size of an array parameter through a constant, or a parameter's type through an alias, restarts. Callers that were running passed the old arguments to the new body, which read garbage.
 - The command the docs give for containers works for a module in a git repository: it failed on Linux with `error obtaining VCS status`. CI runs it now.

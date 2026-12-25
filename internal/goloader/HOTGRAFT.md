@@ -127,6 +127,14 @@ Go 1.28 release candidate.
 - `obj/builtin.go`: a reference to a builtin that this Go version's list
   does not have gets a made-up name. `hgo` built with an older Go than the
   program's panicked there, though it needs the names for comparisons only.
+- `obj/unnamed.go`: a type of another package that is only the type of a
+  variable has no name in the object. Upstream ignored that, so the garbage
+  collector did not scan the variable, and freed what it pointed to. The archive
+  of the type's package is asked for now. `link/gcdata.go` refuses a variable
+  with pointers whose type is not known, and `sortSym` keeps all variables at an
+  offset: one of size zero could hide the next.
+- `link/ld.go` `addSymbol` returns the symbol, not its type's. The type of a
+  variable of size zero got the wrong address.
 - `link/ld.go`: string constants are placed with the module's data. Upstream put
   them on the heap, out of the reach of the instructions that read them, and its
   replacements for those load eight bytes, whatever the width, and compare with

@@ -70,6 +70,32 @@ func declOf(x *hasher, prefix, name string) (Decl, bool) {
 	return d, true
 }
 
+// sameLayout compares the layouts of a variable. An object can lack the name of
+// its type if that is of another package (see obj.UnnamedType).
+func sameLayout(old, now string) bool {
+	i, j := strings.LastIndexByte(old, ' '), strings.LastIndexByte(now, ' ')
+	if old == now || i < 0 || j < 0 || old[i:] != now[j:] {
+		return old == now
+	}
+	oldPkg, oldID, noOld := obj.UnnamedType(old[:i])
+	nowPkg, nowID, noNow := obj.UnnamedType(now[:j])
+	in := func(typ, pkg string) bool {
+		return strings.HasPrefix("type:"+strings.TrimLeft(strings.TrimPrefix(typ, "type:"), "*"), pkg)
+	}
+	switch {
+	case noOld && noNow:
+		// The number tells types apart only if the package is still the same.
+		_, oldPrint, _ := strings.Cut(oldID, "@")
+		_, nowPrint, _ := strings.Cut(nowID, "@")
+		return oldPkg == nowPkg && oldPrint != nowPrint
+	case noOld:
+		return in(now, oldPkg)
+	case noNow:
+		return in(old, nowPkg)
+	}
+	return false
+}
+
 // Result lists what changed between the old and new object.
 type Result struct {
 	Changed  []string // existing functions whose body changed: patch these
@@ -238,7 +264,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			continue
 		}
 		switch {
-		case old == now:
+		case old.Kind == now.Kind && old.Content == now.Content && sameLayout(old.Layout, now.Layout):
 		case now.Kind == "dict":
 			// Callers pass a generic function its dictionary. One that is
 			// running, or that this package does not hold, still passes the
@@ -248,7 +274,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			res.Warnings = append(res.Warnings, "type changed (not supported): "+strings.TrimPrefix(name, "type:"))
 		case old.Kind == "func":
 			res.Warnings = append(res.Warnings, "function became a variable (not supported): "+name)
-		case old.Layout != now.Layout:
+		case !sameLayout(old.Layout, now.Layout):
 			res.Warnings = append(res.Warnings, "global changed type (not supported): "+name)
 		default:
 			// The running program holds the variable's current value; a new

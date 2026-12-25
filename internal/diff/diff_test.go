@@ -407,3 +407,24 @@ func Map[T any](s []T, f func(T) T) []T { for i := range s { s[i] = f(s[i]) }; r
 		}
 	}
 }
+
+// The object does not always say what type of another package a variable has.
+func TestVariableOfOtherPackage(t *testing.T) {
+	prog := func(typ, use string) string {
+		return "package main\n\nimport (\n\t\"fmt\"\n\t\"reflect\"\n)\n\nvar v " + typ + "\n\nfunc main() { fmt.Println(" + use + ") }\n"
+	}
+	const text = "v != nil, reflect.Int"
+	for _, tc := range []struct {
+		name, old, new, use string
+		changed             bool
+	}{
+		{"same", "*reflect.StructField", "*reflect.StructField", text, false},
+		{"its type gets used", "*reflect.StructField", "*reflect.StructField", "v, reflect.Int", false},
+		{"another type", "*reflect.StructField", "*reflect.SliceHeader", text, true},
+		{"another type, used", "*reflect.StructField", "*fmt.State", "v, reflect.Int", true},
+	} {
+		if got := hasWarning(objects(t, "main", prog(tc.old, text), prog(tc.new, tc.use)), "main.v"); got != tc.changed {
+			t.Errorf("%s: reported %v, want %v", tc.name, got, tc.changed)
+		}
+	}
+}

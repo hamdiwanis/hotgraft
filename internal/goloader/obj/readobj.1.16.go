@@ -219,7 +219,11 @@ func (pkg *Pkg) ResolveSymbols(packages map[string]*Pkg, ObjSymbolMap map[string
 		// resolve symbol name
 		cache := make(map[string]string, 0)
 		for _, sym := range goArchive.entries[entryId].syms {
-			sym.Type = resolveSymRefName(sym.Type, packages, pkg.PkgPath, entryId, cache)
+			ref := sym.Type
+			sym.Type = resolveSymRefName(ref, packages, pkg.PkgPath, entryId, cache)
+			if sym.Type == constants.EmptyString && ref != constants.EmptyString {
+				sym.Type = unnamedType(ref, goArchive.entries[entryId].r)
+			}
 			if sym.Func != nil {
 				for index, data := range sym.Func.FuncData {
 					sym.Func.FuncData[index] = resolveSymRefName(data, packages, pkg.PkgPath, entryId, cache)
