@@ -877,6 +877,25 @@ func PackageFiles(importcfg string) (map[string]string, error) {
 	return m, nil
 }
 
+// LinknamePackages returns the packages, of those in files (see PackageFiles),
+// that define one of the symbols under another package's name. With
+// go:linkname, runtime has the code of syscall.runtime_BeforeFork, and
+// SymbolPackage says syscall.
+func LinknamePackages(files map[string]string, syms []string) (pkgs []string) {
+	names := map[string]bool{}
+	for _, s := range syms {
+		names[s] = true
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(files)) {
+		// An archive that can't be read has nothing to offer. The caller says
+		// what is missing.
+		if found, _ := goloader.Defines(files[pkg], names); slices.ContainsFunc(found, func(s string) bool { return SymbolPackage(s) != pkg }) {
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	return pkgs
+}
+
 // SymbolPackage returns the import path of the package that defines a
 // linker symbol: "crypto/sha1.(*digest).Write" -> "crypto/sha1",
 // "type:strings.Builder" -> "strings". It returns "" for symbols that belong

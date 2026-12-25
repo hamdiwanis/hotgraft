@@ -164,3 +164,5 @@ Go 1.28 release candidate.
   them on the heap, out of the reach of the instructions that read them, and its
   replacements for those load eight bytes, whatever the width, and compare with
   the wrong operand.
+- `obj/defines.go`: the names that a compiled package defines for others with
+  `go:linkname`, for `hgo` to find the archive that has a symbol.

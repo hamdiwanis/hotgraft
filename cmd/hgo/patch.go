@@ -505,12 +505,19 @@ func (s *session) send(req proto.Request, importcfgs []string) (*proto.Response,
 			}
 		}
 		more := 0
-		for _, sym := range resp.Unresolved {
-			pkg := build.SymbolPackage(sym)
+		add := func(pkg string) {
 			if file, ok := files[pkg]; ok && !added[pkg] {
 				added[pkg] = true
 				req.Archives = append(req.Archives, proto.Archive{Path: file, PkgPath: pkg})
 				more++
+			}
+		}
+		for _, sym := range resp.Unresolved {
+			add(build.SymbolPackage(sym))
+		}
+		if more == 0 {
+			for _, pkg := range build.LinknamePackages(files, resp.Unresolved) {
+				add(pkg)
 			}
 		}
 		if more == 0 {

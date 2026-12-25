@@ -42,6 +42,29 @@ func TestSymbolPackage(t *testing.T) {
 	}
 }
 
+// go:linkname gives a function the name of another package.
+func TestLinknamePackages(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{"nothing": filepath.Join(dir, "gone.a")}
+	for _, pkg := range []string{"runtime", "internal/poll", "os/exec"} {
+		files[pkg] = filepath.Join(dir, strings.ReplaceAll(pkg, "/", "_")+".a")
+		if out, err := exec.Command("go", "build", "-buildmode=archive", "-o", files[pkg], pkg).CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+	}
+	for sym, want := range map[string][]string{
+		"syscall.runtime_BeforeFork":       {"runtime"},
+		"runtime/debug.setGCPercent":       {"runtime"},
+		"internal/poll.runtime_Semacquire": {"runtime"},
+		"os/exec.Command":                  nil, // its own
+		"syscall.nothing":                  nil,
+	} {
+		if got := LinknamePackages(files, []string{"main.x", sym}); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", sym, got, want)
+		}
+	}
+}
+
 func TestParseImports(t *testing.T) {
 	dir := t.TempDir()
 	for name, src := range map[string]string{
