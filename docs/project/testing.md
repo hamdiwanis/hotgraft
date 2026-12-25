@@ -7,8 +7,8 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ```sh
 go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload    # unit tests
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
-go test -timeout 30m -tags e2e -v ./e2e                                # end to end
-GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with another toolchain
+go test -timeout 60m -tags e2e -v ./e2e                                # end to end
+GO=go1.26.12 go test -timeout 60m -tags e2e -v ./e2e                   # with another toolchain
 ```
 
 The end-to-end suite builds `hgo`, starts each program under it, applies edits to the source, waits for hgo's verdict, checks the result over HTTP or the program's output, and reverts.

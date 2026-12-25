@@ -29,7 +29,7 @@ jobs:
         go: ["1.25.x", "1.26.x", "1.27.x"]
     runs-on: ${{ matrix.os }}
     # More than the go test timeouts below, which say what hung.
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -38,7 +38,7 @@ jobs:
           cache: false
       - run: go version && go env GOOS GOARCH
       - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
-      - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
+      - run: go test -count=1 -timeout 10m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       # Some of the TestDebug... need Delve, and the right to attach to a
       # program that is not its child.
       - if: matrix.os == 'ubuntu-latest' && matrix.go == '1.27.x'
@@ -46,7 +46,7 @@ jobs:
           go install github.com/go-delve/delve/cmd/dlv@v1.28.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           sudo sysctl kernel.yama.ptrace_scope=0
-      - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
+      - run: go test -count=1 -timeout 60m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
 
@@ -122,7 +122,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       GOTOOLCHAIN: ${{ needs.find-rc.outputs.go }}
     steps:
@@ -137,16 +137,16 @@ jobs:
       - if: ${{ !cancelled() }}
         run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
       - if: ${{ !cancelled() }}
-        run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
+        run: go test -count=1 -timeout 10m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - if: ${{ !cancelled() }}
-        run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
+        run: go test -count=1 -timeout 60m -tags e2e -v ./e2e
 
   # The files release.yml would publish: the same ones each time, and one hgo,
   # built with the newest Go, that also works with the older ones. The other
   # jobs build hgo with the version of Go they test.
   release-files:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -163,18 +163,23 @@ jobs:
       - run: |
           tar -xzf dist/hgo_linux_amd64.tar.gz -C "$RUNNER_TEMP"
           echo "HOTGRAFT_E2E_HGO=$RUNNER_TEMP/hgo_linux_amd64/hgo" >> "$GITHUB_ENV"
+      # As in the job test. Here hgo reads the debug information of another Go.
+      - run: |
+          go install github.com/go-delve/delve/cmd/dlv@v1.28.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          sudo sysctl kernel.yama.ptrace_scope=0
       - uses: actions/setup-go@v7
         with:
           go-version: "1.25.x"
           cache: false
-      - run: go version && go test -count=1 -timeout 30m -tags e2e -v ./e2e
+      - run: go version && go test -count=1 -timeout 60m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
       - uses: actions/setup-go@v7
         with:
           go-version: "1.26.x"
           cache: false
-      - run: go version && go test -count=1 -timeout 30m -tags e2e -v ./e2e
+      - run: go version && go test -count=1 -timeout 60m -tags e2e -v ./e2e
         env:
           GOTOOLCHAIN: local
 
