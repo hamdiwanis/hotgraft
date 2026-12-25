@@ -97,7 +97,7 @@ func debugProgram(t *testing.T) (r *runner, object string) {
 	if _, err := r.builder.Load(dir); err != nil {
 		t.Fatal(err)
 	}
-	res, err := r.builder.Compile(dir, t.TempDir(), nil, false)
+	res, err := r.builder.Compile(t.Context(), dir, t.TempDir(), nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

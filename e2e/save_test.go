@@ -171,42 +171,39 @@ func TestSaveWhileCompiling(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a shell script for the go command")
 	}
-	// Compilers wait while the file hold is there, and those that did wait
-	// again at their end while there is the file end.
-	dir := t.TempDir()
-	hold, end := filepath.Join(dir, "hold"), filepath.Join(dir, "end")
+	// Compilers wait while the file hold is there. If there is a file between,
+	// that one is in the place of c.go, with the same size and time, while the
+	// compiler runs which makes the object.
+	dir, mod := t.TempDir(), t.TempDir()
+	hold, between := filepath.Join(dir, "hold"), filepath.Join(dir, "between")
 	goCmd := filepath.Join(dir, "go")
 	if err := os.WriteFile(goCmd, []byte(`#!/bin/sh
-dir=`+dir+`
+dir=`+dir+` c=`+mod+`/c
 if [ "$1 $2" != "tool compile" ] || ! [ -e $dir/hold ]; then
 	exec `+goBin()+` "$@"
 fi
-: > $dir/begun.$$
+: > $dir/begun
 while [ -e $dir/hold ]; do sleep 0.02; done
+case "$*" in
+*/report.o*) exec `+goBin()+` "$@" ;;
+*"-p example.com/app/c "*) [ -e $dir/between ] || exec `+goBin()+` "$@" ;;
+*) exec `+goBin()+` "$@" ;;
+esac
+put() { cp $1 $c/.new && touch -r $c/c.go $c/.new && mv $c/.new $c/c.go; }
+cp $c/c.go $dir/first
+put $dir/between
 `+goBin()+` "$@"
 status=$?
-mv $dir/begun.$$ $dir/ended.$$
-while [ -e $dir/end ]; do sleep 0.02; done
-rm $dir/ended.$$
+put $dir/first
 exit $status
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	set := func(file string) {
+	set := func(file, data string) {
 		t.Helper()
-		if err := os.WriteFile(file, nil, 0o644); err != nil {
+		if err := os.WriteFile(file, []byte(data), 0o644); err != nil {
 			t.Fatal(err)
 		}
-	}
-	remove := func(file string) {
-		t.Helper()
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
-	}
-	count := func(what string) int {
-		files, _ := filepath.Glob(filepath.Join(dir, what+".*"))
-		return len(files)
 	}
 	pkg := func(name, imports, body, more string) map[string]string {
 		return map[string]string{name + "/" + name + ".go": "package " + name + "\n" + imports + "\nfunc Get() string { return " + body + " }\n" + more}
@@ -220,7 +217,6 @@ exit $status
 			files[name] = src
 		}
 	}
-	mod := t.TempDir()
 	writeFiles(t, mod, files)
 	addr := freeAddr(t)
 	s := StartFlags(t, mod, ".", addr, []string{"-go", goCmd}, addr)
@@ -235,49 +231,44 @@ exit $status
 		return out
 	}
 	useB := "\nimport \"example.com/app/b\"\n"
+	c := func(v string) map[string]string { return pkg("c", "", `"`+v+`"`, "\nconst K = 1\n") }
 	for _, tc := range []struct {
-		name    string
-		first   map[string]string
-		between map[string]string // what the compilers would read
-		then    map[string]string
-		want    Verdict
-		page    string
+		name        string
+		first, then map[string]string
+		between     string // in the place of c.go
+		want        Verdict
+		page        string
 	}{
-		{"two that need each other", pkg("a", "", `"a2"`, ""), nil,
-			both(pkg("a", useB, `"a3" + b.New()`, ""), pkg("b", "", `"b3"`, "\nfunc New() string { return \"new\" }\n")), Patched, "a3new b3 c1 true"},
-		{"a mistake is put right", pkg("a", useB, `"a4" + b.Newer()`, ""), nil, pkg("a", useB, `"a4" + b.New()`, ""), Patched, "a4new b3 c1 true"},
-		{"a constant again", pkg("b", "\nimport \"fmt\"\n", `fmt.Sprint("b", K)`, "\nconst K = 5\n\nfunc New() string { return \"new\" }\n"), nil,
+		{"two that need each other", pkg("a", "", `"a2"`, ""),
+			both(pkg("a", useB, `"a3" + b.New()`, ""), pkg("b", "", `"b3"`, "\nfunc New() string { return \"new\" }\n")), "", Patched, "a3new b3 c1 true"},
+		{"a mistake is put right", pkg("a", useB, `"a4" + b.Newer()`, ""), pkg("a", useB, `"a4" + b.New()`, ""), "", Patched, "a4new b3 c1 true"},
+		{"a constant again", pkg("b", "\nimport \"fmt\"\n", `fmt.Sprint("b", K)`, "\nconst K = 5\n\nfunc New() string { return \"new\" }\n"),
 			both(pkg("b", "\nimport \"fmt\"\n", `fmt.Sprint("b", K)`, "\nconst K = 6\n\nfunc New() string { return \"new\" }\n"),
-				pkg("a", useB+"\nimport \"fmt\"\n", `fmt.Sprint("a", b.K, b.New())`, "")), Patched, "a6new b6 c1 true"},
-		{"taken back", pkg("c", "", `"c2"`, "\nconst K = 1\n"), nil, pkg("c", "", `"c1"`, "\nconst K = 1\n"), NoChange, "a6new b6 c1 true"},
-		{"no need to restart after all", pkg("c", "", `"c3"`, "\nconst K = 1\n\nvar v = 1\n\nfunc init() { v = 2 }\n"), nil, pkg("c", "", `"c3"`, "\nconst K = 1\n"), Patched, "a6new b6 c3 true"},
-		{"there and back", pkg("c", "", `"c4"`, "\nconst K = 1\n"), pkg("c", "", `"wrong"`, "\nconst K = 1\n"), pkg("c", "", `"c4"`, "\nconst K = 1\n"), Patched, "a6new b6 c4 true"},
-		{"one back, one on", both(pkg("c", "", `"c5"`, "\nconst K = 1\n"), pkg("d", "", `"d5"`, "")), both(pkg("c", "", `"wrong"`, "\nconst K = 1\n"), pkg("d", "", `""`, "")),
-			both(pkg("c", "", `"c5"`, "\nconst K = 1\n"), pkg("d", "", `"d6"`, "")), Patched, "a6new b6 c5 true"},
+				pkg("a", useB+"\nimport \"fmt\"\n", `fmt.Sprint("a", b.K, b.New())`, "")), "", Patched, "a6new b6 c1 true"},
+		{"taken back", c("c2"), c("c1"), "", NoChange, "a6new b6 c1 true"},
+		{"no need to restart after all", pkg("c", "", `"c3"`, "\nconst K = 1\n\nvar v = 1\n\nfunc init() { v = 2 }\n"), c("c3"), "", Patched, "a6new b6 c3 true"},
+		{"there and back", c("c4"), nil, c("xx")["c/c.go"], Patched, "a6new b6 c4 true"},
+		{"one back, one on", both(c("c5"), pkg("d", "", `"d5"`, "")), pkg("d", "", `"d6"`, ""), c("xx")["c/c.go"], Patched, "a6new b6 c5 true"},
 	} {
-		wait := func(ok func() bool) {
-			for t0 := time.Now(); !ok(); time.Sleep(5 * time.Millisecond) {
-				if time.Since(t0) > time.Minute {
-					t.Fatalf("%s: hgo compiles nothing:\n%s", tc.name, s.Log())
-				}
+		if tc.between != "" {
+			set(between, tc.between)
+		}
+		begun := filepath.Join(dir, "begun")
+		os.Remove(begun) // of a second compiler
+		set(hold, "")
+		save(t, s, tc.first)
+		for t0 := time.Now(); os.Remove(begun) != nil; time.Sleep(5 * time.Millisecond) {
+			if time.Since(t0) > time.Minute {
+				t.Fatalf("%s: hgo compiles nothing:\n%s", tc.name, s.Log())
 			}
 		}
-		set(hold)
-		save(t, s, tc.first)
-		wait(func() bool { return count("begun") > 0 })
-		if tc.between != nil {
-			save(t, s, tc.between)
-			set(end)
-			remove(hold)
-			wait(func() bool { return count("ended") > 0 && count("begun") == 0 })
-			save(t, s, tc.then)
-			remove(end)
-		} else {
-			save(t, s, tc.then)
-			remove(hold)
+		save(t, s, tc.then)
+		if err := os.Remove(hold); err != nil {
+			t.Fatal(err)
 		}
 		// One answer to both.
 		step(t, s, tc.name, nil, tc.want, tc.page)
+		os.Remove(between)
 	}
 
 	// A program that writes files all the time must not keep others from

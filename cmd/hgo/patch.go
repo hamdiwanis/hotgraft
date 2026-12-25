@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -63,7 +65,7 @@ func patchCmd(args []string) error {
 			return errors.New("no baseline for this process (an earlier hgo patch of it records one): pass -funcs")
 		}
 	}
-	c, err := s.compile(tmp, nil, true)
+	c, err := s.compile(context.Background(), tmp, nil, min(flags.forPatches().Jobs(), runtime.GOMAXPROCS(0)))
 	if err != nil {
 		return err
 	}
@@ -234,21 +236,24 @@ type compiled struct {
 	replaced *diff.Replaced
 	// same means that the source is as it was. It was compiled for what the
 	// functions it calls now do with what it passes them.
-	same     bool
+	same bool
+	// weaker is whether its importers have to be compiled for that (weaker).
+	weaker   bool
 	pointers diff.Pointers
 	began    time.Time
 	// against and deps are what it was compiled against: runner.against, and
 	// the objects of the program's own packages it imports, by import path.
 	against string
 	deps    map[string]string
+	cancel  func() // ends the compiler's report, if that is not needed
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
-// against instead of the archives go list reports, by import path. quick is as
-// in build.Builder.Compile.
-func (s *session) compile(outDir string, overrides map[string]string, quick bool) (*compiled, error) {
+// against instead of the archives go list reports, by import path. ctx and
+// cores are as in build.Builder.Compile.
+func (s *session) compile(ctx context.Context, outDir string, overrides map[string]string, cores int) (*compiled, error) {
 	t0 := time.Now()
-	res, err := s.builder.Compile(s.dir, outDir, overrides, quick)
+	res, err := s.builder.Compile(ctx, s.dir, outDir, overrides, cores)
 	if err != nil {
 		return nil, err
 	}
@@ -303,8 +308,8 @@ func (c *compiled) findInit() error {
 }
 
 // baseline compiles the package as it is now and records it as running code.
-func (s *session) baseline(outDir string, overrides map[string]string) error {
-	c, err := s.compile(outDir, overrides, false)
+func (s *session) baseline(ctx context.Context, outDir string, overrides map[string]string) error {
+	c, err := s.compile(ctx, outDir, overrides, 1)
 	if errors.Is(err, build.ErrCgo) {
 		s.cgo = true // every change to it restarts the program
 		return nil

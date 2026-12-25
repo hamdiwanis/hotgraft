@@ -90,7 +90,7 @@ func (a *app) build(t *testing.T, exe string) {
 
 func (a *app) compile(t *testing.T, dir string) *build.Result {
 	t.Helper()
-	res, err := a.builder.Compile(dir, t.TempDir(), nil, false)
+	res, err := a.builder.Compile(t.Context(), dir, t.TempDir(), nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

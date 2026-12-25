@@ -5,6 +5,7 @@ package build
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -64,7 +66,7 @@ type pkgInfo struct {
 	goFiles    []string
 	imports    []string
 	blank      []string          // the imports that are only there as _
-	archives   map[string]string // the compiled packages it is built with, by import path
+	archives   *archiveSet       // the compiled packages it is built with
 	own        map[string]string // those of the program's own module, and itself: directory -> import path
 	embedCfg   []byte            // for //go:embed, as go build writes it
 	lang       string            // the module's language version (-lang), as go build passes it
@@ -73,6 +75,20 @@ type pkgInfo struct {
 	modFiles   []string          // go.mod, go.sum, go.work: a change means new dependencies
 	modStamp   string            // a hash of their contents
 	stamp      string            // sourceStamp
+}
+
+// archiveSet is the compiled packages, by import path, in an answer of go list.
+type archiveSet struct{ files map[string]string }
+
+// exist reports whether all archives are still there: go clean -cache removes
+// them.
+func (a *archiveSet) exist() bool {
+	for _, f := range a.files {
+		if _, err := os.Stat(f); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // ErrCgo is returned for packages with cgo files: their Go code is
@@ -134,6 +150,51 @@ type Builder struct {
 	asmD     []string // -D flags for the assembler, from go env
 	// goVersion is what go env GOVERSION says.
 	goVersion string
+	root      string     // the folder of the program's main package (Load)
+	listing   sync.Mutex // held while go list runs
+	seen      *seen      // since the last Refresh; nil without one
+}
+
+// seen is what a Builder found out about things that all packages share. There
+// can be a thousand archives, and as many packages of the program.
+type seen struct {
+	sync.Mutex
+	exist map[*archiveSet]bool
+	mod   map[string]string // stamps of go.mod and so on, by the files' names
+}
+
+// Refresh is for a caller that asks about many packages at once, as they are
+// now: whether the archives still exist and go.mod changed is looked up only
+// once until the next Refresh.
+func (b *Builder) Refresh() {
+	b.mu.Lock()
+	b.seen = &seen{exist: map[*archiveSet]bool{}, mod: map[string]string{}}
+	b.mu.Unlock()
+}
+
+// shared reports whether info still holds as far as that is the same for all
+// packages.
+func (b *Builder) shared(info *pkgInfo) bool {
+	b.mu.Lock()
+	s := b.seen
+	b.mu.Unlock()
+	if s == nil {
+		return info.archives.exist() && Stamp(info.modFiles) == info.modStamp
+	}
+	s.Lock()
+	defer s.Unlock()
+	there, ok := s.exist[info.archives]
+	if !ok {
+		there = info.archives.exist()
+		s.exist[info.archives] = there
+	}
+	files := strings.Join(info.modFiles, "\x00")
+	stamp, ok := s.mod[files]
+	if !ok {
+		stamp = Stamp(info.modFiles)
+		s.mod[files] = stamp
+	}
+	return there && stamp == info.modStamp
 }
 
 // patchFlags are the compiler flags for a patch: those of the program's dev
@@ -155,7 +216,7 @@ func (b *Builder) Load(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	b.mu.Lock()
-	b.linked = info.archives
+	b.linked, b.root = info.archives.files, info.dir
 	b.mu.Unlock()
 	return info.own, nil
 }
@@ -254,11 +315,12 @@ func HasInit(file, pkg string) (bool, error) {
 // for them: the latest compilation of the program's own packages, whose
 // export data (exported API, constants) may have changed since.
 //
-// The compiler uses one core only when it reports what closures capture and
-// where parameters go. If quick is set, the object is compiled without that and
-// the report comes from a second compilation at the same time, so
-// Result.Captures and Result.Leaks may have to wait for it.
-func (b *Builder) Compile(dir, outDir string, overrides map[string]string, quick bool) (*Result, error) {
+// cores is how many cores the compiler should use. It uses only one when it
+// reports what closures capture and where parameters go. So with more, the
+// object is compiled without that and the report comes from a second
+// compilation at the same time: Result.Captures and Result.Leaks may have to
+// wait for it. When ctx ends, so do the compilers.
+func (b *Builder) Compile(ctx context.Context, dir, outDir string, overrides map[string]string, cores int) (*Result, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -266,7 +328,13 @@ func (b *Builder) Compile(dir, outDir string, overrides map[string]string, quick
 	for try := 1; ; try++ {
 		// Editors that format on save write a file twice. What was compiled
 		// may be the first version, or a file that was not complete yet.
-		res, sources, err := b.compile(abs, outDir, overrides, quick)
+		res, sources, err := b.compile(ctx, abs, outDir, overrides, cores)
+		if ctx.Err() != nil {
+			if err == nil {
+				res.Captures()
+			}
+			return nil, ctx.Err()
+		}
 		if try == 3 || sources == nil || unchanged(sources) {
 			return res, err
 		}
@@ -345,7 +413,7 @@ func (e *CompileError) Error() string { return "compile errors:\n" + e.Msg }
 
 // compile also returns the sources as they were when it began, if it got to
 // the point of compiling them.
-func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick bool) (*Result, map[string][]byte, error) {
+func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map[string]string, cores int) (*Result, map[string][]byte, error) {
 	info, listed, err := b.info(abs)
 	if err != nil {
 		return nil, nil, err
@@ -422,18 +490,30 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	}
 	run := func(files []string, flags ...string) (string, error) {
 		args := slices.Concat(args, flags, files)
-		c := exec.Command(b.Go, args...)
+		c := exec.CommandContext(ctx, b.Go, args...)
 		c.Dir = existing(abs)
 		b.Flags.trace(c.Dir, b.Env, b.Go, args)
+		// The go command passes the signal on to the compiler, which would
+		// outlive it if it was killed.
+		c.Cancel = func() error {
+			if err := c.Process.Signal(syscall.SIGTERM); err != nil {
+				return c.Process.Kill() // there are no signals on Windows
+			}
+			return nil
+		}
+		c.WaitDelay = 2 * time.Second
 		c.Env = append(c.Environ(), b.Env...)
 		msgs, err := c.CombinedOutput()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil // it is done, but left a process that holds the pipe
+		}
 		return string(msgs), err
 	}
 	t0 := time.Now()
-	object := append(names.flags(), "-o", res.Object, fmt.Sprintf("-c=%d", min(runtime.GOMAXPROCS(0), b.Flags.Jobs(), 8)))
+	object := append(names.flags(), "-o", res.Object, fmt.Sprintf("-c=%d", min(cores, runtime.GOMAXPROCS(0), 8)))
 	var msg string
 	var reported func() (diff.Captures, diff.Leaks)
-	if quick && b.Flags.P != 1 {
+	if cores > 1 {
 		reported = report(run, res.Files, names, sources, out)
 		if msg, err = run(res.Files, object...); err != nil {
 			reported()
@@ -490,6 +570,23 @@ func (b *Builder) info(dir string) (*pkgInfo, time.Duration, error) {
 		return info, 0, nil
 	}
 	t0 := time.Now()
+	b.listing.Lock()
+	defer b.listing.Unlock()
+	if info := b.lookup(dir); info != nil {
+		return info, time.Since(t0), nil // from the answer about another package
+	}
+	b.mu.Lock()
+	info, root := b.cache[dir], b.root
+	b.mu.Unlock()
+	if info != nil && root != "" && !b.shared(info) {
+		// The same goes for all packages. One answer has them all. If there
+		// is none, or not what this package needs, the next one tells.
+		if _, err := b.list(root); err == nil {
+			if info := b.lookup(dir); info != nil {
+				return info, time.Since(t0), nil
+			}
+		}
+	}
 	info, err := b.list(dir)
 	return info, time.Since(t0), err
 }
@@ -499,16 +596,7 @@ func (b *Builder) lookup(dir string) *pkgInfo {
 	b.mu.Lock()
 	info := b.cache[dir]
 	b.mu.Unlock()
-	if info == nil {
-		return nil
-	}
-	// The archives must still exist (go clean -cache removes them).
-	for _, f := range info.archives {
-		if _, err := os.Stat(f); err != nil {
-			return nil
-		}
-	}
-	if Stamp(info.modFiles) != info.modStamp {
+	if info == nil || !b.shared(info) {
 		return nil
 	}
 	if s, err := sourceStamp(dir); err != nil || s != info.stamp {
@@ -553,7 +641,7 @@ type listed struct {
 
 // list asks go list about the package in dir and everything it imports. It
 // keeps the answer for that package, and for the program's own packages it
-// knew nothing about.
+// knew nothing about, or nothing that still holds.
 func (b *Builder) list(dir string) (*pkgInfo, error) {
 	t0 := time.Now()
 	export, err := b.exportsArchives(dir)
@@ -634,18 +722,19 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	}
 
 	var last *pkgInfo
+	set := &archiveSet{files}
 	for i, p := range pkgs {
 		b.mu.Lock()
-		_, known := b.cache[p.Dir]
+		known := b.cache[p.Dir]
 		b.mu.Unlock()
-		if known && i < len(pkgs)-1 {
+		if known != nil && i < len(pkgs)-1 && b.shared(known) {
 			continue
 		}
 		info, err := b.newInfo(p)
 		if err != nil {
 			return nil, err
 		}
-		info.archives, info.own, last = files, own, info
+		info.archives, info.own, last = set, own, info
 		b.mu.Lock()
 		if b.imports == nil {
 			b.imports, b.embeds = map[string][]string{}, map[string]Embeds{}
@@ -1086,11 +1175,11 @@ func langVersion(v string) string {
 // ones go list reported.
 func writeImportCfg(file string, info *pkgInfo, overrides map[string]string) error {
 	var sb strings.Builder
-	for _, pkg := range slices.Sorted(maps.Keys(info.archives)) {
+	for _, pkg := range slices.Sorted(maps.Keys(info.archives.files)) {
 		if pkg == info.importPath {
 			continue
 		}
-		f := info.archives[pkg]
+		f := info.archives.files[pkg]
 		if o, ok := overrides[pkg]; ok {
 			f = o
 		}

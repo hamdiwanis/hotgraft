@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -269,7 +270,9 @@ func (r *runner) patch(dirs []string) {
 		failed(err)
 		return
 	}
-	w := &work{out: out, done: map[string]*compiled{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &work{ctx: ctx, out: out, done: map[string]*compiled{}}
 	defer func() {
 		// By now the patch is live. The report about its closures may still
 		// be under way, and needs the files.
@@ -286,6 +289,9 @@ func (r *runner) patch(dirs []string) {
 	var methods methodSets
 	try := 1
 	for ; ; try++ {
+		// Something may write files all the time, so look for that while
+		// compiling only at first.
+		w.stop = try < 3
 		edits, err = r.compile(w)
 		if err == nil {
 			methods = r.methods.with(edits)
@@ -298,19 +304,24 @@ func (r *runner) patch(dirs []string) {
 			}
 			r.methods.dynamic = methods.dynamic
 			if errors.As(err, new(interrupted)) {
+				cancel()
 				r.refused(err)
 				return
 			}
 		}
-		if len(r.sigs) > 0 || r.gone(0) {
-			return // a signal ends hgo
+		if r.over() {
+			cancel()
+			if len(r.sigs) == 0 { // one ends hgo
+				r.gone(0)
+			}
+			return
 		}
 		changed := r.savedSince(w)
-		if len(changed) == 0 && !r.embeds.dirty {
+		if len(changed) == 0 && !r.embeds.dirty && err != errSaved {
 			break
 		}
-		// Something may write files all the time. If it is in one package
-		// only, what was compiled is what was on disk when that one was.
+		// If only one package changes, what was compiled is what was on disk
+		// when that one was.
 		if try >= 3 && len(changed) <= 1 {
 			break
 		}
@@ -323,6 +334,7 @@ func (r *runner) patch(dirs []string) {
 			r.pending[d] = true
 		}
 		if ended {
+			cancel()
 			r.gone(0)
 			return
 		}
@@ -342,7 +354,10 @@ func (r *runner) patch(dirs []string) {
 			err = &refusedError{err}
 		}
 	}
-	if err == nil && try > 1 {
+	switch {
+	case err != nil:
+		cancel() // nobody needs the reports
+	case try > 1:
 		details("files were saved while hgo compiled: it started over")
 	}
 	var no *refusedError
@@ -398,7 +413,9 @@ func (e *refusedError) Unwrap() error { return e.error }
 
 // work is what patch has compiled so far.
 type work struct {
+	ctx     context.Context      // of all compilers
 	out     string               // a temporary folder
+	stop    bool                 // compile ends with errSaved once a file is saved
 	all     []*compiled          // everything, also what is out of date by now
 	done    map[string]*compiled // the newest of each package, by directory
 	objects map[string]string    // the code to compile against and to patch, by import path
@@ -413,12 +430,13 @@ type work struct {
 // still right. The error is a restartError if the program has to restart.
 // Nothing changes for the program yet.
 func (r *runner) compile(w *work) ([]edit, error) {
+	r.builder.Refresh()
 	if err := r.discover(time.Now()); err != nil {
 		return nil, err
 	}
 	r.embeds.resolve(r.builder)
-	// Compile dependencies first, against the code now running: the archives
-	// go list reported may predate the program's own packages' last changes.
+	// Compile against the code now running: the archives go list reported may
+	// predate the program's own packages' last changes.
 	w.objects = map[string]string{}
 	for _, s := range r.sessions {
 		if !s.cgo && s.importPath != "" {
@@ -428,40 +446,67 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	todo := maps.Clone(r.pending)
 	stale := map[string]bool{} // imports, directly or not, a package whose API changed
 	apis := map[string]string{}
-	var all []*compiled
-	for _, d := range r.order() {
+	order, limit := r.order(), r.builder.Flags.Jobs()
+	now := make([]*compiled, len(order)) // nil for the packages that stay
+	var look time.Time
+	saved := func() []string {
+		switch t := time.Now(); {
+		case r.over():
+			return order
+		case w.stop && t.After(look):
+			look = t.Add(r.watch.interval(r.poll))
+			// Not r.look: for hgo test, that writes the overlay which the go
+			// commands may be reading. savedSince will find those saves.
+			return r.differing(r.watch.snapshot(r.dirs))
+		}
+		return nil
+	}
+	err := inOrder(w.ctx, limit, order, r.dependencies(), saved, func(d string) (task, error) {
 		s := r.sessions[d]
 		against := r.against(s, apis)
 		apis[s.importPath] = s.api + against
-		if !todo[d] {
-			continue
+		if !todo[d] || s.cgo && len(r.embeds.why) > 0 { // restarts for that
+			return nil, nil
 		}
-		if s.cgo && len(r.embeds.why) > 0 {
-			continue // restarts for that
-		}
+		usesCgo := needsRestart(path.Base(s.importPath) + " uses cgo, which cannot be patched")
 		if s.cgo {
-			return nil, needsRestart(path.Base(s.importPath) + " uses cgo, which cannot be patched")
+			return nil, usesCgo
 		}
-		c := w.done[d]
-		if c == nil || c.against != against || c.outdated(w.objects) || !r.builder.Current(c.res) {
-			var err error
-			c, err = s.compile(w.out, w.objects, true)
-			if errors.Is(err, build.ErrCgo) {
-				err = needsRestart(path.Base(s.importPath) + " uses cgo, which cannot be patched")
-			}
-			if err != nil {
-				return nil, err
-			}
-			c.against, c.deps = against, map[string]string{}
-			for _, imp := range s.imports {
-				if o, ok := w.objects[imp]; ok {
-					c.deps[imp] = o
+		i, c, objects := slices.Index(order, d), w.done[d], maps.Clone(w.objects)
+		imported := !s.added && len(r.importers(s.importPath)) > 0
+		return func(ctx context.Context, cores int) error {
+			if c == nil || c.against != against || c.outdated(objects) || !r.builder.Current(c.res) {
+				ctx, cancel := context.WithCancel(ctx)
+				var err error
+				c, err = s.compile(ctx, w.out, objects, cores)
+				if errors.Is(err, build.ErrCgo) {
+					err = usesCgo
 				}
+				if err != nil {
+					cancel()
+					return err
+				}
+				c.against, c.cancel, c.deps = against, cancel, map[string]string{}
+				for _, imp := range s.imports {
+					if o, ok := objects[imp]; ok {
+						c.deps[imp] = o
+					}
+				}
+				c.weaker = imported && weaker(s.base, c.res.Object)
+			}
+			now[i] = c
+			return nil
+		}, nil
+	}, func(d string) {
+		s, c := r.sessions[d], now[slices.Index(order, d)]
+		if old := w.done[d]; old != c {
+			if old != nil {
+				old.cancel()
 			}
 			w.all, w.done[d] = append(w.all, c), c
 		}
 		w.objects[c.res.ImportPath] = c.res.Object
-		apis[c.res.ImportPath] = c.api + against
+		apis[c.res.ImportPath] = c.api + c.against
 		if s.added {
 			// Importers know from the object whether it has an init.
 			apis[c.res.ImportPath] += c.res.Object
@@ -473,31 +518,43 @@ func (r *runner) compile(w *work) ([]edit, error) {
 			for _, dd := range r.importers(s.importPath) {
 				todo[dd], stale[dd] = true, true
 			}
-		} else if users := r.importers(s.importPath); len(users) > 0 && !s.added && weaker(s.base, c.res.Object) {
+		} else if c.weaker {
 			// They may pass on the addresses of variables on their stacks.
-			for _, dd := range users {
+			for _, dd := range r.importers(s.importPath) {
 				todo[dd] = true
 			}
 		}
-		all = append(all, c)
+	})
+	if err != nil {
+		return nil, err
 	}
 	if len(r.embeds.why) > 0 {
 		return nil, needsRestart()
 	}
 
-	var err error
+	all := slices.DeleteFunc(slices.Clone(now), func(c *compiled) bool { return c == nil })
 	if w.replaced, err = r.signatures.replace(r.sessions, all); err != nil {
+		return nil, err
+	}
+	diffs := make([]*diff.Result, len(all))
+	err = inOrder(w.ctx, limit, order, nil, saved, func(d string) (task, error) {
+		i := slices.IndexFunc(all, func(c *compiled) bool { return c.s.dir == d })
+		if i < 0 {
+			return nil, nil
+		}
+		return func(context.Context, int) (err error) {
+			diffs[i], err = all[i].s.check(all[i])
+			return err
+		}, nil
+	}, func(string) {})
+	if err != nil {
 		return nil, err
 	}
 	edits := make([]edit, len(all))
 	renamed := map[string]bool{}
 	r.tests.checkAnew()
-	for i, c := range all {
-		d, err := c.s.check(c)
-		if err != nil {
-			return nil, err
-		}
-		if err := r.tests.check(r, c, d); err != nil {
+	for i, d := range diffs {
+		if err := r.tests.check(r, all[i], d); err != nil {
 			return nil, err
 		}
 		// Every package that uses an instance of a generic function has a
@@ -507,7 +564,7 @@ func (r *runner) compile(w *work) ([]edit, error) {
 			renamed[old] = true
 			return again
 		})
-		edits[i] = edit{c, d}
+		edits[i] = edit{all[i], d}
 	}
 	var remains []diff.Remains
 	for _, s := range r.sessions {
@@ -554,6 +611,17 @@ func (r *runner) against(s *session, apis map[string]string) string {
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// over reports whether there is no point in patching any more: the program
+// ended, or a signal ends hgo.
+func (r *runner) over() bool {
+	select {
+	case <-r.app.done:
+		return true
+	default:
+		return len(r.sigs) > 0
+	}
 }
 
 // savedSince returns the packages that were saved since r.seen, when w was
@@ -793,13 +861,8 @@ func (r *runner) failed(err error) {
 // order returns the program's package directories, each after the packages
 // it imports.
 func (r *runner) order() []string {
-	byPath := map[string]string{}
-	for d, s := range r.sessions {
-		if s.importPath != "" {
-			byPath[s.importPath] = d
-		}
-	}
 	var out []string
+	deps := r.dependencies()
 	seen := map[string]bool{}
 	var visit func(d string)
 	visit = func(d string) {
@@ -807,15 +870,33 @@ func (r *runner) order() []string {
 			return
 		}
 		seen[d] = true
-		for _, imp := range r.sessions[d].imports {
-			if dd, ok := byPath[imp]; ok {
-				visit(dd)
-			}
+		for _, dd := range deps[d] {
+			visit(dd)
 		}
 		out = append(out, d)
 	}
 	for _, d := range r.dirs {
 		visit(d)
+	}
+	return out
+}
+
+// dependencies returns for each of the program's packages which others of them
+// it imports, by directory.
+func (r *runner) dependencies() map[string][]string {
+	byPath := map[string]string{}
+	for d, s := range r.sessions {
+		if s.importPath != "" {
+			byPath[s.importPath] = d
+		}
+	}
+	out := map[string][]string{}
+	for d, s := range r.sessions {
+		for _, imp := range s.imports {
+			if dd, ok := byPath[imp]; ok {
+				out[d] = append(out[d], dd)
+			}
+		}
 	}
 	return out
 }
@@ -1204,6 +1285,9 @@ func (r *runner) startOnce() error {
 	}()
 
 	err = r.baselines(own, app)
+	if errors.As(err, new(interrupted)) {
+		return err
+	}
 	if r.savedSource() {
 		return errSaved // if there is an err, it can be for half of an edit
 	}
@@ -1318,63 +1402,18 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 		r.sessions[d] = &session{pid: app.cmd.Process.Pid, instance: &app.instance, dir: d, builder: r.builder, importPath: own[d], imports: imports, interrupts: r.sigs,
 			base: filepath.Join(r.tmp, fmt.Sprintf("base-%d.o", i))}
 	}
-	// Compile level by level: a package's dependencies are done first, and
-	// the packages of one level in parallel.
-	done := map[string]bool{}
 	overrides := map[string]string{}
-	var mu sync.Mutex
-	for len(done) < len(dirs) {
-		var level []string
-		for _, d := range r.order() {
-			if done[d] {
-				continue
-			}
-			ready := true
-			for _, imp := range r.sessions[d].imports {
-				for dd, s := range r.sessions {
-					if s.importPath == imp && !done[dd] {
-						ready = false
-					}
-				}
-			}
-			if ready {
-				level = append(level, d)
-			}
+	return inOrder(context.Background(), r.builder.Flags.Jobs(), r.order(), r.dependencies(), nil, func(d string) (task, error) {
+		if len(r.sigs) > 0 {
+			return nil, interrupted{<-r.sigs}
 		}
-		if len(level) == 0 {
-			return errors.New("import cycle among the program's packages")
+		s, objects := r.sessions[d], maps.Clone(overrides)
+		return func(ctx context.Context, _ int) error { return s.baseline(ctx, out, objects) }, nil
+	}, func(d string) {
+		if s := r.sessions[d]; !s.cgo {
+			overrides[s.importPath] = s.base
 		}
-		ov := maps.Clone(overrides)
-		errs := make(chan error, len(level))
-		free := make(chan struct{}, r.builder.Flags.Jobs())
-		for _, d := range level {
-			go func() {
-				free <- struct{}{}
-				defer func() { <-free }()
-				s := r.sessions[d]
-				err := s.baseline(out, ov)
-				if err == nil && !s.cgo {
-					mu.Lock()
-					overrides[s.importPath] = s.base
-					mu.Unlock()
-				}
-				errs <- err
-			}()
-		}
-		var first error
-		for range level {
-			if err := <-errs; err != nil && first == nil {
-				first = err
-			}
-		}
-		if first != nil {
-			return first
-		}
-		for _, d := range level {
-			done[d] = true
-		}
-	}
-	return nil
+	})
 }
 
 // stop handles a signal for hgo: the program gets it too and hgo waits for
