@@ -26,7 +26,15 @@ type freshTests struct {
 	poll  time.Duration
 
 	watch watcher
-	dirs  []string // of the user's packages that the tests are made of
+	listing
+	seen  map[string]string // what look returned before the last run
+	began time.Time         // when that was
+	lists chan listing      // what find found since
+}
+
+// A listing is what the tests are made of.
+type listing struct {
+	dirs  []string // of the user's packages
 	embed []string // the files that these embed
 }
 
@@ -57,22 +65,27 @@ func newFreshTests(goBin string, flags *buildFlags, test map[string]string, pkgs
 func (f *freshTests) run() error {
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	f.find()
-	for {
-		seen := f.look()
-		code, stopped := f.test(sigs, seen)
+	f.listing = f.find()
+	for first := true; ; first = false {
+		f.begin()
+		f.lists = make(chan listing, 1)
+		if !first { // the save may have brought another package
+			go func(ch chan<- listing) { ch <- f.find() }(f.lists)
+		}
+		code, stopped := f.test(sigs)
 		if stopped || code == 2 { // 2 is a mistake in the flags
 			return exitCode(code)
 		}
 		idle("waiting for the next save")
-		f.find() // a save may have brought another package
-		for cur := f.look(); maps.Equal(cur, seen); cur = f.look() {
+		for !f.saved() {
 			select {
 			case <-sigs:
 				if code == 0 {
 					return nil
 				}
 				return exitCode(code)
+			case l := <-f.lists:
+				f.take(l)
 			case <-time.After(f.watch.interval(f.poll)):
 			}
 		}
@@ -88,15 +101,15 @@ func (f *freshTests) run() error {
 	}
 }
 
-// find finds the packages to watch. If it can't, those from before stay: go
-// test will say what is wrong.
-func (f *freshTests) find() {
+// find finds the packages to watch. If it can't, it returns none: go test will
+// say what is wrong.
+func (f *freshTests) find() listing {
 	args := slices.Concat([]string{"list"}, f.list, []string{"-e", "-test", "-deps", "-json=Dir,Module,EmbedFiles"}, f.pkgs)
 	c := exec.Command(f.goBin, args...)
 	c.Env = userEnv(c)
 	out, err := c.Output()
 	if err != nil && len(out) == 0 {
-		return
+		return listing{}
 	}
 	dirs, embed := map[string]bool{}, map[string]bool{}
 	for dec := json.NewDecoder(strings.NewReader(string(out))); ; {
@@ -108,7 +121,7 @@ func (f *freshTests) find() {
 		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return
+			return listing{}
 		}
 		if p.Module == nil || !p.Module.Main || p.Dir == "" {
 			continue
@@ -118,8 +131,36 @@ func (f *freshTests) find() {
 			embed[p.Dir+string(os.PathSeparator)+e] = true
 		}
 	}
-	if len(dirs) > 0 {
-		f.dirs, f.embed = slices.Sorted(maps.Keys(dirs)), slices.Sorted(maps.Keys(embed))
+	return listing{slices.Sorted(maps.Keys(dirs)), slices.Sorted(maps.Keys(embed))}
+}
+
+// begin is called before a run. The time that a file gets can be a few
+// milliseconds old already.
+func (f *freshTests) begin() {
+	f.began = time.Now().Add(-10 * time.Millisecond)
+	f.seen = f.look()
+}
+
+// saved reports whether something was saved since the last run began.
+func (f *freshTests) saved() bool { return !maps.Equal(f.look(), f.seen) }
+
+// take watches what find found during a run from now on. If something was saved
+// meanwhile, the go command may have read half a file and left out a package:
+// then those from before stay, with which hgo notices the save. The next run
+// lists them again.
+func (f *freshTests) take(l listing) {
+	if len(l.dirs) == 0 || f.saved() {
+		return
+	}
+	was := f.seen
+	f.listing = l
+	f.seen = f.look()
+	for path := range f.seen {
+		if state, ok := was[path]; ok {
+			f.seen[path] = state
+		} else if fi, err := os.Stat(path); err == nil && (fi.IsDir() && savedSince(path, f.began) || !fi.IsDir() && !fi.ModTime().Before(f.began)) {
+			f.seen[path] = "older" // the run may have begun without it
+		}
 	}
 }
 
@@ -136,7 +177,7 @@ func (f *freshTests) look() map[string]string {
 
 // test runs go test once, and returns its exit code, and whether a signal
 // ended it.
-func (f *freshTests) test(sigs <-chan os.Signal, seen map[string]string) (code int, stopped bool) {
+func (f *freshTests) test(sigs <-chan os.Signal) (code int, stopped bool) {
 	args := slices.Concat([]string{"test"}, f.flags, f.pkgs)
 	if len(f.rest) > 0 {
 		args = append(append(args, "-args"), f.rest...)
@@ -167,11 +208,13 @@ func (f *freshTests) test(sigs <-chan os.Signal, seen map[string]string) (code i
 			}
 			stopped = true
 			signalGroup(c.Process, sig)
+		case l := <-f.lists:
+			f.take(l)
 		case <-time.After(f.watch.interval(f.poll)):
 			switch {
 			case stopped:
 			case saved.IsZero():
-				if !maps.Equal(f.look(), seen) {
+				if f.saved() {
 					saved = time.Now()
 				}
 			case time.Since(saved) > patience:

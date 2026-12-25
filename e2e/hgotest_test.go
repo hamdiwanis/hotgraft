@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -79,8 +80,30 @@ func (s *testSession) until(line string) string {
 		}
 		s.mu.Unlock()
 	}
-	s.t.Fatalf("no %q in the output", line)
+	s.t.Fatalf("no %q in the output%s", line, s.activity())
 	return ""
+}
+
+// activity tells, on Linux, whether hgo still looks at the files, which it does
+// many times a second. It goes to sleep after each time.
+func (s *testSession) activity() string {
+	sleeps := func() (n int) {
+		files, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/status", s.cmd.Process.Pid))
+		for _, f := range files {
+			data, _ := os.ReadFile(f)
+			_, count, _ := strings.Cut(string(data), "\nvoluntary_ctxt_switches:")
+			count, _, _ = strings.Cut(count, "\n")
+			i, _ := strconv.Atoi(strings.TrimSpace(count))
+			n += i
+		}
+		return n
+	}
+	was := sleeps()
+	if was == 0 {
+		return ""
+	}
+	time.Sleep(2 * time.Second)
+	return fmt.Sprintf("; hgo's threads went to sleep %d times in the last 2s", sleeps()-was)
 }
 
 const resultLine = "^(ok  |FAIL)\t"
