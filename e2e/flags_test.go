@@ -147,10 +147,14 @@ func TestFlagLdflags(t *testing.T) {
 		})
 	}
 	t.Run("external linking", func(t *testing.T) {
-		if err := run(t.TempDir(), "cc", "--version"); err != nil {
-			t.Skip("no C compiler")
+		files := map[string]string{"go.mod": "module example.com/app\n\ngo 1.25\n", "main.go": serve("", `"v1"`, "")}
+		// As in TestCgo: a C compiler may be there, but not for this target.
+		probe := t.TempDir()
+		writeFiles(t, probe, files)
+		if err := run(probe, goBin(), "build", "-ldflags=-linkmode=external", "-o", "probe"+exe, "."); err != nil {
+			t.Skipf("go build can't link that way here: %v", err)
 		}
-		s := startFlags(t, map[string]string{"main.go": serve("", `"v1"`, "")}, "-ldflags=-linkmode=external")
+		s := startFlags(t, files, "-ldflags=-linkmode=external")
 		step(t, s, "a patch", map[string]string{"main.go": serve("", `"v2"`, "")}, Patched, "v2")
 	})
 }
