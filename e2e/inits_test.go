@@ -109,6 +109,24 @@ func wrap(f func(string) string) func(string) string {
 	}
 }
 
+// TestInitsCaller checks the names of the source files in code that is loaded
+// with such a variable, and in that of its initial value.
+func TestInitsCaller(t *testing.T) {
+	prog := func(value, decls string) map[string]string {
+		return map[string]string{"main.go": serve("\t\"runtime\"", value, "func where() string { _, f, _, _ := runtime.Caller(0); return f }\n"+decls)}
+	}
+	for name, flags := range map[string][]string{"path": nil, "trimpath": {"-trimpath"}} {
+		t.Run(name, func(t *testing.T) {
+			s := startFlags(t, prog("where()", ""), flags...)
+			file := strings.TrimSpace(s.Body("/"))
+			if filepath.IsAbs(file) != (flags == nil) || !strings.HasSuffix(file, "/main.go") {
+				t.Fatalf("the file is %q", file)
+			}
+			step(t, s, "patched", prog(`"v2", where(), at`, "\nvar at = func() string { _, f, _, _ := runtime.Caller(0); return f }()\n"), Patched, "v2 "+file+" "+file)
+		})
+	}
+}
+
 // TestInitsPackages adds such variables to several packages in one save.
 func TestInitsPackages(t *testing.T) {
 	files := func(lib, use, show string) map[string]string {

@@ -15,7 +15,7 @@ import (
 func withInits(t *testing.T, dir, name, src, importcfg string) Compilation {
 	t.Helper()
 	const file = "/src/main.go"
-	sources, inits, err := Initializers(map[string][]byte{file: []byte(src)})
+	sources, inits, err := Initializers(map[string][]byte{file: []byte(src)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,35 +24,35 @@ func withInits(t *testing.T, dir, name, src, importcfg string) Compilation {
 
 func TestInitializers(t *testing.T) {
 	const src = "\xef\xbb\xbf//go:build go1.21\n\npackage p\n\nvar a, b = 1, 2\n\nvar (\n\tc, _ = f()\n\t_    any = g(\n\t\t3) // x\n\td    int\n\t_, _ = f()\n)\n"
-	out, inits, err := Initializers(map[string][]byte{"/x/p.go": []byte(src)})
+	out, inits, err := Initializers(map[string][]byte{"/x/p.go": []byte(src)}, "copies")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := fmt.Sprint(inits), "[{hotgraft__init_a [a]} {hotgraft__init_b [b]} {hotgraft__init_c___ [c _]} {hotgraft__init___1 [_]} {hotgraft__init___2 [_ _]}]"; got != want {
 		t.Errorf("inits: %s\nwant %s", got, want)
 	}
-	want := "//line p.go:1\n" + strings.TrimPrefix(src, "\xef\xbb\xbf") + `
-func hotgraft__init_a() { a = /*line p.go:5:12*/1
+	want := "//line copies/p.go:1\n" + strings.TrimPrefix(src, "\xef\xbb\xbf") + `
+func hotgraft__init_a() { a = /*line copies/p.go:5:12*/1
 }
 
-func hotgraft__init_b() { b = /*line p.go:5:15*/2
+func hotgraft__init_b() { b = /*line copies/p.go:5:15*/2
 }
 
-func hotgraft__init_c___() { c, _ = /*line p.go:8:9*/f()
+func hotgraft__init_c___() { c, _ = /*line copies/p.go:8:9*/f()
 }
 
-func hotgraft__init___1() { var _ any = /*line p.go:9:13*/g(
+func hotgraft__init___1() { var _ any = /*line copies/p.go:9:13*/g(
 		3)
 }
 
-func hotgraft__init___2() { _, _ = /*line p.go:12:9*/f()
+func hotgraft__init___2() { _, _ = /*line copies/p.go:12:9*/f()
 }
 `
 	if got := string(out["/x/p.go"]); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 	// A generated file: the positions are those in the file it was made from.
-	out, _, err = Initializers(map[string][]byte{"/x/y.go": []byte("package p\n\n//line y.y:10\nvar a = 1\n")})
+	out, _, err = Initializers(map[string][]byte{"/x/y.go": []byte("package p\n\n//line y.y:10\nvar a = 1\n")}, "copies")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func hotgraft__init___2() { _, _ = /*line p.go:12:9*/f()
 		t.Errorf("got\n%s\nwant at the end\n%s", got, want)
 	}
 	for _, bad := range []string{"package p\n\nvar a = func() { type T int }\n", "package p\n\nvar a = \n"} {
-		if _, _, err := Initializers(map[string][]byte{"/x/p.go": []byte(bad)}); err == nil {
+		if _, _, err := Initializers(map[string][]byte{"/x/p.go": []byte(bad)}, ""); err == nil {
 			t.Errorf("no error for %q", bad)
 		}
 	}

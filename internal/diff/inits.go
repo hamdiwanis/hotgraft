@@ -36,8 +36,11 @@ type Init struct {
 }
 
 // Initializers returns the sources of a package, by name, with a function added
-// for each initial value. The names in them are relative to the folder.
-func Initializers(sources map[string][]byte) (map[string][]byte, []Init, error) {
+// for each initial value. The compiler will find them in the folder dir, and
+// //line comments name them there: up to Go 1.26, it takes the name in one as it
+// is, and does not look for the folder of the file.
+func Initializers(sources map[string][]byte, dir string) (map[string][]byte, []Init, error) {
+	dir = filepath.ToSlash(dir)
 	out := map[string][]byte{}
 	var inits []Init
 	blank := 0
@@ -74,8 +77,12 @@ func Initializers(sources map[string][]byte) (map[string][]byte, []Init, error) 
 				types = types || ok
 				return true
 			})
-			at := fset.Position(value.Pos()) // as a //line in the file says, if any
-			at.Filename = strings.TrimPrefix(filepath.ToSlash(at.Filename), path.Dir(file)+"/")
+			at := fset.Position(value.Pos())
+			if at.Filename = filepath.ToSlash(at.Filename); at.Filename == file {
+				at.Filename = path.Join(dir, path.Base(file))
+			} else { // as a //line in the file says
+				at.Filename = strings.TrimPrefix(at.Filename, path.Dir(file)+"/")
+			}
 			fmt.Fprintf(&code, "\nfunc %s() { %s/*line %s*/%s\n}\n", in.Func, assign, at, text(value))
 			inits = append(inits, in)
 		}
@@ -99,7 +106,7 @@ func Initializers(sources map[string][]byte) (map[string][]byte, []Init, error) 
 		if types {
 			return nil, nil, fmt.Errorf("%s: an initial value declares a type", file)
 		}
-		out[file] = slices.Concat(fmt.Appendf(nil, "//line %s:1\n", path.Base(file)), src, code.Bytes())
+		out[file] = slices.Concat(fmt.Appendf(nil, "//line %s:1\n", path.Join(dir, path.Base(file))), src, code.Bytes())
 	}
 	return out, inits, nil
 }

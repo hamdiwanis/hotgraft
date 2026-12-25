@@ -54,10 +54,11 @@ type Result struct {
 	Asm      string            // a hash of the package's assembly files; "" without any
 	Sources  map[string][]byte // the contents of Files, by the names that the object has for them
 	Archives map[string]string // those that go list reported, by import path
-	// Variant compiles other sources of the package, by name, with archives in
-	// place of Archives, and ctx, overrides and cores as in Builder.Compile,
-	// and returns the object. It works in outDir too.
-	Variant func(ctx context.Context, sources map[string][]byte, archives, overrides map[string]string, cores int) (string, error)
+	// Variant compiles other sources of the package, with archives in place of
+	// Archives, and ctx, overrides and cores as in Builder.Compile, and returns
+	// the object. It works in outDir too. sources returns them, by name, for the
+	// folder that they are put in.
+	Variant func(ctx context.Context, sources func(dir string) (map[string][]byte, error), archives, overrides map[string]string, cores int) (string, error)
 
 	info    *pkgInfo
 	sources map[string][]byte // the contents of the package's Go files, by path
@@ -518,7 +519,7 @@ func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map
 	}
 	run := func(out io.Writer, flags ...string) error { return runOn(ctx, out, res.Files, flags...) }
 	res.Sources, res.Archives = names.named(sources), info.archives.files
-	res.Variant = func(ctx context.Context, sources map[string][]byte, archives, overrides map[string]string, cores int) (string, error) {
+	res.Variant = func(ctx context.Context, sources func(string) (map[string][]byte, error), archives, overrides map[string]string, cores int) (string, error) {
 		names := func(copies string) []string { return b.sourceNames(info, copies).flags() }
 		run := func(out io.Writer, files []string, flags ...string) error {
 			return runOn(ctx, out, files, append(flags, onCores(cores))...)

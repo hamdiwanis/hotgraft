@@ -49,10 +49,10 @@ func newInits(ctx context.Context, cores int, e edit, overrides map[string]strin
 		err error
 	}
 	compile := func(sources map[string][]byte, archives, overrides map[string]string) (r result) {
-		sources, r.Inits, r.err = diff.Initializers(sources)
-		if r.err == nil {
-			r.File, r.err = c.res.Variant(ctx, sources, archives, overrides, max(1, cores/2))
-		}
+		r.File, r.err = c.res.Variant(ctx, func(dir string) (out map[string][]byte, err error) {
+			out, r.Inits, err = diff.Initializers(sources, dir)
+			return out, err
+		}, archives, overrides, max(1, cores/2))
 		return r
 	}
 	old := make(chan result, 1)

@@ -11,8 +11,9 @@ import (
 )
 
 // variant compiles other sources of a package: run and out are those of its
-// compile, and names returns the flags for files that are copies in a folder.
-func variant(run func(out io.Writer, files []string, flags ...string) error, out string, names func(copies string) []string, sources map[string][]byte, info *pkgInfo, overrides map[string]string) (string, error) {
+// compile, names returns the flags for files that are copies in a folder, and
+// sources the contents of those by name.
+func variant(run func(out io.Writer, files []string, flags ...string) error, out string, names func(copies string) []string, sources func(copies string) (map[string][]byte, error), info *pkgInfo, overrides map[string]string) (string, error) {
 	dir, err := os.MkdirTemp(out, "variant-")
 	if err != nil {
 		return "", err
@@ -21,8 +22,12 @@ func variant(run func(out io.Writer, files []string, flags ...string) error, out
 	if err := writeImportCfg(importcfg, info, overrides); err != nil {
 		return "", err
 	}
+	contents, err := sources(dir)
+	if err != nil {
+		return "", err
+	}
 	var files []string
-	for f, src := range sources {
+	for f, src := range contents {
 		c := filepath.Join(dir, path.Base(f))
 		if err := os.WriteFile(c, src, 0o600); err != nil {
 			return "", err

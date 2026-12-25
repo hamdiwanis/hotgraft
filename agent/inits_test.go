@@ -19,7 +19,7 @@ import (
 func adding(t *testing.T, value, decls string) proto.Request {
 	t.Helper()
 	withInits := func(src string) diff.Compilation {
-		sources, inits, err := diff.Initializers(map[string][]byte{"/src/testprog.go": []byte(src)})
+		sources, inits, err := diff.Initializers(map[string][]byte{"/src/testprog.go": []byte(src)}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
