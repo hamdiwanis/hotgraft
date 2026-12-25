@@ -29,7 +29,7 @@ go build -o bin/hgo ./cmd/hgo
 ## Running tests
 
 ```sh
-go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
+go test ./cmd/hgo ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e
 ```
@@ -41,7 +41,7 @@ The end-to-end suite builds and runs many programs, so it gets a longer timeout 
 Before sending a pull request, also run:
 
 ```sh
-gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/testprog internal/trampoline source.go
+gofmt -l agent cmd e2e examples internal/build internal/diff internal/onpatch internal/proto internal/testprog internal/trampoline reload source.go
 go vet -unsafeptr=false ./...
 go vet -unsafeptr=false -tags e2e ./e2e
 CGO_ENABLED=0 go build -o /dev/null ./cmd/hgo

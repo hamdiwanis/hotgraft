@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -101,6 +102,12 @@ type Session struct {
 	log   *strings.Builder
 	logMu sync.Mutex
 	base  string // http://host:port
+
+	// With -json, hgo's standard output is read here and not into lines.
+	events chan string
+	stdout io.Closer
+
+	stopOnce sync.Once
 }
 
 // Start runs `hgo run <pkg> args...` in module dir and waits until hgo
@@ -129,7 +136,21 @@ func StartFlags(t *testing.T, moduleDir, pkg, addr string, hgoFlags []string, ar
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.cmd.Stderr = s.cmd.Stdout
+	if slices.Contains(hgoFlags, "-json") {
+		s.events, s.stdout = make(chan string, 1024), out
+		go func(out io.Reader) {
+			sc := bufio.NewScanner(out)
+			for sc.Scan() {
+				s.events <- sc.Text()
+			}
+			close(s.events)
+		}(out)
+		if out, err = s.cmd.StderrPipe(); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		s.cmd.Stderr = s.cmd.Stdout
+	}
 	if err := s.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +201,10 @@ func checkClean(t *testing.T, dir string) {
 	}
 }
 
-func (s *Session) stop() {
+// stop interrupts hgo and waits for it. It does nothing the second time.
+func (s *Session) stop() { s.stopOnce.Do(s.interrupt) }
+
+func (s *Session) interrupt() {
 	if err := interrupt(s.cmd.Process); err != nil {
 		_ = s.cmd.Process.Kill()
 	}

@@ -5,7 +5,7 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ## Running the tests
 
 ```sh
-go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto    # unit tests
+go test ./cmd/hgo ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload    # unit tests
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e                                # end to end
 GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with another toolchain
@@ -13,9 +13,9 @@ GO=go1.26.12 go test -timeout 30m -tags e2e -v ./e2e                   # with an
 
 The end-to-end suite builds `hgo`, starts each program under it, applies edits to the source, waits for hgo's verdict, checks the result over HTTP or the program's output, and reverts.
 
-The unit tests cover the diff's rules (restart warnings, matching closures, generic instances and their dictionaries, declarations that are deleted and come back, dotted package paths, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, importcfg overrides, when to ask `go list` again), the socket folder, and `hgo`'s own parts (the watcher, vendor folders, the unpacked agent source, stopping programs, messages).
+The unit tests cover the diff's rules (restart warnings, matching closures, generic instances and their dictionaries, declarations that are deleted and come back, dotted package paths, signatures, package APIs), the compile step (symbol-to-package names such as `type:*strings.Builder`, importcfg overrides, when to ask `go list` again, where compile errors are), the socket folder, that package `reload` brings nothing of the agent into a program, and `hgo`'s own parts (the watcher, vendor folders and workspaces, the unpacked agent source, stopping programs, messages, the events of `-json`, and the command of `-on-patch`: runs that would overlap, and that nothing of it is left running).
 
-Two packages patch the test binary itself. `agent` compiles edited copies of `internal/testprog` and loads them: type switches, jump tables, generics, `defer` and `recover`, stack growth, closures that exist already, packages the binary never had, and requests that fail. In `internal/trampoline`, `TestRedirectLeafUnderLoad` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop, and `TestRedirectBusy` does so with functions that use different arguments.
+Two packages patch the test binary itself. `agent` compiles edited copies of `internal/testprog` and loads them: type switches, jump tables, generics, `defer` and `recover`, stack growth, closures that exist already, packages the binary never had, requests that fail, and the functions registered with `reload.OnPatch`, also ones that panic. In `internal/trampoline`, `TestRedirectLeafUnderLoad` redirects and restores a frameless leaf function 2,000 times while goroutines call it in a loop, and `TestRedirectBusy` does so with functions that use different arguments.
 
 ## The suite
 
@@ -42,6 +42,9 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestEditorFiles` | Lock files and drafts next to the source change nothing. |
 | `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
+| `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
+| `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |
+| `TestJSON` | The events of `-json`, while the program prints lines like them. hgo stops when nobody reads them. |
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
 | `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |

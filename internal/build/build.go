@@ -204,7 +204,10 @@ func unchanged(sources map[string][]byte) bool {
 }
 
 // CompileError holds the compiler's messages.
-type CompileError struct{ Msg string }
+type CompileError struct {
+	Msg         string // to show: its paths are relative to the working directory
+	Diagnostics []Diagnostic
+}
 
 func (e *CompileError) Error() string { return "compile errors:\n" + e.Msg }
 
@@ -298,7 +301,7 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 		if msg == "" {
 			msg = err.Error()
 		}
-		return nil, sources, &CompileError{Msg: relPaths(msg, abs)}
+		return nil, sources, &CompileError{relPaths(msg, abs), ParseDiagnostics(msg, abs)}
 	}
 	res.Compile = time.Since(t0)
 	return res, sources, nil
@@ -417,12 +420,12 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	out, err := runEnv(dir, b.Env, b.Go, append(append([]string{"list"}, b.ListFlags...), "-export", "-deps", "-gcflags=all=-l",
 		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,EmbedPatterns,EmbedFiles,Module", ".")...)
 	if err != nil {
-		var ce *cmdError
-		if errors.As(err, &ce) && strings.HasPrefix(ce.stderr, "# ") {
+		var ce *CmdError
+		if errors.As(err, &ce) && strings.HasPrefix(ce.Stderr, "# ") {
 			// "# example.com/app/store" and the compiler's messages: -export
 			// compiles what is not in the build cache.
-			_, msg, _ := strings.Cut(ce.stderr, "\n")
-			return nil, &CompileError{Msg: strings.TrimSpace(msg)}
+			_, msg, _ := strings.Cut(ce.Stderr, "\n")
+			return nil, &CompileError{strings.TrimSpace(msg), ParseDiagnostics(msg, dir)}
 		}
 		return nil, err
 	}
@@ -664,23 +667,24 @@ func runEnv(dir string, env []string, name string, args ...string) (string, erro
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return "", &cmdError{name + " " + args[0], err, errb.String()}
+		return "", &CmdError{name + " " + args[0], err, errb.String(), dir}
 	}
 	return out.String(), nil
 }
 
-// cmdError is a command that failed, with its messages.
-type cmdError struct {
-	cmd    string
-	err    error
-	stderr string
+// CmdError is a command that failed, with its messages.
+type CmdError struct {
+	Cmd    string
+	Err    error
+	Stderr string
+	Dir    string // where it ran: paths in Stderr are relative to it
 }
 
-func (e *cmdError) Error() string {
-	return fmt.Sprintf("%s: %v\n%s", e.cmd, e.err, strings.TrimSpace(e.stderr))
+func (e *CmdError) Error() string {
+	return fmt.Sprintf("%s: %v\n%s", e.Cmd, e.Err, strings.TrimSpace(e.Stderr))
 }
 
-func (e *cmdError) Unwrap() error { return e.err }
+func (e *CmdError) Unwrap() error { return e.Err }
 
 // PackageFiles parses an importcfg into import path -> archive path.
 func PackageFiles(importcfg string) (map[string]string, error) {

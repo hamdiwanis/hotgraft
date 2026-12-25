@@ -79,6 +79,33 @@ func matcher() *regexp.Regexp {
 
 The running program holds each global's current value, so changing the initial value of an existing global (`var limit = 10` to `var limit = 20`) can't take effect in it. It only applies at startup, so it restarts. The same goes for `init` functions and other package initialization code: it already ran, and a patch can't run it again. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package.
 
+## What was made at startup
+
+A program that builds its router, parses templates or fills a cache once, at startup, still has what the old code made after a patch. It can make it again: `reload.OnPatch` registers a function to be called after each save that hgo patched, with all of its new code in place.
+
+```go
+import "github.com/hamdiwanis/hotgraft/reload"
+
+var routes atomic.Pointer[http.ServeMux]
+
+func main() {
+	routes.Store(newRouter())
+	reload.OnPatch(func(reload.Patch) { routes.Store(newRouter()) })
+	// ...
+}
+```
+
+`go get github.com/hamdiwanis/hotgraft` adds the module. You can leave the call in: in a normal build nothing calls the function, and the package brings in nothing of hgo's agent. Under `hgo run`, hgo uses the package it carries, whatever version `go.mod` names, also with a `vendor` folder or a workspace.
+
+- The functions are called one after another, in a goroutine that is none of the program's, so share what they make through a lock or an atomic value. Saves that are patched while they run are reported together in one more call.
+- `Patch.Funcs` has the patched functions by full name (`main.newRouter`).
+- They can be edited like other code, and are called for that save with their new body. If one panics, the panic is printed and the program carries on.
+- `OnPatch` returns a function that removes the registration, for one that belongs to a request or a connection.
+- They are not called at startup or after a restart, when the program makes everything anyway.
+- Adding a call of `OnPatch` to `main` or `init` registers nothing until the program restarts, as with any code there.
+
+To run something outside the program, such as a browser refresh, use [`-on-patch`](cli.md#on-patch).
+
 ## Closures
 
 A closure created before a patch (middleware built once at startup, say) runs its new code too, as long as it captures the same variables. That includes closures created in `init`, such as handlers registered there: editing the handler's body patches live, while editing the rest of `init` restarts.

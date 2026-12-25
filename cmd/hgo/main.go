@@ -1,6 +1,6 @@
 // Command hgo (hotgraft) patches function bodies into a running Go program.
 //
-//	hgo run [-go GO] [-tags T] [-ldflags F] [-poll D] [-v] PKG [ARGS...]
+//	hgo run [-go GO] [-tags T] [-ldflags F] [-poll D] [-on-patch CMD] [-json] [-v] PKG [ARGS...]
 //	    Build the main package PKG (a directory or import path) in dev mode,
 //	    run it with ARGS, and patch changed functions into it whenever a .go
 //	    file of one of its module's packages is saved. Changes that cannot be
@@ -69,6 +69,8 @@ func usage() {
   -tags T         build tags, as for go build
   -ldflags F      linker flags, as for go build (e.g. -X main.version=dev)
   -poll D         how often to check files for changes (default 20ms)
+  -on-patch CMD   shell command to run after each save that is live
+  -json           write events to standard output, one JSON object per line
   -v              print timings, loaded packages and code pool use
 
 Run "hgo run -h" or "hgo patch -h" for every flag.

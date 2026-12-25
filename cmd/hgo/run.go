@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -32,9 +34,24 @@ func runCmd(args []string) error {
 	poll := fs.Duration("poll", 20*time.Millisecond, "how often to check files for changes")
 	tags := fs.String("tags", "", "build tags, as for go build")
 	ldflags := fs.String("ldflags", "", "linker flags, as for go build (e.g. -X main.version=dev)")
+	onPatch := fs.String("on-patch", "", "shell command to run after each save that is live, patched or with a restart")
+	jsonOut := fs.Bool("json", false, "write events to standard output, one JSON object per line; the program's standard output goes to standard error")
 	race := fs.Bool("race", false, "not supported: race-instrumented code cannot be patched")
 	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use")
 	_ = fs.Parse(args)
+	sigs := make(chan os.Signal, 2)
+	if *jsonOut {
+		// Whoever reads the events is gone, an editor that crashed for one:
+		// end the session as if the terminal was closed. SIGPIPE would end
+		// hgo alone and leave the program running.
+		signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+		events = &eventLog{w: os.Stdout, gone: func() {
+			select {
+			case sigs <- syscall.SIGHUP:
+			default: // hgo is about to stop anyway
+			}
+		}}
+	}
 	if *race {
 		return errors.New("-race is not supported: patches would not be race-instrumented; use go run -race for race testing")
 	}
@@ -70,7 +87,7 @@ func runCmd(args []string) error {
 	}
 	defer removeTemp(tmp)
 	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], opts: devOptions{Tags: *tags}, ldflags: *ldflags,
-		tmp: tmp, bin: filepath.Join(tmp, "bin", filepath.Base(dir)+exeSuffix()), sigs: make(chan os.Signal, 2)}
+		tmp: tmp, bin: filepath.Join(tmp, "bin", filepath.Base(dir)+exeSuffix()), sigs: sigs}
 	// Catch signals before starting the program: a program started while
 	// hgo still ignores SIGINT (as a background job of a script does) would
 	// inherit that and ignore Ctrl-C too.
@@ -84,6 +101,10 @@ func runCmd(args []string) error {
 			return in.exitCode()
 		}
 		return err
+	}
+	if *onPatch != "" {
+		r.hook = newHook(*onPatch) // only now: the first start is not a save
+		defer r.hook.stop()
 	}
 
 	for {
@@ -99,9 +120,12 @@ func runCmd(args []string) error {
 			} else {
 				idle("program exited")
 			}
-			return r.app.exitError()
+			return r.app.exited()
 		case sig := <-r.sigs:
 			return r.stop(sig)
+		case err := <-r.hook.finishes():
+			r.hook.finished(err)
+			continue
 		case <-time.After(r.watch.interval(*poll)):
 		}
 		cur := r.watch.snapshot(r.dirs)
@@ -251,6 +275,14 @@ func (r *runner) patch(dirs []string) {
 		changes[i] = d
 	}
 	var patched, old []string
+	last := -1 // of the packages to patch
+	for i, d := range changes {
+		if len(d.Changed) > 0 || len(d.Closures) > 0 {
+			patched, old, last = append(patched, d.Changed...), append(old, d.Kept...), i
+		}
+	}
+	// An instance of a generic function is in every package using it.
+	patched, old = sortedOnce(patched), sortedOnce(old)
 	for i, c := range all {
 		d := changes[i]
 		if len(d.Changed) == 0 && len(d.Closures) == 0 {
@@ -260,7 +292,11 @@ func (r *runner) patch(dirs []string) {
 			}
 			continue
 		}
-		if err := c.s.apply(c, d); err != nil {
+		var save []string
+		if i == last {
+			save = fullNames(patched) // now all of the save is live
+		}
+		if err := c.s.apply(c, d, save); err != nil {
 			why := reasons(err)
 			if why == nil {
 				why = []string{err.Error()}
@@ -270,18 +306,23 @@ func (r *runner) patch(dirs []string) {
 			r.restartNow(why...)
 			return
 		}
-		patched, old = append(patched, d.Changed...), append(old, d.Kept...)
 	}
 	clear(r.pending)
 	if len(patched) == 0 {
 		idle("saved, no function bodies changed")
-	} else {
-		// An instance of a generic function is in every package using it.
-		slices.Sort(patched)
-		slices.Sort(old)
-		done("patched %s · %s", names(slices.Compact(patched)), ms(time.Since(t0)))
-		kept(slices.Compact(old))
+		emit("unchanged", noDetails{})
+		return
 	}
+	took := time.Since(t0)
+	done("patched %s · %s", names(patched), ms(took))
+	kept(old)
+	emit("patched", patchedEvent{fullNames(patched), float64(took.Microseconds()) / 1000, fullNames(old)})
+	r.hook.live(change{pid: r.app.cmd.Process.Pid, funcs: patched})
+}
+
+// sortedOnce returns the strings sorted, each once.
+func sortedOnce(list []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(list)))
 }
 
 // discover finds the packages of the program's own that the pending ones
@@ -364,6 +405,7 @@ func (r *runner) add(own map[string]string) {
 
 // failed reports an error; compiler output goes under it.
 func failed(err error) {
+	emitError(err)
 	var ce *build.CompileError
 	if errors.As(err, &ce) {
 		fail("compile error")
@@ -384,6 +426,7 @@ func (r *runner) restartNow(why ...string) {
 	for _, w := range why {
 		detail(w)
 	}
+	emit("restarting", restartingEvent{why})
 	if err := r.restart(); err != nil {
 		r.failed(err)
 	}
@@ -398,6 +441,7 @@ func (r *runner) failed(err error) {
 	}
 	failed(err)
 	idle("waiting for the next save")
+	emit("waiting", noDetails{})
 }
 
 // order returns the program's package directories, each after the packages
@@ -460,6 +504,7 @@ type runner struct {
 	watch           watcher
 	seen            map[string]string // the state of dirs that was built or patched last
 	sigs            chan os.Signal
+	hook            *hook // -on-patch; nil without it, and until the program first ran
 }
 
 // process is a running program.
@@ -472,6 +517,9 @@ type process struct {
 func startProcess(bin string, args []string) (*process, error) {
 	p := &process{cmd: exec.Command(bin, args...), done: make(chan struct{})}
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if events != nil {
+		p.cmd.Stdout = os.Stderr
+	}
 	if err := p.cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -512,6 +560,17 @@ func (p *process) exitError() error {
 	return p.err
 }
 
+// exited is exitError, for a program that hgo does not start again.
+func (p *process) exited() error {
+	err := p.exitError()
+	var code exitCode
+	if err != nil && !errors.As(err, &code) {
+		code = 1 // as main does
+	}
+	emit("exited", exitedEvent{int(code)})
+	return err
+}
+
 // exitCode makes hgo exit with that code and no message.
 type exitCode int
 
@@ -532,6 +591,7 @@ func (e interrupted) exitCode() exitCode {
 
 func (r *runner) build() error {
 	step("building %s", relDir(r.dir))
+	emit("building", buildingEvent{relDir(r.dir), r.dir})
 	flags := slices.Clone(devFlags)
 	for i, f := range flags {
 		if strings.HasPrefix(f, "-ldflags=") {
@@ -544,22 +604,30 @@ func (r *runner) build() error {
 	args := append(append(append([]string{"build"}, flags...), r.dev.Flags...), "-o", r.bin, ".")
 	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
+	var output bytes.Buffer
+	if events != nil {
+		w := io.MultiWriter(os.Stderr, &output)
+		b.Stdout, b.Stderr = w, w
+		b.WaitDelay = time.Second // a killed go command leaves compilers that hold the pipe
+	}
 	// In a folder of our own: a build that a signal ends leaves its files.
 	b.Env = append(append(os.Environ(), r.dev.Env...), "GOTMPDIR="+r.tmp, "TMPDIR="+r.tmp, "TMP="+r.tmp, "TEMP="+r.tmp)
 	if err := b.Start(); err != nil {
-		return fmt.Errorf("build failed: %w", err)
+		return &buildError{err: err}
 	}
 	finished := make(chan error, 1)
 	go func() { finished <- b.Wait() }()
 	select {
 	case err := <-finished:
-		if err != nil {
+		// The build worked, but left a process that holds the pipe, a compiler
+		// cache's server for one.
+		if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 			select {
 			case sig := <-r.sigs: // Ctrl-C ended the build too
 				return interrupted{sig}
 			default:
 			}
-			return fmt.Errorf("build failed: %w", err)
+			return &buildError{err, output.String(), r.dir}
 		}
 		return nil
 	case sig := <-r.sigs:
@@ -653,6 +721,8 @@ func (r *runner) startOnce() error {
 	started = true
 	r.app, r.pending = app, map[string]bool{}
 	ready("watching %s · %s · pid %d", relDir(r.dir), plural(len(r.dirs), "package", "packages"), app.cmd.Process.Pid)
+	emit("watching", watchingEvent{relDir(r.dir), r.dir, app.cmd.Process.Pid, len(r.dirs)})
+	r.hook.live(change{restarted: true, pid: app.cmd.Process.Pid})
 	return nil
 }
 
@@ -807,7 +877,7 @@ func (r *runner) stop(sig os.Signal) error {
 		r.app.kill()
 	}
 	r.app.cleanup()
-	return r.app.exitError()
+	return r.app.exited()
 }
 
 // stop asks the program to exit, kills it if it has not within 3 seconds, and
@@ -867,7 +937,7 @@ func (r *runner) waitForAgent(p *process) error {
 		select {
 		case <-p.done:
 			p.cleanup()
-			if err := p.exitError(); err != nil {
+			if err := p.exited(); err != nil {
 				return fmt.Errorf("program exited before the agent started (%w)", err)
 			}
 			return fmt.Errorf("program exited before the agent started (%w)", exitCode(0))

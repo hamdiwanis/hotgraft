@@ -29,6 +29,11 @@ type Request struct {
 	// something the running program never linked (a std function it never
 	// called, a package it never imported).
 	Archives []Archive `json:"archives,omitempty"`
+	// Patched is set in the last request of a save: the functions that all of
+	// its requests patch, by full name (without a symbol's escapes). Once this
+	// one is applied, the agent calls what the program registered with
+	// reload.OnPatch.
+	Patched []string `json:"patched,omitempty"`
 }
 
 // Archive is a compiled package archive (a build-cache .a file).

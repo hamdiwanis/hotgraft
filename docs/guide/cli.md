@@ -14,6 +14,8 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | `-tags LIST` | | Build tags, as for `go build`. |
 | `-ldflags FLAGS` | | Extra linker flags, e.g. `-X main.version=dev`. `-s` is overridden (with a warning): patching needs the symbol table. |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
+| `-on-patch CMD` | | Shell command to run after each save that is live. See [below](#on-patch). |
+| `-json` | | Write [events](#json) to standard output, one JSON object per line. The program's standard output goes to standard error. |
 | `-v` | | Also print per-package timings, new functions, packages loaded for a patch, and code pool use. |
 | `-race` | | Refused, also in `GOFLAGS`: race-instrumented code can't be patched. |
 
@@ -89,6 +91,57 @@ hgo ✓ patched store.Name · 31ms
 
 `HOTGRAFT_VERBOSE=1` does the same as `-v`, and also prints the agent's own steps for each patch.
 
+### `-on-patch`
+
+```sh
+hgo run -on-patch 'curl -s --retry 10 --retry-delay 1 --retry-connrefused localhost:8080/health && ./refresh-browser' ./cmd/server
+```
+
+Runs a command when a save is live, to refresh a browser or run a test. It runs through `sh -c` (`cmd /c` on Windows), in the folder hgo was started in, once per save, however many packages the save changed. It doesn't run when the program first starts, for a save that changed nothing, or for one that doesn't compile.
+
+It also runs **after a restart**, since that makes a save live as well, and what has to be refreshed doesn't care how the new code got there. `HOTGRAFT_EVENT` tells the two apart. After a restart the new program may still be starting, so a command that needs its port has to wait for it, like the one above.
+
+| Variable | Value |
+|---|---|
+| `HOTGRAFT_EVENT` | `patched` or `restarted` |
+| `HOTGRAFT_PID` | The program's process id. |
+| `HOTGRAFT_FUNCS` | The patched functions by full name (`main.render`, `example.com/app/store.(*DB).Get`), one per line. After a restart, those patched since, usually none. Longer than 16 KiB, it is cut and the last line is `...`. |
+
+hgo doesn't wait for the command. If more is saved while it runs, it runs once more when it is done, for all of that together. If it fails, hgo prints a warning (`hgo ! -on-patch: exit status 1`) and carries on. What it prints goes to standard error. When hgo exits, it ends the command and whatever the command left in the background. On Linux and macOS it can't if it is killed itself (`kill -9`).
+
+For code of the program itself that should run after a patch, there is [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup).
+
+### `-json`
+
+With `-json`, hgo writes what happens to standard output for editors and scripts, one JSON object per line. Its messages for people still go to standard error, unchanged.
+
+The program shares hgo's terminal, and anything it prints, half a line for example, would break up events on the same stream. So with `-json` standard output is hgo's alone, and **the program's standard output goes to standard error**. If nobody reads the events any more, because the editor has crashed, hgo stops the program and exits.
+
+```console
+$ hgo run -json ./cmd/server 2>/dev/null
+{"version":1,"time":"2026-12-25T09:30:00.120Z","event":"building","package":"./cmd/server","dir":"/src/app/cmd/server"}
+{"version":1,"time":"2026-12-25T09:30:01.450Z","event":"watching","package":"./cmd/server","dir":"/src/app/cmd/server","pid":4785,"packages":3}
+{"version":1,"time":"2026-12-25T09:30:20.031Z","event":"patched","functions":["example.com/app/store.Name"],"duration_ms":31.204,"kept_closures":[]}
+{"version":1,"time":"2026-12-25T09:30:31.877Z","event":"compile_error","errors":[{"file":"/src/app/store/store.go","line":13,"column":30,"message":"undefined: x2"}],"message":"store/store.go:13:30: undefined: x2"}
+```
+
+Every event has `version` (1), `time` (UTC) and `event`. The version changes if a field is removed or means something else. New events and fields can come without that, so ignore those you don't know.
+
+| `event` | Fields | Meaning |
+|---|---|---|
+| `building` | `package`, `dir` | The program is being built, at the start or for a restart. `package` is as in the messages, `dir` its folder. |
+| `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
+| `patched` | `functions`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
+| `unchanged` | | A save changed no function. |
+| `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
+| `error` | `message` | Something else went wrong. |
+| `restarting` | `reasons` | A change needs a restart: the [reasons](#output) as in the messages. `building` and `watching` follow, or an error and `waiting`. |
+| `waiting` | | No program runs, since it could not be built or started. The next save tries again. |
+| `warning` | `message` | A warning; hgo carries on. |
+| `exited` | `code` | The program exited, other than for a restart. hgo exits with the same code, unless `waiting` follows. |
+
+After `compile_error` and `error` the program keeps running the last good code, unless `waiting` follows or hgo exits.
+
 ### Stopping and exit codes
 
 Ctrl-C stops the program and then hgo. In a terminal the program gets Ctrl-C directly, as it would under `go run`; hgo doesn't send it a second one. A `SIGTERM` sent to hgo is passed on to the program, and `SIGHUP` (the terminal was closed) ends it too, unless hgo was started with `nohup`. If the program hasn't exited after 5 seconds, or on a second Ctrl-C, hgo kills it.
@@ -114,6 +167,8 @@ Patches a running program once. The program must import `github.com/hamdiwanis/h
 | `-go CMD` | Go command; must be the toolchain the program was built with. |
 | `-v` | Print timings and the packages loaded for the patch. |
 
+A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup) is told about these patches too.
+
 Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`.
 
 ## `hgo version`
@@ -130,6 +185,7 @@ Prints the version of `hgo`.
 | `HOTGRAFT_DEBUG_MMAP=1` | agent | Prints each address the loader tries when it maps memory near the program, on the program's standard error. |
 | `HOTGRAFT_NO_INIT=1` | agent | Restart instead of running the `init` code of packages a patch brings in. |
 | `HOTGRAFT_POOL_LIMIT=N` | agent | Use only `N` bytes of the code pool (for testing what happens when it fills). |
+| `HOTGRAFT_EVENT`, `HOTGRAFT_PID`, `HOTGRAFT_FUNCS` | the command of `-on-patch` | Set by hgo: [what was saved](#on-patch). |
 | `NO_COLOR`, `FORCE_COLOR` | hgo | Turn colored output off or on. |
 | `XDG_RUNTIME_DIR` | both | When set, the agent's socket lives in `$XDG_RUNTIME_DIR/hotgraft`; if it isn't, or names a folder that doesn't exist or isn't yours, in `hotgraft-<uid>` under the temp directory (`%TEMP%\hotgraft` on Windows). |
 

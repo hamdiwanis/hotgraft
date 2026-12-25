@@ -4,7 +4,13 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+### Added
+- `hgo run -on-patch CMD` runs a shell command after each save that is live, patched or with a restart, for example to refresh a browser. It gets the patched functions and the program's process id in environment variables. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#on-patch)
+- Package `reload`: `reload.OnPatch` registers a function that the program runs after each patch, to build a router, templates or a cache again. In a normal build it does nothing. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#what-was-made-at-startup)
+- `hgo run -json` writes what happens as JSON, one object per line, for editors and scripts. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#json)
+
 ### Fixed
+- Programs whose `go.mod` requires hotgraft's module build under `hgo run` if they have a `vendor` folder, or a `go.work` that uses or replaces it.
 - `-race` in `GOFLAGS` is refused like the flag. It used to get through, and the first patch ended the program with `fatal error: checkptr`. `-msan`, `-asan` and `-cover` are refused there too.
 
 ## v0.5.0 — 2026-12-23

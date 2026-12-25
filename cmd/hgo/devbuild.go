@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -38,6 +39,11 @@ const hotgraftModule = "github.com/hamdiwanis/hotgraft"
 // must list whatever go.mod requires: the go command takes a workspace's
 // dependencies from the vendor folder next to its go.work, so the copy gets
 // one that leads to the program's.
+//
+// A program that imports hotgraft's package reload requires the module itself,
+// in whatever version. The local copy takes the place of that everywhere, a
+// replacement or a vendored copy included: the program and the agent must use
+// the same package, and it has to fit the hgo that runs.
 type devBuild struct {
 	Flags    []string // for go build and go list
 	Env      []string // for every go command (GOWORK)
@@ -317,7 +323,8 @@ func forWorkspace(modulesTxt []byte) bool {
 // it, lead to the packages in vendor; without a vendor folder it removes dst.
 // The go command compares modules.txt with the go.mod files, so in the copy
 // the folders of replaced modules are as it writes them for that workspace.
-// inWork are the modules the workspace file itself replaces.
+// inWork are the modules the workspace file itself replaces. hotgraft's own
+// module, if it is vendored, is left out: the workspace has it from elsewhere.
 func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 	if err := os.RemoveAll(dst); err != nil || vendor == "" {
 		return err
@@ -327,9 +334,14 @@ func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 		return err
 	}
 	lines := strings.Split(string(data), "\n")
+	lines = slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "# "+hotgraftModule+" => ") })
 	for i, l := range lines {
 		// # path [version] => ./folder
 		mod, to, ok := strings.Cut(l, " => ")
+		if ok && strings.HasPrefix(mod, "# "+hotgraftModule+" ") {
+			lines[i] = mod // a module of the workspace is not replaced
+			continue
+		}
 		if !ok || !strings.HasPrefix(mod, "# ") || strings.Contains(to, " ") || filepath.IsAbs(to) {
 			continue
 		}
@@ -351,15 +363,33 @@ func vendorWorkspace(vendor, dst string, inWork map[string]bool) error {
 	if err := os.WriteFile(filepath.Join(dst, "modules.txt"), []byte(strings.Join(lines, "\n")), 0o600); err != nil {
 		return err
 	}
-	ents, err := os.ReadDir(vendor)
+	return linkFolders(vendor, dst, hotgraftModule)
+}
+
+// linkFolders makes the folders in src appear in dst, except the one with the
+// slash-separated path except.
+func linkFolders(src, dst, except string) error {
+	ents, err := os.ReadDir(src)
 	if err != nil {
 		return err
 	}
+	first, rest, deeper := strings.Cut(except, "/")
 	for _, e := range ents {
 		if !e.IsDir() {
 			continue
 		}
-		from, to := filepath.Join(vendor, e.Name()), filepath.Join(dst, e.Name())
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if e.Name() == first {
+			if _, err := os.Stat(filepath.Join(from, filepath.FromSlash(rest))); err == nil {
+				if !deeper {
+					continue
+				}
+				if err := errors.Join(os.Mkdir(to, 0o700), linkFolders(from, to, rest)); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		if err := os.Symlink(from, to); err != nil {
 			// Windows allows links only in developer mode.
 			if err := os.CopyFS(to, os.DirFS(from)); err != nil {
@@ -381,7 +411,7 @@ func goOutput(goBin, dir string, env []string, args ...string) (string, error) {
 	c.Stderr = &stderr
 	out, err := c.Output()
 	if err != nil {
-		return "", fmt.Errorf("go %s: %v\n%s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", &build.CmdError{Cmd: "go " + args[0], Err: err, Stderr: stderr.String(), Dir: dir}
 	}
 	return string(out), nil
 }
@@ -422,17 +452,25 @@ func workspaceCopy(goBin, dir, work, src, dst string) (map[string]bool, error) {
 	}
 	args := []string{"work", "edit"}
 	for _, u := range w.Use {
+		if modulePath(filepath.Join(abs(u.DiskPath), "go.mod")) == hotgraftModule {
+			args = append(args, "-dropuse="+u.DiskPath) // src has its place
+			continue
+		}
 		if !filepath.IsAbs(u.DiskPath) {
 			args = append(args, "-dropuse="+u.DiskPath, "-use="+abs(u.DiskPath))
 		}
 	}
 	replaced := map[string]bool{}
 	for _, r := range w.Replace {
+		old := r.Old.Path
+		if r.Old.Version != "" {
+			old += "@" + r.Old.Version
+		}
+		if r.Old.Path == hotgraftModule {
+			args = append(args, "-dropreplace="+old) // src is not to be replaced
+			continue
+		}
 		if r.New.Version == "" && !filepath.IsAbs(r.New.Path) && (strings.HasPrefix(r.New.Path, ".") || strings.HasPrefix(r.New.Path, "/")) {
-			old := r.Old.Path
-			if r.Old.Version != "" {
-				old += "@" + r.Old.Version
-			}
 			replaced[old] = true
 			args = append(args, "-dropreplace="+old, "-replace="+old+"="+abs(r.New.Path))
 		}
@@ -446,6 +484,18 @@ func workspaceCopy(goBin, dir, work, src, dst string) (map[string]bool, error) {
 		return nil, err
 	}
 	return replaced, nil
+}
+
+// modulePath returns the path of the module with the file goMod, or "".
+func modulePath(goMod string) string {
+	data, _ := os.ReadFile(goMod)
+	for l := range strings.Lines(string(data)) {
+		l, _, _ = strings.Cut(l, "//")
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "module" {
+			return strings.Trim(f[1], "\"`")
+		}
+	}
+	return ""
 }
 
 // agentGoVersion is the go line of hotgraft's go.mod.

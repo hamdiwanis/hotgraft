@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"syscall"
 	"unsafe"
 )
@@ -74,3 +75,23 @@ func bindToHgo(p *os.Process) error {
 // interruptReachesChild reports whether an interrupt hgo received also went
 // to the program: Ctrl-C reaches every process attached to the console.
 func interruptReachesChild() bool { return true }
+
+// shellCommand returns a command that runs line in the shell. cmd.exe does not
+// read its command line as other programs do: with /s it takes what is between
+// the first quote and the last as it is.
+func shellCommand(line string) *exec.Cmd {
+	shell := os.Getenv("ComSpec")
+	if shell == "" {
+		shell = "cmd.exe"
+	}
+	c := exec.Command(shell)
+	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /s /c "` + line + `"`}
+	return c
+}
+
+// groupExists is not needed here: the job ends what a command left in the
+// background, with everything else.
+func groupExists(pid int) bool { return false }
+
+// endGroups leaves the commands to the job, which ends them when hgo exits.
+func endGroups(pids []int) {}

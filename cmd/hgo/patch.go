@@ -64,7 +64,7 @@ func patchCmd(args []string) error {
 		}
 	}
 	t0 := time.Now()
-	if err := s.apply(c, d); err != nil {
+	if err := s.apply(c, d, fullNames(d.Changed)); err != nil {
 		return err
 	}
 	if err := s.save(); err != nil {
@@ -270,10 +270,10 @@ func kept(funcs []string) {
 }
 
 // apply patches what d lists from c into the process and records c as
-// running.
-func (s *session) apply(c *compiled, d *diff.Result) error {
+// running. patched is as in proto.Request.
+func (s *session) apply(c *compiled, d *diff.Result, patched []string) error {
 	t0 := time.Now()
-	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures}, c.res.ImportCfg)
+	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures, Patched: patched}, c.res.ImportCfg)
 	if err != nil {
 		return err
 	}

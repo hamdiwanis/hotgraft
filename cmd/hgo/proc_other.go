@@ -4,7 +4,10 @@ package main
 
 import (
 	"os"
+	"os/exec"
+	"slices"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -24,4 +27,33 @@ func interruptReachesChild() bool {
 		return false // not a terminal
 	}
 	return int(fg) == syscall.Getpgrp()
+}
+
+// shellCommand returns a command that runs line in the shell, in a process
+// group of its own, so that endGroups reaches all that it starts. If hgo is
+// killed it is left alone, as the program is.
+func shellCommand(line string) *exec.Cmd {
+	c := exec.Command("sh", "-c", line)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return c
+}
+
+// groupExists reports whether a process is left in the group of pid. Until
+// then no other process gets that id.
+func groupExists(pid int) bool { return syscall.Kill(-pid, 0) == nil }
+
+// endGroups asks the processes in the groups to exit, and kills those that
+// have not within a second.
+func endGroups(pids []int) {
+	for _, pid := range pids {
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+	}
+	for t0 := time.Now(); slices.ContainsFunc(pids, groupExists); time.Sleep(5 * time.Millisecond) {
+		if time.Since(t0) > time.Second {
+			for _, pid := range pids {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+			return
+		}
+	}
 }

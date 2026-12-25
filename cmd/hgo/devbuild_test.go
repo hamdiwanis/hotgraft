@@ -202,6 +202,83 @@ func TestVendorWorkspace(t *testing.T) {
 	}
 }
 
+// A program that uses package reload has hotgraft's module among its own
+// dependencies: hgo's copy of it takes that place.
+func TestVendorWorkspaceReload(t *testing.T) {
+	root := t.TempDir()
+	vendor, dst := filepath.Join(root, "app", "vendor"), filepath.Join(root, "cache", "dev-1", "vendor")
+	const mod = "# " + hotgraftModule
+	write(t, filepath.Join(vendor, "modules.txt"), strings.Join([]string{
+		"# github.com/hamdiwanis/hotgraft-extras v1.0.0 => ../extras",
+		mod + " v0.6.0 => ../hotgraft",
+		"## explicit; go 1.25",
+		hotgraftModule + "/reload",
+		"# github.com/hamdiwanis/other v1.0.0",
+		mod + " => ../hotgraft",
+		"",
+	}, "\n"))
+	for _, p := range []string{hotgraftModule + "/reload", "github.com/hamdiwanis/other", "github.com/else/x", "example.com/hamdiwanis/hotgraft"} {
+		write(t, filepath.Join(vendor, filepath.FromSlash(p), "p.go"), "package p\n")
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // the second time over the first
+		if err := vendorWorkspace(vendor, dst, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "modules.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"## workspace",
+		"# github.com/hamdiwanis/hotgraft-extras v1.0.0 => ../../extras",
+		mod + " v0.6.0",
+		"## explicit; go 1.25",
+		hotgraftModule + "/reload",
+		"# github.com/hamdiwanis/other v1.0.0",
+		"",
+	}, "\n")
+	if string(got) != want {
+		t.Errorf("modules.txt:\n%s\nwant:\n%s", got, want)
+	}
+	for p, there := range map[string]bool{hotgraftModule: false, "github.com/hamdiwanis/other/p.go": true,
+		"github.com/else/x/p.go": true, "example.com/hamdiwanis/hotgraft/p.go": true} {
+		if _, err := os.Stat(filepath.Join(dst, filepath.FromSlash(p))); (err == nil) != there {
+			t.Errorf("%s: %v, want it there: %v", p, err, there)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(vendor, filepath.FromSlash(hotgraftModule), "reload", "p.go")); err != nil {
+		t.Errorf("the program's vendor folder was damaged: %v", err)
+	}
+}
+
+func TestWorkspaceCopyReload(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	root := t.TempDir()
+	write(t, filepath.Join(root, "app", "go.mod"), "module example.com/app\n\ngo 1.25\n")
+	write(t, filepath.Join(root, "graft", "go.mod"), "// a checkout\nmodule \"github.com/hamdiwanis/hotgraft\" // for now\n\ngo 1.25\n")
+	work, dst := filepath.Join(root, "go.work"), filepath.Join(root, "copy", "go.work")
+	write(t, work, "go 1.25\n\nuse (\n\t./app\n\t./graft\n)\n\nreplace (\n\t"+hotgraftModule+" => ./graft\n\t"+hotgraftModule+
+		" v0.6.0 => example.com/fork v1.0.0\n\texample.com/lib => ./lib\n)\n")
+	replaced, err := workspaceCopy("go", root, work, filepath.Join(root, "src"), dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(got); strings.Contains(s, "hotgraft") || strings.Contains(s, "graft\n") || !strings.Contains(s, "src") || !strings.Contains(s, "lib") {
+		t.Errorf("go.work has something of hotgraft that is not hgo's, or lacks something else:\n%s", s)
+	}
+	if len(replaced) != 1 || !replaced["example.com/lib"] {
+		t.Errorf("replaced = %v, want example.com/lib only", replaced)
+	}
+}
+
 func TestStop(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses sh")

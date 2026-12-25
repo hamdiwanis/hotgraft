@@ -10,7 +10,7 @@ hotgraft has two halves: **`hgo`**, the command you run, and the **agent**, a sm
 
 - **`-gcflags=all=-l`** turns off inlining everywhere. Otherwise a caller could hold its own inlined copy of the function you edit, and redirecting the function would miss it. Every call now goes through the function's symbol.
 - **`-ldflags=-checklinkname=0`** lets the agent reach the runtime internals it needs to register new code (`runtime.firstmoduledata` and friends) and to look at goroutine stacks before writing a jump. It is needed on every platform. `-s=false` is added after your own `-ldflags`, since the agent reads the program's symbol table.
-- **The agent import.** `go build -overlay` adds a file to your main package that imports `github.com/hamdiwanis/hotgraft/agent`, and a temporary copy of `go.mod` (or `go.work`) points that import at the agent source bundled inside `hgo`, which is unpacked into the cache folder and compared byte for byte before each use. A module whose go line is older than the agent's (1.25) gets a generated `go.work` instead, so its go line, and the language rules that come with it, stay as they are. So does a module with a `vendor` folder, with a vendor folder next to that `go.work` that links to the module's and has a `modules.txt` for the workspace. Your files are never changed.
+- **The agent import.** `go build -overlay` adds a file to your main package that imports `github.com/hamdiwanis/hotgraft/agent`, and a temporary copy of `go.mod` (or `go.work`) points that import at the agent source bundled inside `hgo`, which is unpacked into the cache folder and compared byte for byte before each use. A module whose go line is older than the agent's (1.25) gets a generated `go.work` instead, so its go line, and the language rules that come with it, stay as they are. So does a module with a `vendor` folder, with a vendor folder next to that `go.work` that links to the module's and has a `modules.txt` for the workspace. A program that imports the `reload` package has hotgraft's module among its own requirements; the bundled source takes its place, so that the program and the agent share one package, of the version that fits `hgo`. Your files are never changed.
 
 The binary, and every object hgo compiles while it runs, go in a temporary folder of that run, removed when hgo exits.
 
@@ -79,12 +79,15 @@ A goroutine that is about to enter the old function needs care as well. Function
 
 Goroutines already **inside** the old function finish on the old code, which stays in memory.
 
+When the last package of a save is redirected, the agent calls the functions the program registered with [`reload.OnPatch`](../guide/what-patches-live.md#what-was-made-at-startup), in a goroutine of their own. `reload` and the agent only share a list of functions (`internal/onpatch`), so the package brings nothing of the loader into a normal build.
+
 ## Where things live
 
 | Path | Role |
 |---|---|
 | `cmd/hgo` | The command: dev build, watcher, restart logic, patch requests. |
 | `agent` | Runs in your program: socket server, loading, redirecting. |
+| `reload` | What programs import to run code after a patch. |
 | `internal/build` | Package compiles, what `go list` says about packages, embed and language settings. |
 | `internal/diff` | Object diff, closure matching and the "needs restart" rules. |
 | `internal/trampoline` | Writing the jump on each platform. |

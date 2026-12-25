@@ -8,7 +8,7 @@ import (
 )
 
 // hgo's messages go to standard error, so the program's standard output
-// stays its own. Each is one line, "hgo <mark> <text>", with details
+// stays its own. (With -json there are events as well: see events.go.) Each is one line, "hgo <mark> <text>", with details
 // indented under it:
 //
 //	hgo › building ./cmd/server
@@ -83,7 +83,11 @@ func idle(format string, args ...any) { line("·", cDim, paint(cDim, fmt.Sprintf
 func restarting(format string, args ...any) { line("↻", cYellow, fmt.Sprintf(format, args...)) }
 
 // warn is something the user should know that does not stop hgo.
-func warn(format string, args ...any) { line("!", cYellow, fmt.Sprintf(format, args...)) }
+func warn(format string, args ...any) {
+	text := fmt.Sprintf(format, args...)
+	line("!", cYellow, text)
+	emit("warning", messageEvent{text})
+}
 
 // fail is an error.
 func fail(format string, args ...any) { line("✗", cRed+";"+cBold, fmt.Sprintf(format, args...)) }

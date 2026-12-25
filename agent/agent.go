@@ -116,7 +116,12 @@ func serve(ln net.Listener) {
 // the agent asks for a restart, which hgo run does on its own.
 func Apply(req proto.Request) (resp proto.Response) {
 	t0 := time.Now()
-	defer func() { resp.Micros = time.Since(t0).Microseconds() }()
+	defer func() {
+		resp.Micros = time.Since(t0).Microseconds()
+		if resp.OK && len(req.Patched) > 0 {
+			patched(req.Patched)
+		}
+	}()
 	mu.Lock()
 	defer mu.Unlock()
 	// The loader works on the runtime's own tables; if it panics, report

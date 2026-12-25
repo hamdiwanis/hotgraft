@@ -37,7 +37,7 @@ jobs:
           go-version: ${{ matrix.go }}
           cache: false
       - run: go version && go env GOOS GOARCH
-      - run: go test -count=1 ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
+      - run: go test -count=1 ./cmd/hgo ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
       - run: go test -count=1 -timeout 5m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - run: go test -count=1 -timeout 30m -tags e2e -v ./e2e
         env:
@@ -54,7 +54,7 @@ jobs:
           cache: false
       - name: gofmt (hotgraft's own code)
         run: |
-          out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/proto internal/testprog internal/trampoline source.go)
+          out=$(gofmt -l agent cmd e2e examples internal/build internal/diff internal/onpatch internal/proto internal/testprog internal/trampoline reload source.go)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
       # unsafeptr is off: the loader and trampoline turn addresses into
       # pointers on purpose.

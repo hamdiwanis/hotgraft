@@ -61,6 +61,7 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 - **Zero setup.** `hgo run` instead of `go run`. Your source files, `go.mod` and `go.work` are never modified.
 - **Real Go.** Methods, closures (even ones built at startup), generics, constants (their users in other packages are patched too), new functions, new imports, new globals, and code in any package of your module or workspace.
 - **Never worse than a restart.** When a change can't be patched, hgo says why and restarts the program for you.
+- **Fits your tools.** Run a command after each save, rebuild what was made at startup with `reload.OnPatch`, or read hgo's events as JSON from an editor.
 - **Runtime-aware.** Patched code is registered with the Go runtime: stack traces, `panic`/`recover`, profilers and the GC all work in it.
 - **Tested hard.** 20,000 live redirects under load, real open-source programs edited unmodified, and the unit and end-to-end tests on every supported platform and Go version in CI.
 
@@ -143,7 +144,7 @@ On the roadmap: patching globals with computed initial values, and watching edit
 Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions](https://github.com/hamdiwanis/hotgraft/discussions). Start with [CONTRIBUTING.md](CONTRIBUTING.md); for security problems, see [SECURITY.md](SECURITY.md). This project follows a [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ```sh
-go test ./cmd/hgo ./internal/build ./internal/diff ./internal/proto
+go test ./cmd/hgo ./internal/build ./internal/diff ./internal/onpatch ./internal/proto ./reload
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e      # end to end: real programs, real edits
 ```
