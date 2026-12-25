@@ -150,6 +150,16 @@ func main() { fmt.Println(len(hs), T{}, each) }
 	}
 }
 
+// A captured variable can get another type although its declaration reads the
+// same. The type of what the closure's function allocates for it shows that.
+func TestClosureCaptureType(t *testing.T) {
+	src := "package main\n\nconst K = %s\n\nvar h func()\n\nfunc pick[T any](v T) T { return v }\n\nfunc F() { v := pick(K); h = func() { println(v) } }\n\nfunc main() { F(); h() }\n"
+	r := objects(t, "main", strings.Replace(src, "%s", "1", 1), strings.Replace(src, "%s", `"abc"`, 1))
+	if want := map[string]string{"main.F.func1": ""}; !maps.Equal(r.Closures, want) || !slices.Equal(r.Kept, []string{"main.F"}) {
+		t.Errorf("closures = %v, kept = %v: a closure that has an int must not run code for a string", r.Closures, r.Kept)
+	}
+}
+
 // Without knowing what the old closures capture, none is taken for the same.
 func TestClosuresUnknown(t *testing.T) {
 	src := "package main\n\nvar h func() string\n\nfunc F(a string) { h = func() string { return a + %q } }\n\nfunc main() { F(\"\") }\n"

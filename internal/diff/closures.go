@@ -530,9 +530,9 @@ func unchanged(o, n *side, as, bs []string) [][2]int {
 	return out
 }
 
-// closureCtx prefixes the type of a closure's context (its captured
-// variables), which the enclosing function allocates.
-const closureCtx = "type:noalg.struct { F uintptr"
+// closureCtx begins the type of a closure's context (its captured variables),
+// which the enclosing function allocates: until Go 1.27, and from Go 1.28.
+var closureCtx = [2]string{"type:noalg.struct { F uintptr", "type:struct { F uintptr"}
 
 // ctxTypes lists the closure contexts s allocates on the heap, in order.
 func ctxTypes(s *obj.ObjSymbol) []string {
@@ -541,7 +541,7 @@ func ctxTypes(s *obj.ObjSymbol) []string {
 	}
 	var out []string
 	for _, r := range s.Reloc {
-		if strings.HasPrefix(r.SymName, closureCtx) {
+		if strings.HasPrefix(r.SymName, closureCtx[0]) || strings.HasPrefix(r.SymName, closureCtx[1]) {
 			out = append(out, r.SymName)
 		}
 	}
