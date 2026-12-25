@@ -51,7 +51,7 @@ func waitLeft(patience time.Duration) uintptr {
 		forEachGRace(leaveG)
 		took := time.Since(stopped)
 		startTheWorld(w)
-		if leave.in == 0 || time.Since(t0) > patience {
+		if leave.in == 0 || time.Since(t0) >= patience {
 			return leave.in
 		}
 		time.Sleep(min(max(10*took, time.Millisecond), 50*time.Millisecond))
@@ -90,7 +90,7 @@ func RedirectAllLeft(js []Jump, entries []uintptr, patience time.Duration, vs ..
 				return "", &StillInError{f}
 			}
 			mode, err := redirectCode(ws)
-			if in := (*StillInError)(nil); !errors.As(err, &in) || time.Since(t0) > patience {
+			if in := (*StillInError)(nil); !errors.As(err, &in) || time.Since(t0) >= patience {
 				return mode, err
 			}
 		}
