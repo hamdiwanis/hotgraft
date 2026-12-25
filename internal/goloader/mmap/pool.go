@@ -85,6 +85,8 @@ func inPool(b []byte) bool {
 	if len(b) == 0 {
 		return false
 	}
-	p := uintptr(unsafe.Pointer(&b[0]))
-	return p >= pool.base && p < pool.end
+	return InPool(uintptr(unsafe.Pointer(&b[0])))
 }
+
+// InPool reports whether p is an address in the pool.
+func InPool(p uintptr) bool { return p >= pool.base && p < pool.end }

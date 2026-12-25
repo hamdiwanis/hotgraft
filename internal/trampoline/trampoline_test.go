@@ -1,9 +1,11 @@
 package trampoline
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -276,5 +278,143 @@ func TestRedirectTwice(t *testing.T) {
 	}
 	if r := twice(st, 5); r != 47 {
 		t.Errorf("got %d, want 47", r)
+	}
+}
+
+//go:noinline
+func first(a *state, b int) int { return work() + 1 }
+
+//go:noinline
+func second(a *state, b int) int { return work() + 2 }
+
+//go:noinline
+func both(a *state, b int) int { return work() + a.n + b }
+
+//go:noinline
+func park(ch chan bool) { <-ch }
+
+// All redirects of a call are made, or none: here a goroutine never gets out
+// of the way of the second one.
+func TestRedirectAll(t *testing.T) {
+	st := &state{n: 40}
+	results := func() [2]int { return [2]int{first(st, 1), second(st, 1)} }
+	old, all := [2]int{2, 3}, [2]int{42, 42}
+	js := []Jump{{funcAddr(first), funcAddr(both)}, {funcAddr(second), funcAddr(both)}}
+
+	// Make the second function's stub look as if it were park, where a
+	// goroutine waits.
+	mu.Lock()
+	o := originalOf(js[1].From)
+	saved := *o
+	o.stub, o.hasStub, o.moved = stub{lo: funcAddr(park), hi: funcAddr(park), reloads: []string{"none"}}, true, 0
+	for inFunc(o.stub.lo, o.stub.hi+1) {
+		o.stub.hi++
+	}
+	mu.Unlock()
+	ch := make(chan bool)
+	go park(ch)
+	ps, err := RedirectAll(js)
+	close(ch)
+	if !errors.Is(err, errBusy) || ps != nil {
+		t.Errorf("with a goroutine in the way: %v, %v", ps, err)
+	}
+	if r := results(); r != old {
+		t.Errorf("after the failure: %v, want %v", r, old)
+	}
+	mu.Lock()
+	*o = saved
+	mu.Unlock()
+
+	for _, bad := range []Jump{{js[0].From, js[1].From}, {js[1].From + 1, js[1].To}, {0, js[1].To}} {
+		if ps, err := RedirectAll([]Jump{js[0], bad}); err == nil || ps != nil {
+			t.Errorf("a redirect that can't be: %v, %v", ps, err)
+		}
+		if r := results(); r != old {
+			t.Fatalf("after it: %v, want %v", r, old)
+		}
+	}
+
+	if ps, err = RedirectAll(append(js, js[0])); err != nil || len(ps) != 3 {
+		t.Fatal(err)
+	}
+	if r := results(); r != all {
+		t.Errorf("redirected: %v, want %v", r, all)
+	}
+	for _, p := range ps {
+		if err := p.Undo(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := results(); r != old {
+		t.Errorf("undone: %v, want %v", r, old)
+	}
+}
+
+// Redirects written in one stop are each checked: here goroutines call a leaf,
+// which they can be stopped at the start of, and functions whose stub drops an
+// argument.
+func TestRedirectAllBusy(t *testing.T) {
+	st, c := &state{n: 41}, &counter{n: 1}
+	js := []Jump{
+		{funcAddr((*counter).value), funcAddr((*counter).value2)},
+		{funcAddr(ignoresArg), funcAddr(readsArg)},
+		{funcAddr(first), funcAddr(both)},
+	}
+	var stop atomic.Bool
+	var bad atomic.Int64
+	var wg sync.WaitGroup
+	for range max(1, min(runtime.GOMAXPROCS(0)-1, 4)) {
+		wg.Go(func() {
+			for !stop.Load() {
+				for range 1000 {
+					if r := c.value(); r != 1 && r != 2 {
+						bad.Store(int64(r))
+					}
+					if r := ignoresArg(st); r != 2 && r != 42 {
+						bad.Store(int64(r))
+					}
+					if r := first(st, 9); r != 2 && r != 51 {
+						bad.Store(int64(r))
+					}
+				}
+			}
+		})
+	}
+	defer func() { stop.Store(true); wg.Wait() }()
+	for i := range 300 {
+		ps, err := RedirectAll(js)
+		if err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		if a, b, d := c.value(), ignoresArg(st), first(st, 9); a != 2 || b != 42 || d != 51 {
+			t.Fatalf("cycle %d: got %d, %d and %d, want 2, 42 and 51", i, a, b, d)
+		}
+		for _, p := range ps {
+			if err := p.Undo(); err != nil {
+				t.Fatalf("cycle %d: undo: %v", i, err)
+			}
+		}
+		if r := bad.Load(); r != 0 {
+			t.Fatalf("cycle %d: a call returned %d", i, r)
+		}
+	}
+}
+
+func TestSpans(t *testing.T) {
+	near, stub, both, over, none := &write{g: guard{lo: 100, hi: 105}}, &write{g: guard{slo: 40, shi: 60}},
+		&write{g: guard{lo: 200, hi: 214, slo: 230, shi: 235}}, &write{g: guard{lo: 300, hi: 314, slo: 310, shi: 320}}, &write{}
+	got := spansOf([]*write{near, stub, both, over, none})
+	want := []span{{40, 60, stub}, {102, 105, near}, {202, 214, both}, {230, 235, both}, {302, 320, over}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestPages(t *testing.T) {
+	at := func(addr uintptr, n int) *write { return &write{addr: addr, b: make([]byte, n)} }
+	got := pagesOf([]*write{at(0x9ffe, 5), at(0x1008, 5), at(0x1ff0, 5), at(0x2000, 5), at(0x5000, 0x1000), at(0x8000, 1)}, 0x1000)
+	want := []pages{{0x1000, 0x2000}, {0x5000, 0x1000}, {0x8000, 0x3000}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %#x, want %#x", got, want)
 	}
 }

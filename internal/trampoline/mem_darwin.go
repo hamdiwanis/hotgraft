@@ -114,52 +114,75 @@ var darwinSteps = map[C.int]string{1: "mach_vm_allocate", 2: "mach_vm_protect rx
 //go:linkname asmcgocall runtime.asmcgocall
 func asmcgocall(fn, arg unsafe.Pointer) int32
 
-func writeCode(addr uintptr, b []byte, g guard) (string, error) {
-	if runtime.GOARCH == "amd64" || g.any() {
-		// amd64: a 5-byte JMP may cover more than one instruction, so no
-		// goroutine may be paused inside it: stop the world (as on Linux),
-		// check (quiesce.go) and write in place from the system stack.
-		// Resuming from the stop goes through the kernel, which serializes
-		// each core before it runs the new bytes (Intel's rule for
-		// cross-modifying code). arm64 takes this path only when there is
-		// something to check (the far jump, which covers five
-		// instructions, or the old function's stub) and swaps the page.
-		tramp, mode := C.hg_write_tramp, "darwin stop-the-world, vm_protect copy rwx then rx"
-		if runtime.GOARCH == "arm64" {
-			tramp, mode = C.hg_remap_tramp, "darwin stop-the-world, copy page + mach_vm_remap"
+// writeCode writes ws. After an error, done tells which were written.
+func writeCode(ws []*write) (string, error) {
+	// amd64: a 5-byte JMP may cover more than one instruction, so no
+	// goroutine may be paused inside it: stop the world (as on Linux), check
+	// (quiesce.go) and write in place from the system stack. Resuming from the
+	// stop goes through the kernel, which serializes each core before it runs
+	// the new bytes (Intel's rule for cross-modifying code). arm64 stops the
+	// world only when there is something to check (the far jump, which covers
+	// five instructions, or the old function's stub) and swaps the page.
+	var free, quiet []*write
+	for _, w := range ws {
+		if runtime.GOARCH == "amd64" || w.g.any() {
+			quiet = append(quiet, w)
+		} else {
+			free = append(free, w)
 		}
-		args := (*C.struct_hg_write_args)(C.malloc(C.size_t(unsafe.Sizeof(C.struct_hg_write_args{}))))
-		defer C.free(unsafe.Pointer(args))
-		src := C.malloc(C.size_t(len(b)))
-		defer C.free(src)
-		copy(unsafe.Slice((*byte)(src), len(b)), b)
-		*args = C.struct_hg_write_args{addr: unsafe.Pointer(addr), src: src, n: C.size_t(len(b))}
-		err := retry(func() bool {
-			w := stopTheWorld(0)
-			if g.any() && busy(g) {
-				startTheWorld(w)
-				return false
-			}
-			asmcgocall(unsafe.Pointer(tramp), unsafe.Pointer(args))
-			startTheWorld(w)
-			return true
-		})
-		if err != nil {
-			return "", err
+	}
+	mode := "darwin copy page + mach_vm_remap"
+	for _, w := range free {
+		var step C.int
+		kr := C.hg_write(unsafe.Pointer(w.addr), unsafe.Pointer(&w.b[0]), C.size_t(len(w.b)), &step)
+		if kr != C.KERN_SUCCESS {
+			return "", fmt.Errorf("trampoline: %s failed: kern_return_t %d", darwinSteps[step], int(kr))
 		}
-		if args.kr != C.KERN_SUCCESS {
-			if args.step == 5 {
-				// The jump is in place; only the page stays writable.
-				return mode + fmt.Sprintf(" (page left writable: kern_return_t %d)", int(args.kr)), nil
-			}
-			return "", fmt.Errorf("trampoline: %s failed: kern_return_t %d", darwinSteps[args.step], int(args.kr))
-		}
+		w.done = true
+	}
+	if len(quiet) == 0 {
 		return mode, nil
 	}
-	var step C.int
-	kr := C.hg_write(unsafe.Pointer(addr), unsafe.Pointer(&b[0]), C.size_t(len(b)), &step)
-	if kr != C.KERN_SUCCESS {
-		return "", fmt.Errorf("trampoline: %s failed: kern_return_t %d", darwinSteps[step], int(kr))
+
+	tramp, mode := C.hg_write_tramp, "darwin stop-the-world, vm_protect copy rwx then rx"
+	if runtime.GOARCH == "arm64" {
+		tramp, mode = C.hg_remap_tramp, "darwin stop-the-world, copy page + mach_vm_remap"
 	}
-	return "darwin copy page + mach_vm_remap", nil
+	mem := C.malloc(C.size_t(len(quiet)) * C.size_t(unsafe.Sizeof(C.struct_hg_write_args{})))
+	defer C.free(mem)
+	args := unsafe.Slice((*C.struct_hg_write_args)(mem), len(quiet))
+	for i, w := range quiet {
+		src := C.CBytes(w.b)
+		defer C.free(src)
+		args[i] = C.struct_hg_write_args{addr: unsafe.Pointer(w.addr), src: src, n: C.size_t(len(w.b))}
+	}
+	failed, writable := -1, -1 // indexes: a pointer store may need a write barrier
+	err := whenQuiet(quiet, func() bool {
+		for i, w := range quiet {
+			if !w.ready() {
+				continue
+			}
+			asmcgocall(unsafe.Pointer(tramp), unsafe.Pointer(&args[i]))
+			switch {
+			case args[i].kr == C.KERN_SUCCESS:
+			case args[i].step == 5:
+				writable = i // the jump is in place; only the page stays writable
+			default:
+				failed = i
+				return false
+			}
+			w.done = true
+		}
+		return true
+	})
+	if err != nil {
+		return "", err
+	}
+	if failed >= 0 {
+		return "", fmt.Errorf("trampoline: %s failed: kern_return_t %d", darwinSteps[args[failed].step], int(args[failed].kr))
+	}
+	if writable >= 0 {
+		mode += fmt.Sprintf(" (page left writable: kern_return_t %d)", int(args[writable].kr))
+	}
+	return mode, nil
 }

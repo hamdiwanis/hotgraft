@@ -20,7 +20,8 @@ Changes made for hotgraft:
 
 Building it needs only `-ldflags=-checklinkname=0` and Go 1.25 to 1.27, or the
 Go 1.28 release candidate.
-- `mmap/pool.go` also reports its usage (`PoolUsage`) and returns
+- `mmap/pool.go` also reports its usage (`PoolUsage`) and which addresses it
+  has (`InPool`), and returns
   `ErrPoolFull` when full; `HOTGRAFT_POOL_LIMIT` caps it for tests. Pool
   memory is never freed (see docs/internals/memory-and-safety.md).
 - `libdl/dl_unix.go`: `errors.New` instead of a non-constant `fmt.Errorf`

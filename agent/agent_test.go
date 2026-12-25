@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -414,6 +415,30 @@ func TestApplyBusy(t *testing.T) {
 		if r := bad.Load(); r != 0 {
 			t.Fatalf("patch %d: a call returned %d, want 2 or 41", i, r)
 		}
+	}
+}
+
+// Every copy of a function that earlier patches loaded is redirected, all in one
+// stop of the world: with one stop each, patches took longer and longer.
+func TestApplyStops(t *testing.T) {
+	stops := func() (n uint64) {
+		s := []metrics.Sample{{Name: "/sched/pauses/total/other:seconds"}}
+		metrics.Read(s)
+		for _, c := range s[0].Value.Float64Histogram().Counts {
+			n += c
+		}
+		return n
+	}
+	const copies = 30
+	req := request(t, "Greet")
+	var before uint64
+	for range copies {
+		before = stops()
+		apply(t, req)
+	}
+	n := len(loadedFuncs[progPkg+".Greet"])
+	if got := stops() - before; n < copies || got > 5 {
+		t.Errorf("a patch that redirects %d copies stopped the world %d times", n, got)
 	}
 }
 

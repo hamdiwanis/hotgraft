@@ -258,40 +258,28 @@ func Apply(req proto.Request) (resp proto.Response) {
 	resp.PoolUsed, resp.PoolSize = int64(used), int64(size)
 	step("loaded and registered (code pool %d KiB of %d MiB)", used>>10, size>>20)
 
-	// Check every redirect before writing any, and undo the ones written
-	// if a later one fails, so a patch is applied whole or not at all.
-	type redirect struct {
-		name     string
-		from, to uintptr
-	}
-	var plan []redirect
+	var jumps []trampoline.Jump
 	for _, f := range req.Funcs {
 		to := mod.Syms[f]
 		if to == 0 {
 			return fail(fmt.Errorf("%s: missing from loaded module", f))
 		}
 		for _, from := range targets[f] {
-			if err := trampoline.Check(from, to); err != nil {
-				return fail(fmt.Errorf("%s: %w", f, err))
-			}
-			plan = append(plan, redirect{f, from, to})
+			jumps = append(jumps, trampoline.Jump{From: from, To: to})
 		}
 	}
-	var done []*trampoline.Patch
-	for _, r := range plan {
-		p, err := trampoline.RedirectAddr(r.from, r.to)
-		if err != nil {
-			for i := len(done) - 1; i >= 0; i-- {
-				if uerr := done[i].Undo(); uerr != nil {
-					resp = fail(fmt.Errorf("%s: %w; undoing the earlier redirects also failed: %v", r.name, err, uerr))
-					resp.NeedsRestart = true
-					return resp
-				}
-			}
-			return fail(fmt.Errorf("%s: %w", r.name, err))
+	// All of them or none.
+	patches, err := trampoline.RedirectAll(jumps)
+	if err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = errors.Is(err, trampoline.ErrNotUndone)
+		return resp
+	}
+	for _, f := range req.Funcs {
+		if n := len(targets[f]); n > 0 {
+			step("%s: %s (first of %d)", f, patches[0].Info(), n)
+			patches = patches[n:]
 		}
-		done = append(done, p)
-		step("%s: %s", r.name, p.Info())
 	}
 	loadedFuncs, moved = funcs, away
 	resp.OK = true

@@ -4,7 +4,7 @@ hotgraft runs on six platforms, each tested in CI with Go 1.25, 1.26 and 1.27. F
 
 | Platform | Writing the jump |
 |---|---|
-| **Linux amd64** | Stop the world; `mprotect` read+write+execute, one atomic store, `membarrier(SYNC_CORE)`, back to read+execute. |
+| **Linux amd64** | Stop the world; `mprotect` read+write+execute, one atomic store, `membarrier(SYNC_CORE)`, back to read+execute. Loaded code is mapped read+write+execute and needs no `mprotect`. |
 | **Linux arm64** | As amd64, with a 4-byte `B`, which arm64 allows changing under a running core. |
 | **macOS arm64** (Apple silicon) | Copy the page, patch the copy, `mach_vm_remap` it over the original: pages are never writable and executable at once. The far jump (new code more than 128 MiB away) is swapped in the same way, with the world stopped and goroutines checked. |
 | **macOS amd64** (Intel) | Stop the world; `mach_vm_protect` with `VM_PROT_COPY` (the code segment's maximum protection is read+execute), one atomic store, back to read+execute. |
@@ -17,9 +17,11 @@ An amd64 jump is 5 bytes and may cover more than one of the old instructions. A 
 
 So when the jump covers more than one instruction (the first instruction is shorter than 5 bytes and isn't the stack check), the agent walks every goroutine's stack while the world is stopped (`runtime.forEachGRace` and `runtime.gcallers`) and writes only if none would resume inside the jump. If one would, it starts the world again and retries a millisecond later, for at least a second. arm64's far jump, five instructions, is checked the same way. These runtime functions are reached with `go:linkname`, which is why every platform needs `-ldflags=-checklinkname=0`.
 
+All jumps of a patch are written in the same stop, those in the copies that earlier patches loaded included, so a patch doesn't take longer the more came before it. One walk of the stacks checks them all, each by itself: a jump that a goroutine is in the way of is left for the next stop, while the others are written. If one can't be written in the end, the others are undone.
+
 Resuming goes through the kernel, which serializes each core before it runs the new bytes (Intel's rule for cross-modifying code).
 
-Nothing that enters the Go scheduler may run while the world is stopped. On macOS the write itself needs a Mach call, so it runs on the system stack through `runtime.asmcgocall`, the way the runtime makes its own libc calls. On Windows every system call goes through the scheduler, so the protection changes happen just before and after the stop, and only the store happens inside it.
+Nothing that enters the Go scheduler may run while the world is stopped. On macOS the write itself needs a Mach call, so it runs on the system stack through `runtime.asmcgocall`, the way the runtime makes its own libc calls. On Windows every system call goes through the scheduler, so the protection changes happen just before and after the stop, and only the stores happen inside it.
 
 Rosetta note: under Rosetta, the page-remap method used on Apple silicon isn't seen by the translator, which keeps running its cached translation of the old code. The in-place write is seen, which is one more reason Intel Macs use it.
 

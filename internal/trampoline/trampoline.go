@@ -38,62 +38,155 @@ func Redirect(from, to any) (*Patch, error) {
 	return RedirectAddr(fv.Pointer(), tv.Pointer())
 }
 
-// Check reports whether RedirectAddr(from, to) can be applied, without
-// changing anything.
-func Check(from, to uintptr) error {
-	if from == 0 || to == 0 {
-		return errors.New("trampoline: nil code address")
-	}
-	jmp := jumpTo(from, to)
-	if f := runtime.FuncForPC(from); f == nil || f.Entry() != from {
+// check reports whether the jump jmp can be written at from.
+func check(from uintptr, jmp []byte) error {
+	size := 0
+	if o := originals[from]; o != nil { // a function entry, or it would not be there
+		size = len(o.prologue)
+	} else if f := runtime.FuncForPC(from); f == nil || f.Entry() != from {
 		return fmt.Errorf("trampoline: %#x is not a function entry", from)
-	} else if g := runtime.FuncForPC(from + uintptr(len(jmp)) - 1); g == nil || g.Entry() != from {
-		return fmt.Errorf("trampoline: %s is shorter than the %d-byte jump", f.Name(), len(jmp))
+	} else if inFunc(from, from+uintptr(len(jmp))-1) {
+		size = len(jmp)
+	}
+	if size < len(jmp) {
+		return fmt.Errorf("trampoline: the function is shorter than the %d-byte jump", len(jmp))
 	}
 	return nil
 }
 
+// Jump is a redirect for RedirectAll.
+type Jump struct{ From, To uintptr }
+
+// ErrNotUndone means that a redirect failed and that the ones written before
+// it could not be taken back.
+var ErrNotUndone = errors.New("undoing the other redirects failed too")
+
 // RedirectAddr patches the code at from to jump to to.
 func RedirectAddr(from, to uintptr) (*Patch, error) {
-	if err := Check(from, to); err != nil {
-		return nil, err
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	jmp := jumpTo(from, to)
-	o := originalOf(from) // before anything is written
-	orig := make([]byte, len(jmp))
-	copy(orig, code(from, len(jmp)))
-	var g guard
-	if covers(from, len(jmp)) {
-		g.lo, g.hi = from, from+uintptr(len(jmp))
-	}
-	// A second redirect needs this too: a goroutine may be in the stub since
-	// before the first.
-	if o.moved == 0 && o.hasStub && needsMore(o.stub, to) && !reroute(from, o, len(jmp)) {
-		g.slo, g.shi = o.stub.lo, o.stub.hi
-	}
-	if o.moved > 0 && len(jmp) > o.moved {
-		return nil, errors.New("trampoline: the new version is too far away for a second redirect")
-	}
-	mode, err := writeCode(from, jmp, g)
+	ps, err := RedirectAll([]Jump{{from, to}})
 	if err != nil {
 		return nil, err
 	}
-	return &Patch{from: from, to: to, orig: orig, mode: mode}, nil
+	return ps[0], nil
+}
+
+// RedirectAll patches the code at every From to jump to To, or changes
+// nothing. All are checked before any is written. They are written with the
+// world stopped once, however many there are: a function that was patched often
+// has as many copies to redirect. Only those that a goroutine is in the way of
+// take another stop (quiesce.go), and if one can't be written the others are
+// taken back.
+func RedirectAll(js []Jump) ([]*Patch, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	fail := func(from uintptr, err error) ([]*Patch, error) {
+		if f := runtime.FuncForPC(from); f != nil {
+			err = fmt.Errorf("%s: %w", f.Name(), err)
+		}
+		return nil, err
+	}
+
+	ps := make([]*Patch, len(js))
+	// The functions to redirect, each once.
+	var fs []*Patch
+	var ws []*write
+	var olds []*original
+	var stubs []*stubWrite
+	byFrom := map[uintptr]*Patch{}
+	news := map[uintptr]stub{} // of the new versions
+	for i, j := range js {
+		if j.From == 0 || j.To == 0 {
+			return nil, errors.New("trampoline: nil code address")
+		}
+		if p := byFrom[j.From]; p != nil {
+			if p.to != j.To {
+				return fail(j.From, errors.New("trampoline: redirected to two functions at once"))
+			}
+			ps[i] = p
+			continue
+		}
+		jmp := jumpTo(j.From, j.To)
+		if err := check(j.From, jmp); err != nil {
+			return fail(j.From, err)
+		}
+		o := originalOf(j.From)
+		if o.moved > 0 && len(jmp) > o.moved {
+			return fail(j.From, errors.New("trampoline: the new version is too far away for a second redirect"))
+		}
+		w := &write{addr: j.From, b: jmp}
+		if covers(j.From, len(jmp)) {
+			w.g.lo, w.g.hi = j.From, j.From+uintptr(len(jmp))
+		}
+		// A second redirect needs this too: a goroutine may be in the stub
+		// since before the first.
+		if o.moved == 0 && o.hasStub {
+			cur, ok := news[j.To]
+			if !ok {
+				cur = needs(j.To)
+				news[j.To] = cur
+			}
+			if needsMore(o.stub, cur) {
+				w.g.slo, w.g.shi = o.stub.lo, o.stub.hi // unless it is rerouted
+				if r := reroute(j.From, o, len(jmp)); r != nil {
+					stubs = append(stubs, r)
+				}
+			}
+		}
+		p := &Patch{from: j.From, to: j.To, orig: append([]byte(nil), code(j.From, len(jmp))...)}
+		ps[i], byFrom[j.From] = p, p
+		fs, ws, olds = append(fs, p), append(ws, w), append(olds, o)
+	}
+
+	writeStubs(stubs)
+	for i, o := range olds {
+		if o.moved > 0 {
+			ws[i].g.slo, ws[i].g.shi = 0, 0
+		}
+	}
+	mode, err := writeCode(ws)
+	if err != nil {
+		var written []*Patch
+		var at uintptr
+		for i, w := range ws {
+			if w.done {
+				written = append(written, fs[i])
+			} else if at == 0 {
+				at = w.addr
+			}
+		}
+		if uerr := undo(written); uerr != nil {
+			err = fmt.Errorf("%w; %w: %v", err, ErrNotUndone, uerr)
+		}
+		return fail(at, err)
+	}
+	for _, p := range fs {
+		p.mode = mode
+	}
+	return ps, nil
 }
 
 // Undo restores the original instructions of the patched function.
 func (p *Patch) Undo() error {
 	mu.Lock()
 	defer mu.Unlock()
-	// Only arm64's far jump spans instructions a goroutine can stop between.
-	// One in from's stub does no harm: it goes back to the code it came from.
-	var g guard
-	if runtime.GOARCH == "arm64" && len(p.orig) > 4 {
-		g.lo, g.hi = p.from, p.from+uintptr(len(p.orig))
+	return undo([]*Patch{p})
+}
+
+func undo(ps []*Patch) error {
+	if len(ps) == 0 {
+		return nil
 	}
-	_, err := writeCode(p.from, p.orig, g)
+	ws := make([]*write, len(ps))
+	for i, p := range ps {
+		ws[i] = &write{addr: p.from, b: p.orig}
+		// Only arm64's far jump spans instructions a goroutine can stop
+		// between. One in from's stub does no harm: it goes back to the code
+		// it came from.
+		if runtime.GOARCH == "arm64" && len(p.orig) > 4 {
+			ws[i].g.lo, ws[i].g.hi = p.from, p.from+uintptr(len(p.orig))
+		}
+	}
+	_, err := writeCode(ws)
 	return err
 }
 

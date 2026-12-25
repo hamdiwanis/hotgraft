@@ -52,20 +52,27 @@ func originalOf(entry uintptr) *original {
 	return o
 }
 
-// reroute makes the stub of the function at entry end in a thunk, so that n
-// bytes at the entry can be replaced. It returns false, and leaves the
-// function as it is, if that can't be done.
-func reroute(entry uintptr, o *original, n int) bool {
+// stubWrite is a change to an old function's stub that writeStubs is to make.
+type stubWrite struct {
+	o           *original
+	moved       int
+	thunk, jump *write
+}
+
+// reroute returns the change that makes the stub of the function at entry end
+// in a thunk, so that n bytes at the entry can be replaced, or nil if that
+// can't be done.
+func reroute(entry uintptr, o *original, n int) *stubWrite {
 	if len(o.stub.reloads) > 0 {
 		// The compilers so far reload all argument registers or none, so
 		// a stub with reloads never lacks one.
-		return false
+		return nil
 	}
 	const page, align = 16 << 10, 16
 	if len(thunks) < 512 {
 		p, err := mmap.Mmap(page)
 		if err != nil {
-			return false
+			return nil
 		}
 		for i := range p {
 			p[i] = 0xCC
@@ -76,19 +83,31 @@ func reroute(entry uintptr, o *original, n int) bool {
 	at := addrOf(thunks)
 	thunk, from, jump, moved := makeThunk(entry, o, n, at)
 	if moved == 0 || len(thunk) > len(thunks) {
-		return false
-	}
-	if _, err := writeCode(at, thunk, guard{}); err != nil {
-		return false
+		return nil
 	}
 	thunks = thunks[(len(thunk)+align-1)&^(align-1):]
-	var g guard
+	r := &stubWrite{o: o, moved: moved, thunk: &write{addr: at, b: thunk}, jump: &write{addr: from, b: jump}}
 	if covers(from, len(jump)) {
-		g.lo, g.hi = from, from+uintptr(len(jump))
+		r.jump.g.lo, r.jump.g.hi = from, from+uintptr(len(jump))
 	}
-	if _, err := writeCode(from, jump, g); err != nil {
-		return false
+	return r
+}
+
+// writeStubs makes the changes. A stub that can't be changed stays as it is.
+func writeStubs(rs []*stubWrite) {
+	if len(rs) == 0 {
+		return
 	}
-	o.moved = moved
-	return true
+	// No goroutine is ever in the way of a thunk, so all are written before
+	// the first jump to one is.
+	var ts, js []*write
+	for _, r := range rs {
+		ts, js = append(ts, r.thunk), append(js, r.jump)
+	}
+	_, _ = writeCode(append(ts, js...))
+	for _, r := range rs {
+		if r.jump.done {
+			r.o.moved = r.moved
+		}
+	}
 }

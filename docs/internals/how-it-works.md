@@ -64,7 +64,7 @@ Code goes into a **code pool**, a 48 MiB region reserved inside the program's ow
 
 ## 5. Redirect
 
-The first instruction of each old function is overwritten with a jump to the new one: a 4-byte `B` on arm64, a 5-byte `JMP` on amd64. Callers keep calling the old address and land in the new code. Copies of the function that earlier patches loaded are redirected too.
+The first instruction of each old function is overwritten with a jump to the new one: a 4-byte `B` on arm64, a 5-byte `JMP` on amd64. Callers keep calling the old address and land in the new code. Copies of the function that earlier patches loaded are redirected too, all in one stop of the world.
 
 How the jump is written safely, while other goroutines may be running the old function, depends on the CPU and OS:
 
@@ -75,7 +75,7 @@ How the jump is written safely, while other goroutines may be running the old fu
 | amd64 | Stop the world, check that no goroutine is paused inside the 5 bytes; write; then serialize every core before it runs again (`membarrier` on Linux, the return from the kernel on macOS and Windows). |
 | Windows (both) | Make the page writable with `VirtualProtect`, stop the world only for the store, restore the protection and flush the instruction cache. |
 
-Stopping the world parks every goroutine, but that alone doesn't keep them out of the bytes being replaced: the runtime can preempt a goroutine asynchronously at almost any instruction of a small leaf function, which has no stack-check prologue. So when a jump covers more than one old instruction (on amd64, unless the first instruction is at least 5 bytes long or is the stack check, whose following branch is never a preemption point; on arm64, the 20-byte far jump used when the new code is more than 128 MiB away), the agent walks every goroutine's stack with the world stopped and writes only if none would resume inside the jump. Otherwise it starts the world again and retries a millisecond later, for at least a second.
+Stopping the world parks every goroutine, but that alone doesn't keep them out of the bytes being replaced: the runtime can preempt a goroutine asynchronously at almost any instruction of a small leaf function, which has no stack-check prologue. So when a jump covers more than one old instruction (on amd64, unless the first instruction is at least 5 bytes long or is the stack check, whose following branch is never a preemption point; on arm64, the 20-byte far jump used when the new code is more than 128 MiB away), the agent walks every goroutine's stack with the world stopped and writes only if none would resume inside the jump. Otherwise it starts the world again and retries that jump a millisecond later, for at least a second.
 
 A goroutine that is about to enter the old function needs care as well. Functions check for stack space first, and the scheduler stops goroutines there: in a stub at the function's end that saves the argument registers, calls the runtime, restores them and jumps back to the entry. The stub restores nothing if the function doesn't use its arguments. If the new version does, such a goroutine would enter it with garbage. So the agent first changes the stub's last jump to lead to a few instructions of its own, a copy of the old function's start and a jump to the rest: that goroutine finishes its call in the old version, and every later call gets the new one. (On amd64 there may be no room for the longer jump behind a function; then the agent waits, as above, until no goroutine is in the stub.)
 

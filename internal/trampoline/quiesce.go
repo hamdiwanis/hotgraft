@@ -1,7 +1,9 @@
 package trampoline
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 	"time"
 	"unsafe"
 )
@@ -20,6 +22,10 @@ import (
 // and the write retried a moment later. The same check keeps goroutines out
 // of the old function's stack-growth stub when that is unsafe and the stub
 // can't be changed (stub.go, reroute.go).
+//
+// Jumps written together share the stop and one walk of the stacks. Each is
+// still checked by itself: those that a goroutine is in the way of are left for
+// the next stop, and don't hold up the others.
 
 // Like stopTheWorld (stw.go), these need -ldflags=-checklinkname=0, which
 // every hotgraft dev build uses.
@@ -30,13 +36,17 @@ func forEachGRace(fn func(gp unsafe.Pointer))
 //go:linkname gcallers runtime.gcallers
 func gcallers(gp unsafe.Pointer, skip int, pcbuf []uintptr) int
 
-// scan is filled in while the world is stopped. It does not allocate: its
-// state and its function are created up front.
-var scan struct {
-	guard
-	busy bool
-	pcs  [32]uintptr
+// write is a change of code: b goes to addr.
+type write struct {
+	addr uintptr
+	b    []byte
+	g    guard
+	busy bool // a goroutine would resume at a PC that g lists
+	done bool
 }
+
+// ready reports whether w can be written in this stop of the world.
+func (w *write) ready() bool { return !w.done && !w.busy }
 
 // guard lists the resume PCs at which no goroutine may be stopped while a
 // jump is written. The zero guard checks nothing.
@@ -46,6 +56,44 @@ type guard struct {
 }
 
 func (g guard) any() bool { return g.hi != 0 || g.shi != 0 }
+
+// span is a range of resume PCs, both ends included, that w's guard lists.
+type span struct {
+	lo, hi uintptr
+	w      *write
+}
+
+// spansOf returns what the guards of ws list, sorted. No two overlap, since
+// each function has one write at most.
+func spansOf(ws []*write) []span {
+	var ss []span
+	for _, w := range ws {
+		// gcallers reports return addresses, and for a frame stopped by
+		// asynchronous preemption the stopped PC plus one. Either way a value
+		// in (lo+1, hi] is a goroutine that resumes inside the jump.
+		in, stub := span{w.g.lo + 2, w.g.hi, w}, span{w.g.slo, w.g.shi, w}
+		switch {
+		case w.g.hi == 0 && w.g.shi == 0:
+		case w.g.shi == 0:
+			ss = append(ss, in)
+		case w.g.hi == 0:
+			ss = append(ss, stub)
+		case in.lo <= stub.hi && stub.lo <= in.hi:
+			ss = append(ss, span{min(in.lo, stub.lo), max(in.hi, stub.hi), w})
+		default:
+			ss = append(ss, in, stub)
+		}
+	}
+	slices.SortFunc(ss, func(a, b span) int { return cmp.Compare(a.lo, b.lo) })
+	return ss
+}
+
+// scan is used while the world is stopped. Nothing allocates then: its state
+// and its function are created up front.
+var scan struct {
+	spans []span
+	pcs   [32]uintptr
+}
 
 //go:linkname readgstatus runtime.readgstatus
 func readgstatus(gp unsafe.Pointer) uint32
@@ -61,9 +109,6 @@ const (
 )
 
 var scanG = func(gp unsafe.Pointer) {
-	if scan.busy {
-		return
-	}
 	switch readgstatus(gp) &^ gScan {
 	case gIdle, gDead, gDeadExtra:
 		return
@@ -78,22 +123,45 @@ var scanG = func(gp unsafe.Pointer) {
 	}
 	n := gcallers(gp, 0, scan.pcs[:])
 	for _, pc := range scan.pcs[:n] {
-		// gcallers reports return addresses, and for a frame stopped by
-		// asynchronous preemption the stopped PC plus one. Either way a
-		// value in (lo+1, hi] is a goroutine that resumes inside the jump.
-		if pc > scan.lo+1 && pc <= scan.hi || pc >= scan.slo && pc <= scan.shi && scan.shi != 0 {
-			scan.busy = true
-			return
+		// The last span that starts at pc or before it.
+		i, j := 0, len(scan.spans)
+		for i < j {
+			if m := int(uint(i+j) >> 1); scan.spans[m].lo <= pc {
+				i = m + 1
+			} else {
+				j = m
+			}
+		}
+		if i > 0 && pc <= scan.spans[i-1].hi {
+			scan.spans[i-1].w.busy = true
 		}
 	}
 }
 
-// busy reports whether a stopped goroutine would resume at a PC g lists. The
-// world must be stopped.
-func busy(g guard) bool {
-	scan.guard, scan.busy = g, false
-	forEachGRace(scanG)
-	return scan.busy
+// whenQuiet stops the world, and calls apply to write those of ws that are
+// ready: all but the ones whose guard lists a PC at which a stopped goroutine
+// would resume. It does so again until all are done, or apply returns false.
+// Nothing in apply may allocate or enter the scheduler.
+func whenQuiet(ws []*write, apply func() bool) error {
+	scan.spans = spansOf(ws)
+	defer func() { scan.spans = nil }()
+	return retry(func() bool {
+		w := stopTheWorld(0)
+		for _, w := range ws {
+			w.busy = false
+		}
+		if len(scan.spans) > 0 {
+			forEachGRace(scanG)
+		}
+		ready, left := false, false
+		for _, w := range ws {
+			ready = ready || w.ready()
+			left = left || w.busy && !w.done
+		}
+		ok := !ready || apply()
+		startTheWorld(w)
+		return !ok || !left
+	})
 }
 
 // errBusy is returned when goroutines kept being paused where the jump may not
