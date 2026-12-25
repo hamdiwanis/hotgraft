@@ -11,6 +11,7 @@ import (
 	"go/printer"
 	"go/token"
 	"hash"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -451,10 +452,17 @@ func readSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
 func Signatures(files []string) (map[string]string, error) {
 	fset := token.NewFileSet()
 	out := map[string]string{}
+	var own map[string]bool // names that are not the language's in this function
 	expr := func(e ast.Expr) string {
+		ast.Inspect(e, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok && builtinTypes[id.Name] != "" && !own[id.Name] {
+				id.Name = builtinTypes[id.Name]
+			}
+			return true
+		})
 		var sb strings.Builder
 		_ = printer.Fprint(&sb, fset, e)
-		return sb.String()
+		return strings.ReplaceAll(sb.String(), "interface{}", builtinTypes["any"])
 	}
 	fields := func(l *ast.FieldList) string {
 		if l == nil {
@@ -468,15 +476,31 @@ func Signatures(files []string) (map[string]string, error) {
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
 	}
+	var parsed []*ast.File
+	declared := map[string]bool{} // by the package itself
 	for _, file := range files {
 		af, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}
+		parsed = append(parsed, af)
+		for _, d := range af.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
+				for _, sp := range gd.Specs {
+					declared[sp.(*ast.TypeSpec).Name.Name] = true
+				}
+			}
+		}
+	}
+	for _, af := range parsed {
 		for _, d := range af.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Name.Name == "init" || fd.Name.Name == "_" {
 				continue
+			}
+			own = maps.Clone(declared)
+			for _, n := range typeParams(fd) {
+				own[n] = true
 			}
 			key, sig := fd.Name.Name, ""
 			if fd.Recv != nil && len(fd.Recv.List) == 1 {
@@ -507,6 +531,47 @@ func Signatures(files []string) (map[string]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// builtinTypes are the language's types that have two names, with one spelling
+// for both that no declared type can have.
+var builtinTypes = map[string]string{
+	"any":  "·any", // and interface{}
+	"byte": "·uint8", "uint8": "·uint8",
+	"rune": "·int32", "int32": "·int32",
+}
+
+// typeParams returns the names of a function's type parameters, or of those
+// its receiver has.
+func typeParams(fd *ast.FuncDecl) []string {
+	var names []string
+	add := func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			names = append(names, id.Name)
+		}
+		return true
+	}
+	if fd.Type.TypeParams != nil {
+		for _, f := range fd.Type.TypeParams.List {
+			for _, n := range f.Names {
+				add(n)
+			}
+		}
+	}
+	if fd.Recv != nil && len(fd.Recv.List) == 1 {
+		ast.Inspect(fd.Recv.List[0].Type, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.IndexExpr:
+				ast.Inspect(n.Index, add)
+			case *ast.IndexListExpr:
+				for _, x := range n.Indices {
+					ast.Inspect(x, add)
+				}
+			}
+			return true
+		})
+	}
+	return names
 }
 
 // SignatureChanges lists the functions whose signature differs between two

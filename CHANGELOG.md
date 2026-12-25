@@ -10,6 +10,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - `hgo run -json` writes what happens as JSON, one object per line, for editors and scripts. [More](https://hamdiwanis.github.io/hotgraft/guide/cli#json)
 
 ### Fixed
+- Writing `interface{}` as `any` in a signature, `uint8` as `byte` or `int32` as `rune`, patches live. It restarted, although the types are the same.
 - Programs whose `go.mod` requires hotgraft's module build under `hgo run` if they have a `vendor` folder, or a `go.work` that uses or replaces it.
 - `-race` in `GOFLAGS` is refused like the flag. It used to get through, and the first patch ended the program with `fatal error: checkptr`. `-msan`, `-asan` and `-cover` are refused there too.
 

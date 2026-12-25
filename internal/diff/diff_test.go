@@ -231,6 +231,41 @@ func New()                     {}
 	}
 }
 
+// Two names of one type are the same signature, unless the package or the
+// function gives one of them another meaning.
+func TestSignatureAliases(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		changed             bool
+	}{
+		{"any", "func F(x interface{}, m map[string]interface{}) {}", "func F(x any, m map[string]any) {}", false},
+		{"nested", "func F(f func(...interface{}) []byte) {}", "func F(f func(...any) []uint8) {}", false},
+		{"rune", "func F() (rune, int32) { return 0, 0 }", "func F() (int32, rune) { return 0, 0 }", false},
+		{"receiver", "type T struct{}\nfunc (T) M(x interface{}) {}", "type T struct{}\nfunc (T) M(x any) {}", false},
+		{"other type", "func F(x any) {}", "func F(x interface{ M() }) {}", true},
+		{"size", "func F(x byte) {}", "func F(x int8) {}", true},
+		{"own any", "func F(x interface{}) {}", "type any int\nfunc F(x any) {}", true},
+		{"own any, same name", "func F(x any) {}", "type any int\nfunc F(x any) {}", true},
+		{"own uint8", "func F(x byte) {}", "type uint8 string\nfunc F(x uint8) {}", true},
+		{"type parameter", "func F[T int](x interface{}) {}", "func F[any int](x any) {}", true},
+		{"receiver's type parameter", "type T[P int] struct{}\nfunc (T[P]) M(x interface{}) {}", "type T[P int] struct{}\nfunc (T[any]) M(x any) {}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old, err := Signatures(writeFile(t, t.TempDir(), "package p\n"+tc.before))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cur, err := Signatures(writeFile(t, t.TempDir(), "package p\n"+tc.after))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := SignatureChanges(old, cur); (len(got) > 0) != tc.changed {
+				t.Errorf("SignatureChanges = %v, want a change: %v\n%v\n%v", got, tc.changed, old, cur)
+			}
+		})
+	}
+}
+
 func TestAPI(t *testing.T) {
 	base := `package p
 
