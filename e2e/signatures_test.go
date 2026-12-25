@@ -225,17 +225,22 @@ func TestSignaturePackages(t *testing.T) {
 	close(stop)
 	wg.Wait()
 
-	// The compiler makes a method of O for the one of T.
+	// The compiler makes a method of O for the one of T. O comes with a patch
+	// first, and then the program starts with it.
+	field := ""
 	method := func(params, body, args string) map[string]string {
 		return map[string]string{
 			"main.go": serve("\t\"example.com/app/lib\"\n\t\"example.com/app/mid\"", "mid.G(1), lib.F(1), o.M("+args+")",
-				"type O struct{ lib.T }\n\nvar o, kept = &O{lib.T{N: 1}}, any(new(O))\n"),
+				"type O struct{ lib.T"+field+" }\n\nvar o, kept = &O{T: lib.T{N: 1}}, any(new(O))\n"),
 			"mid/mid.go": "package mid\n\nfunc G(n int) int { return n }\n",
 			"lib/lib.go": "package lib\n\n" + f1 + "\n\ntype T struct{ N int }\n\nfunc (t *T) M(" + params + ") int { return " + body + " }\n",
 		}
 	}
-	step(t, s, "a method", method("", "t.N * 100", ""), Restart, "1 1 100")
+	step(t, s, "a method", method("", "t.N * 100", ""), Patched, "1 1 100")
 	step(t, s, "a method promoted in another package", method("n int, s string", "t.N*100 + n + len(s)", `7, "ab"`), Patched, "1 1 109")
+	field = "; n int"
+	step(t, s, "a field", method("", "t.N * 100", ""), Restart, "1 1 100")
+	step(t, s, "a method of a type that was there at the start", method("n int, s string", "t.N*100 + n + len(s)", `7, "ab"`), Patched, "1 1 109")
 	step(t, s, "the page needs an interface with it", map[string]string{"main.go": strings.Replace(method("", "", "")["main.go"],
 		"o.M()", "kept.(interface{ M(int, string) int }) != nil", 1)}, Restart, "1 1 true")
 
