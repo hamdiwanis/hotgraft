@@ -131,6 +131,7 @@ Every supported combination runs the unit and end-to-end tests in CI with Go 1.2
 |---|---|
 | [Getting started](https://hamdiwanis.github.io/hotgraft/getting-started) | Install, first patch, using it on your project |
 | [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, vendoring, build tags, `-ldflags`, cgo, embedded files |
+| [Debugging](https://hamdiwanis.github.io/hotgraft/guide/debugging) | Attaching a debugger, and saving files meanwhile |
 | [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli) | Every flag, message and environment variable |
 | [Troubleshooting](https://hamdiwanis.github.io/hotgraft/guide/troubleshooting) | When an edit doesn't show up, or something restarts |
 | [Releases and support](https://hamdiwanis.github.io/hotgraft/project/releases) | Supported versions, what a version number means, checking a download |

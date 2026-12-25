@@ -49,6 +49,7 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestRecover` | Panics recovered in patched functions, with each kind of `defer`. |
 | `TestNoFiles` | A save while the program is out of file descriptors patches once it has some again. |
 | `TestExec` | A program that replaces itself with `exec` after a patch is restarted with the code on disk; before the first patch it carries on. |
+| `TestDebugger` | Saves, breakpoints and detaching with Delve attached, with the events of `-json`, and that the `-on-patch` command runs only for what is live. Needs `dlv` in the `PATH`, and is skipped without it. |
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |
@@ -59,7 +60,7 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestPoolFull` | A full code pool restarts the program, and patching continues. |
 | `TestGoHTTPBin`, `TestGlance` | Edits to two open-source programs, cloned unmodified at pinned commits. |
 
-Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`, `HOTGRAFT_WORKERS` and `HOTGRAFT_GC=0` (graft test), `HOTGRAFT_E2E_REPORT` (write a Markdown table of results), `HOTGRAFT_E2E_TIMES` (log per-patch timings), `HOTGRAFT_E2E_HGO` (absolute path of an hgo to test, instead of building one), `HOTGRAFT_E2E_DOCKER` (the docker command, usually `docker`; without Docker, as root on Linux, the path of `e2e/testdata/docker.sh`, which takes its place).
+Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`, `HOTGRAFT_WORKERS` and `HOTGRAFT_GC=0` (graft test), `HOTGRAFT_E2E_FLAGS` (more flags for `hgo run`, e.g. `-debug`), `HOTGRAFT_E2E_REPORT` (write a Markdown table of results), `HOTGRAFT_E2E_TIMES` (log per-patch timings), `HOTGRAFT_E2E_HGO` (absolute path of an hgo to test, instead of building one), `HOTGRAFT_E2E_DOCKER` (the docker command, usually `docker`; without Docker, as root on Linux, the path of `e2e/testdata/docker.sh`, which takes its place).
 
 ## Continuous integration
 

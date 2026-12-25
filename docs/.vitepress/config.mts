@@ -53,6 +53,7 @@ export default defineConfig({
           items: [
             { text: 'What patches live', link: '/guide/what-patches-live' },
             { text: 'Real projects', link: '/guide/projects' },
+            { text: 'Debugging', link: '/guide/debugging' },
             { text: 'Command reference', link: '/guide/cli' },
             { text: 'Troubleshooting', link: '/guide/troubleshooting' },
           ],

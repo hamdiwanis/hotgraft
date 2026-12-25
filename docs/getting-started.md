@@ -96,7 +96,7 @@ Compile errors are shown and the program keeps running the last good code. Add `
 
 ## Patch a program you started yourself
 
-`hgo run` is the usual way. If you need to start the program another way (a debugger, a container, a supervisor), import the agent and build with the dev flags:
+`hgo run` is the usual way. If you need to start the program another way (a container, a supervisor), import the agent and build with the dev flags:
 
 ```go
 import _ "github.com/hamdiwanis/hotgraft/agent"
@@ -112,8 +112,11 @@ hgo patch -pid $! -funcs main.handler ./cmd/app      # after an edit
 
 `hgo patch` has to run where the program runs: the same machine, and for a program in a container, inside that container. For containers, `hgo run` inside is [simpler](guide/projects.md#containers).
 
+To use a debugger, start the program with `hgo run -debug` and [attach to it](guide/debugging.md).
+
 ## Next steps
 
 - [What patches live](guide/what-patches-live.md): which edits patch and which restart.
 - [Real projects](guide/projects.md): workspaces, build tags, `-ldflags`, cgo and embedded files.
+- [Debugging](guide/debugging.md): attaching Delve or an editor, and what it sees of patched code.
 - [Command reference](guide/cli.md): every flag and environment variable.

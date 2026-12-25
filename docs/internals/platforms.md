@@ -15,6 +15,8 @@ hotgraft runs on six platforms, each tested in CI with Go 1.25, 1.26 and 1.27. F
 
 An amd64 jump is 5 bytes and may cover more than one of the old instructions. A thread paused after the first of them would resume in the middle of the jump. Stopping the world parks every goroutine, but not always at a function's entry: the runtime can preempt a goroutine asynchronously at almost any instruction of a small leaf function, which has no stack-check prologue to make its first instructions unsafe points.
 
+In a function without a stack check that has a frame, the jump goes behind the instructions that set the frame up, usually onto a single longer one ([why](how-it-works.md#breakpoints)).
+
 So when the jump covers more than one instruction (the first instruction is shorter than 5 bytes and isn't the stack check), the agent walks every goroutine's stack while the world is stopped (`runtime.forEachGRace` and `runtime.gcallers`) and writes only if none would resume inside the jump. If one would, it starts the world again and retries a millisecond later, for at least a second. arm64's far jump, five instructions, is checked the same way. These runtime functions are reached with `go:linkname`, which is why every platform needs `-ldflags=-checklinkname=0`.
 
 All jumps of a patch are written in the same stop, those in the copies that earlier patches loaded included, so a patch doesn't take longer the more came before it. One walk of the stacks checks them all, each by itself: a jump that a goroutine is in the way of is left for the next stop, while the others are written. If one can't be written in the end, the others are undone.
@@ -46,6 +48,10 @@ Everywhere, loaded code goes into the [code pool](memory-and-safety.md#the-code-
 - `hgo run` puts the program in a [job object](https://learn.microsoft.com/windows/win32/procthread/job-objects), so it ends with `hgo` even if `hgo` is killed or its console closed.
 - Ctrl-C reaches both `hgo` and the program, as in any console. Windows can't send SIGTERM, so when `hgo` restarts the program it ends it directly.
 - cgo packages need a C toolchain for your target, as with `go build`. The agent itself doesn't use cgo on Windows.
+
+## Debuggers
+
+The agent sees a debugger's breakpoints by reading its own code, which works alike everywhere. The write that could overwrite one compares it once more, except on macOS on arm64, where a whole page is swapped and a gap of a few microseconds is left. `hgo` looks for an attached debugger when the agent doesn't answer: `TracerPid` in `/proc/PID/status` on Linux, the `P_TRACED` flag that `sysctl kern.proc.pid` reports on macOS, and `CheckRemoteDebuggerPresent` on Windows. The end-to-end test with Delve has run on Linux amd64 only.
 
 ## Adding a platform
 
