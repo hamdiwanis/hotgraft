@@ -69,7 +69,7 @@ var goBuildFlags = []flagKind{
 	{name: "asan", boolean: true, use: refused, why: uninstrumented},
 	{name: "asmflags", use: refused, why: "a change of assembly restarts the program, and hgo asks the assembler about functions without these flags"},
 	{name: "buildmode", use: refused, why: "hgo can only patch a normal executable", unless: defaultBuildmode},
-	{name: "buildvcs", boolean: true, use: inBuild},
+	{name: "buildvcs", boolean: true, use: everywhere}, // go list asks git too
 	{name: "compiler", use: refused, why: "patches are made with the gc compiler", unless: is("gc")},
 	{name: "cover", boolean: true, use: refused, why: uninstrumented},
 	{name: "covermode", use: refused, why: uninstrumented},

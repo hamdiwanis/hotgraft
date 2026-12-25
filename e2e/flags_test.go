@@ -376,7 +376,11 @@ func info() string {
 	if !vcs {
 		return
 	}
-	// Into a folder, without version control information.
+	// Into a folder, without version control information: git fails, as it does
+	// in a container if the module belongs to another user.
+	if err := os.Remove(filepath.Join(dir, ".git", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GOFLAGS", goflags+" -buildvcs=false -v")
 	addr = freeAddr(t)
 	s = StartFlags(t, filepath.Join(dir, "app"), ".", addr, []string{"-o", out + string(filepath.Separator)}, addr)

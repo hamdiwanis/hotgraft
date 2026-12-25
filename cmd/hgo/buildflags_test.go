@@ -84,7 +84,7 @@ func TestReadBuildFlags(t *testing.T) {
 	}{
 		{"none", "", nil, result{ldflags: own}},
 		{"command line", "", []string{"-tags", "a,b", "-trimpath", "-a", "-x", "-buildvcs=auto", "-p", "3"},
-			result{common: []string{"-p=3", "-tags=a,b", "-trimpath=true"}, first: []string{"-buildvcs=auto", "-x=true", "-a"}, later: []string{"-buildvcs=auto", "-x=true"}, ldflags: own}},
+			result{common: []string{"-buildvcs=auto", "-p=3", "-tags=a,b", "-trimpath=true"}, first: []string{"-x=true", "-a"}, later: []string{"-x=true"}, ldflags: own}},
 		{"GOFLAGS", "-tags=a,b --trimpath -v=1 '-ldflags=-X \"main.a=b c\" -X=a.b/c.d.E=f' -count=1", nil,
 			result{common: []string{"-tags=a,b", "-trimpath=true"}, first: []string{"-v=true"}, ldflags: `-X "main.a=b c" -X=a.b/c.d.E=f ` + own, linked: []string{"main.a", "a.b/c%2ed.E"}}},
 		{"the command line counts", "-tags=a -race -trimpath -ldflags=-X=main.a=1 -gcflags=-l", []string{"-tags=b", "-race=false", "-trimpath=0", "-ldflags", "all=-w"},
