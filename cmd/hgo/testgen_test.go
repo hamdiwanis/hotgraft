@@ -277,6 +277,14 @@ func TestOverlayGo(t *testing.T) {
 		_ = os.Unsetenv(name)
 	}
 	dir, cache := t.TempDir(), t.TempDir()
+	// Not left to t.TempDir: Wine 12 follows a link when a folder with it is
+	// removed, and would empty the toolchain.
+	t.Cleanup(func() {
+		links, _ := filepath.Glob(filepath.Join(cache, "goroot-*"))
+		for _, link := range links {
+			_ = os.Remove(link)
+		}
+	})
 	bin, goroot, err := overlayGo("go", dir, cache)
 	if err != nil {
 		t.Fatal(err)
