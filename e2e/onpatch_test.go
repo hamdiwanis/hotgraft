@@ -444,8 +444,16 @@ func writeProxy(t *testing.T, dir string, src fs.FS, paths ...string) string {
 	}
 	z := zip.NewWriter(f)
 	add := func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
+		}
+		if d.IsDir() {
+			// The go command leaves out other modules, and refuses a zip file
+			// that has one.
+			if _, err := fs.Stat(src, p+"/go.mod"); err == nil {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		data, err := fs.ReadFile(src, p)
 		if err != nil {
