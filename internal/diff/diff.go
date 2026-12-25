@@ -45,9 +45,9 @@ type Decl struct {
 }
 
 // declOf describes the symbol name, if it is one of those kinds.
-func declOf(syms map[string]*obj.ObjSymbol, prefix, name string) (Decl, bool) {
-	s, ok := syms[name]
-	if !ok || funcData(syms, name) {
+func declOf(x *hasher, prefix, name string) (Decl, bool) {
+	s, ok := x.syms[name]
+	if !ok || funcData(x.syms, name) {
 		return Decl{}, false
 	}
 	d := Decl{}
@@ -66,7 +66,7 @@ func declOf(syms map[string]*obj.ObjSymbol, prefix, name string) (Decl, bool) {
 	default:
 		return Decl{}, false
 	}
-	d.Content = contentHash(syms, prefix+"..", s)
+	d.Content = fmt.Sprintf("%x", x.symbol(s))
 	return d, true
 }
 
@@ -99,14 +99,15 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	// Symbol names spell the package path with some characters escaped (a
 	// dot in its last element, for one).
 	prefix := obj.PathToPrefix(pkgPath)
-	oldFP := fingerprints(oldSyms, prefix)
-	newFP := fingerprints(newSyms, prefix)
+	oldHash, newHash := newHasher(oldSyms, prefix), newHasher(newSyms, prefix)
+	oldFP := fingerprints(oldHash, prefix)
+	newFP := fingerprints(newHash, prefix)
 	o := &side{oldSyms, oldFP, oldObj.Captures, closures(oldFP, prefix)}
 	n := &side{newSyms, newFP, newObj.Captures, closures(newFP, prefix)}
 
 	// before describes what the process has under a name.
 	before := func(name string) (Decl, bool) {
-		if d, ok := declOf(oldSyms, prefix, name); ok {
+		if d, ok := declOf(oldHash, prefix, name); ok {
 			return d, true
 		}
 		d, ok := oldObj.Gone[name]
@@ -124,7 +125,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		if _, ok := newSyms[name]; ok {
 			continue
 		}
-		d, ok := declOf(oldSyms, prefix, name)
+		d, ok := declOf(oldHash, prefix, name)
 		if !ok {
 			continue
 		}
@@ -162,6 +163,11 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 				res.Added = append(res.Added, name)
 			}
 			continue
+		}
+		if o.args(name) != n.args(name) && root == name {
+			// The source of the signature is the same (Signatures compares
+			// that), but not what it means.
+			res.Warnings = append(res.Warnings, "signature changed (a type or constant in it did): "+name)
 		}
 		// A changed closure is patched with the function it belongs to, so
 		// that function creates the new version from now on.
@@ -205,7 +211,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 
 	// Type descriptors and globals of this package that changed shape.
 	for name := range newSyms {
-		now, ok := declOf(newSyms, prefix, name)
+		now, ok := declOf(newHash, prefix, name)
 		if !ok || now.Kind == "func" {
 			continue
 		}
@@ -294,14 +300,6 @@ func union(a, b map[string][32]byte) map[string]bool {
 	return out
 }
 
-// contentHash hashes a data symbol's bytes and what it refers to.
-func contentHash(syms map[string]*obj.ObjSymbol, local string, s *obj.ObjSymbol) string {
-	h := sha256.New()
-	h.Write(s.Data)
-	writeRelocs(h, syms, local, s, 0)
-	return fmt.Sprintf("%x", h.Sum(nil))
-}
-
 // funcData reports whether name is data the compiler attaches to a function
 // (F.argliveinfo, F.stkobj, F.opendefer, F.arginfo1, ...): it changes with
 // the function's body and is loaded with it.
@@ -321,63 +319,145 @@ func funcData(syms map[string]*obj.ObjSymbol, name string) bool {
 // package's own compiler-generated data (pkg..stmp_N and friends) are hashed
 // by content, because their numbering shifts whenever another function in the
 // file changes.
-func fingerprints(syms map[string]*obj.ObjSymbol, prefix string) map[string][32]byte {
-	local := prefix + ".."
+func fingerprints(x *hasher, prefix string) map[string][32]byte {
 	out := map[string][32]byte{}
-	for name, s := range syms {
+	for name, s := range x.syms {
 		// Other DupOK text is compiler-generated and identical in every
 		// package that emits it.
-		instance := s.DupOK && strings.Contains(name, "[")
-		if !symkind.IsText(s.Kind) || strings.HasPrefix(name, local) || !instance && (s.DupOK || !strings.HasPrefix(name, prefix+".")) {
+		if !symkind.IsText(s.Kind) || strings.HasPrefix(name, x.local) || s.DupOK && !strings.Contains(name, "[") {
 			continue
 		}
-		h := sha256.New()
-		h.Write(s.Data)
-		writeRelocs(h, syms, local, s, 0)
-		var sum [32]byte
-		copy(sum[:], h.Sum(nil))
-		out[name] = sum
+		// A function with another package's prefix is a go:linkname that
+		// gives it that symbol: its source is here all the same.
+		out[name] = x.symbol(s)
 	}
 	return out
 }
 
-func writeRelocs(h hash.Hash, syms map[string]*obj.ObjSymbol, local string, s *obj.ObjSymbol, depth int) {
-	var buf [8]byte
+// hasher hashes the symbols of one object by their bytes and what they refer
+// to. Names say what most references are, but data the compiler made
+// (pkg..stmp_N, ...) is numbered per compilation, so that is followed
+// instead: its bytes and, in turn, what it points to. A string literal is
+// reached that way (code -> pkg..stmp_N -> string bytes), so editing it
+// changes the hash even when the length stays the same.
+type hasher struct {
+	syms  map[string]*obj.ObjSymbol
+	local string              // prefix of the package's compiler-made symbols
+	data  map[string]*content // what was followed so far
+}
+
+// content is the hash of a symbol that is followed.
+type content struct {
+	sum  [32]byte
+	done bool // false while what it refers to is being hashed
+	loop bool // it refers to itself, or to something that does
+}
+
+func newHasher(syms map[string]*obj.ObjSymbol, prefix string) *hasher {
+	return &hasher{syms, prefix + "..", map[string]*content{}}
+}
+
+// symbol hashes s.
+func (x *hasher) symbol(s *obj.ObjSymbol) (sum [32]byte) {
+	h := sha256.New()
+	x.write(h, s, func(name string) { x.of(name).write(h) })
+	h.Sum(sum[:0])
+	return sum
+}
+
+func (c *content) write(h hash.Hash) {
+	h.Write([]byte("content:"))
+	h.Write(c.sum[:])
+}
+
+// write writes s and the names of what it refers to, and calls follow for the
+// references whose content counts.
+func (x *hasher) write(h hash.Hash, s *obj.ObjSymbol, follow func(name string)) {
+	var buf [24]byte
+	binary.LittleEndian.PutUint64(buf[:], uint64(len(s.Data)))
+	h.Write(buf[:8])
+	h.Write(s.Data)
 	for _, r := range s.Reloc {
-		binary.LittleEndian.PutUint64(buf[:], uint64(r.Offset)<<32|uint64(r.Type)<<16|uint64(r.Size))
+		binary.LittleEndian.PutUint64(buf[:], uint64(r.Offset))
+		binary.LittleEndian.PutUint64(buf[8:], uint64(r.Type)<<32|uint64(r.Size))
+		binary.LittleEndian.PutUint64(buf[16:], uint64(r.Add))
 		h.Write(buf[:])
-		binary.LittleEndian.PutUint64(buf[:], uint64(r.Add))
-		h.Write(buf[:])
-		h.Write([]byte(relocTarget(syms, local, r.SymName, depth)))
+		if x.followed(r.SymName) {
+			follow(r.SymName)
+		} else {
+			h.Write([]byte(r.SymName))
+		}
 		h.Write([]byte{0})
 	}
 }
 
-// relocTarget names a relocation target for fingerprinting. Compiler-made
-// local data (pkg..stmp_N, ...) is numbered per compilation, so it
-// is identified by its content instead: its bytes and, recursively, what it
-// points to. A string literal is reached that way (code -> pkg..stmp_N ->
-// string bytes), so editing it changes the fingerprint even when the length
-// stays the same. Content-addressed symbols (no name, or go:string...) are
-// hashed by content too.
-func relocTarget(syms map[string]*obj.ObjSymbol, local, name string, depth int) string {
-	t, ok := syms[name]
-	if !ok || symkind.IsText(t.Kind) || depth > 8 {
-		return name
+// followed reports whether a reference to name stands for name's content: the
+// compiler's own numbered data, and content-addressed symbols (go:string...).
+func (x *hasher) followed(name string) bool {
+	if !strings.HasPrefix(name, x.local) && !strings.HasPrefix(name, "go:") && name != "" {
+		return false
 	}
-	if !(strings.HasPrefix(name, local) || name == "" || strings.HasPrefix(name, "go:")) {
-		return name
+	// Dictionaries are named after their function and types, not numbered,
+	// and compared on their own (Objects).
+	t, ok := x.syms[name]
+	return ok && !symkind.IsText(t.Kind) && !isDict(name)
+}
+
+// of returns the content of name, however deep that goes. Each symbol is
+// hashed once, so that a large table costs the same if many functions use it.
+func (x *hasher) of(name string) *content {
+	c := x.visit(name)
+	if c.loop && c.sum == [32]byte{} {
+		c.sum = x.walk(name)
 	}
-	if isDict(name) {
-		// Named after its function and types, not numbered, and compared on
-		// its own (Objects). Those of functions that call each other refer
-		// to each other: following them here would never end.
-		return name
+	return c
+}
+
+// visit finds out whether name's content has a loop, and hashes it if not.
+func (x *hasher) visit(name string) *content {
+	if c, ok := x.data[name]; ok {
+		return c
 	}
+	c := &content{}
+	x.data[name] = c
 	h := sha256.New()
-	h.Write(t.Data)
-	writeRelocs(h, syms, local, t, depth+1)
-	return "content:" + string(h.Sum(nil))
+	x.write(h, x.syms[name], func(name string) {
+		// One not done is waiting for this one: a loop.
+		t := x.visit(name)
+		c.loop = c.loop || t.loop || !t.done
+		t.write(h)
+	})
+	if !c.loop {
+		h.Sum(c.sum[:0])
+	}
+	c.done = true
+	return c
+}
+
+// walk hashes content that has loops: the symbols on them are numbered as they
+// are met, starting from name, and written once.
+func (x *hasher) walk(name string) (sum [32]byte) {
+	h := sha256.New()
+	met := map[string]int{}
+	var follow func(name string)
+	follow = func(name string) {
+		if c := x.visit(name); !c.loop {
+			c.write(h)
+			return
+		}
+		n, again := met[name]
+		if !again {
+			n = len(met)
+			met[name] = n
+		}
+		fmt.Fprintf(h, "loop:%d;", n)
+		if !again {
+			x.write(h, x.syms[name], follow)
+		}
+	}
+	follow(name)
+	h.Sum(sum[:0])
+	return sum
 }
 
 // initWrites reports whether the package's init function (or a function it

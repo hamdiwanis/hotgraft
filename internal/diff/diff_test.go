@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/hamdiwanis/hotgraft/internal/archives"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/symkind"
 )
 
 // compile compiles one file of package main and returns the object.
@@ -48,6 +50,90 @@ func TestStringSameLength(t *testing.T) {
 func TestNoChange(t *testing.T) {
 	if got := changed(t, sprintf(prog, "x"), sprintf(prog, "x")+"\n// comment\n"); len(got) != 0 {
 		t.Errorf("changed = %v, want none", got)
+	}
+}
+
+// TestNested changes a string inside literals nested deeper and deeper: in a
+// function, and in a package-level variable.
+func TestNested(t *testing.T) {
+	nested := func(depth int, leaf string) string {
+		lit := `&n{s: "` + leaf + `"}`
+		for range depth {
+			lit = "&n{in: []*n{nil, " + lit + "}}"
+		}
+		return lit
+	}
+	src := func(in, global string) string {
+		return "package main\n\ntype n struct {\n\ts  string\n\tin []*n\n}\n\nfunc show() *n { return " + in + " }\n\nvar tree = " + global +
+			"\n\nfunc main() { println(show(), tree) }\n"
+	}
+	dir := t.TempDir()
+	for _, depth := range []int{1, 4, 9, 40} {
+		was := compile(t, dir, "a", src(nested(depth, "app v1"), nested(depth, "app v1")))
+		for _, tc := range []struct {
+			name, src string
+			changed   []string
+			warning   string
+		}{
+			{"nothing", src(nested(depth, "app v1"), nested(depth, "app v1")), nil, ""},
+			{"function", src(nested(depth, "app v2"), nested(depth, "app v1")), []string{"main.show"}, ""},
+			{"variable", src(nested(depth, "app v1"), nested(depth, "app v2")), nil, "initial value changed (it only applies at startup): main.tree"},
+		} {
+			res, err := Objects(was, compile(t, dir, "b", tc.src), "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(res.Changed, tc.changed) || strings.Join(res.Warnings, "; ") != tc.warning {
+				t.Errorf("%d deep, %s: changed %v, warnings %q", depth, tc.name, res.Changed, res.Warnings)
+			}
+		}
+	}
+}
+
+// TestHasherLoops hashes data that refers to itself. The numbers in the names
+// and where the hasher comes from must not matter; every byte must.
+func TestHasherLoops(t *testing.T) {
+	object := func(offset int, leaf string) *hasher {
+		name := func(i int) string { return fmt.Sprint("main..stmp_", i+offset) }
+		syms := map[string]*obj.ObjSymbol{}
+		add := func(i int, data string, refs ...int) {
+			s := &obj.ObjSymbol{Name: name(i), Kind: symkind.SDATA, Data: []byte(data)}
+			for _, r := range refs {
+				s.Reloc = append(s.Reloc, obj.Reloc{Offset: 8 * len(s.Reloc), SymName: name(r)})
+			}
+			syms[s.Name] = s
+		}
+		add(0, "a", 1, 2)
+		add(1, "b", 0, 3) // 0 and 1 refer to each other
+		add(2, "c", 2, 3) // and 2 to itself
+		add(3, leaf)
+		add(4, "d", 1)
+		return newHasher(syms, "main")
+	}
+	sums := func(x *hasher, offset int, order ...int) (out [5][32]byte) {
+		for _, i := range order {
+			out[i] = x.of(fmt.Sprint("main..stmp_", i+offset)).sum
+		}
+		return out
+	}
+	want := sums(object(0, "leaf"), 0, 0, 1, 2, 3, 4)
+	for _, order := range [][]int{{4, 3, 2, 1, 0}, {2, 0, 4, 1, 3}, {1, 0, 3, 4, 2}} {
+		if got := sums(object(7, "leaf"), 7, order...); got != want {
+			t.Errorf("hashed in the order %v: other sums than in the order 0 to 4", order)
+		}
+	}
+	for i, sum := range sums(object(0, "Leaf"), 0, 0, 1, 2, 3, 4) {
+		if sum == want[i] || want[i] == [32]byte{} {
+			t.Errorf("symbol %d: the same sum %x with another leaf", i, sum)
+		}
+	}
+}
+
+// TestLinkname changes a function that go:linkname puts into another package.
+func TestLinkname(t *testing.T) {
+	const src = "package main\n\nimport _ \"unsafe\"\n\n//go:linkname hidden example.com/app/lib.hidden\nfunc hidden() string { return %q }\n\nfunc main() {}\n"
+	if got := changed(t, sprintf(src, "app v1"), sprintf(src, "app v2")); !slices.Equal(got, []string{"example.com/app/lib.hidden"}) {
+		t.Errorf("changed = %v, want [example.com/app/lib.hidden]", got)
 	}
 }
 
@@ -126,6 +212,14 @@ func TestWarnings(t *testing.T) {
 	for _, tc := range []struct {
 		name, before, after, want string
 	}{
+		{"array size in a signature",
+			"package main\n\nconst n = 4\n\nfunc sum(a [n]int) int { return a[0] + a[n-1] }\n\nfunc main() { println(sum([n]int{1})) }\n",
+			"package main\n\nconst n = 40\n\nfunc sum(a [n]int) int { return a[0] + a[n-1] }\n\nfunc main() { println(sum([n]int{1})) }\n",
+			"signature changed (a type or constant in it did): main.sum"},
+		{"alias in a signature",
+			"package main\n\ntype id = int\n\nfunc show(x id) { println(x) }\n\nfunc main() { show(id(65)) }\n",
+			"package main\n\ntype id = string\n\nfunc show(x id) { println(x) }\n\nfunc main() { show(id(rune(65))) }\n",
+			"signature changed (a type or constant in it did): main.show"},
 		{"field types swapped (same layout)",
 			"package main\n\ntype Pair struct{ A *int; B *string }\n\nvar P Pair\n\nfunc main() { println(P.A, P.B) }\n",
 			"package main\n\ntype Pair struct{ A *string; B *int }\n\nvar P Pair\n\nfunc main() { println(P.A, P.B) }\n",

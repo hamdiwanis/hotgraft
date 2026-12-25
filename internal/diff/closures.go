@@ -412,6 +412,20 @@ func (s *side) captures() Captures {
 	return s.caps()
 }
 
+// args describes where the function name takes its arguments and leaves its
+// results, as far as their number and sizes tell; "" if it does not exist.
+func (s *side) args(name string) string {
+	f := s.syms[name]
+	if f == nil || f.Func == nil {
+		return ""
+	}
+	info := ""
+	if d := s.syms[name+".arginfo1"]; d != nil { // what tracebacks print them by
+		info = string(d.Data)
+	}
+	return fmt.Sprintf("%d %x", f.Func.Args, info)
+}
+
 // same reports whether nothing about root and its closures differs between
 // the two, so that there is no need to know what they capture.
 func same(o, n *side, root string) bool {

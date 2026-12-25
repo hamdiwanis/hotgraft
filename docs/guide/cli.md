@@ -53,7 +53,7 @@ Restart reasons:
 
 | Reason | Meaning |
 |---|---|
-| `signature changed: F` | A function's or method's parameter, result or receiver types changed. |
+| `signature changed: F` | A function's or method's parameter, result or receiver types changed, or a constant or alias in them did (the `n` of `[n]int`). |
 | `type changed: T` | A type's layout changed, or fields were reordered. |
 | `global changed type: V` | A package-level variable has another type. |
 | `initial value changed: V` | A package-level variable's initial value changed; it only applies at startup. |

@@ -21,7 +21,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Functions that call assembly functions | <span class="chip live">live</span> |
 | Functions deleted and put back, changed or not | <span class="chip live">live</span> |
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
-| A function's or method's signature (parameter, result or receiver types), even with every caller updated | <span class="chip restart">restart</span> |
+| A function's or method's signature (parameter, result or receiver types, or the size of an array in it), even with every caller updated | <span class="chip restart">restart</span> |
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
 | New methods with a value receiver (they change the type's method set) | <span class="chip restart">restart</span> |
 | New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
