@@ -555,8 +555,14 @@ func TestApplyBusy(t *testing.T) {
 	}
 	defer wg.Wait()
 	defer stop.Store(true)
+	var n uint64
 	for i := range 10 {
-		apply(t, request(t, "Busy", "return leaf() + 1", "return leaf() + b.n"))
+		req := request(t, "Busy", "return leaf() + 1", "return leaf() + b.n")
+		before := stops()
+		apply(t, req)
+		if i > 0 {
+			n += stops() - before
+		}
 		if r := testprog.Busy(b); r != 41 {
 			t.Fatalf("patch %d: got %d, want 41", i, r)
 		}
@@ -565,19 +571,28 @@ func TestApplyBusy(t *testing.T) {
 			t.Fatalf("patch %d: a call returned %d, want 2 or 41", i, r)
 		}
 	}
+	// There is no waiting for a moment at which no goroutine is about to begin
+	// the version of an earlier patch: goroutines are led around that.
+	t.Logf("%d stops of the world", n)
+	if n > 100 {
+		t.Errorf("9 patches stopped the world %d times", n)
+	}
+}
+
+// stops is how often the world was stopped so far, but not for the garbage
+// collector.
+func stops() (n uint64) {
+	s := []metrics.Sample{{Name: "/sched/pauses/total/other:seconds"}}
+	metrics.Read(s)
+	for _, c := range s[0].Value.Float64Histogram().Counts {
+		n += c
+	}
+	return n
 }
 
 // Every copy of a function that earlier patches loaded is redirected, all in one
 // stop of the world: with one stop each, patches took longer and longer.
 func TestApplyStops(t *testing.T) {
-	stops := func() (n uint64) {
-		s := []metrics.Sample{{Name: "/sched/pauses/total/other:seconds"}}
-		metrics.Read(s)
-		for _, c := range s[0].Value.Float64Histogram().Counts {
-			n += c
-		}
-		return n
-	}
 	const copies = 30
 	req := request(t, "Greet")
 	var before uint64

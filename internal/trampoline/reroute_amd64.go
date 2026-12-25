@@ -14,6 +14,7 @@ import (
 // The stub's own jump is often the 2-byte form, too short to reach the thunk.
 // The new one then also takes the padding after the function, if there is
 // enough: functions start at multiples of 32, so there is nine times in ten.
+// The loader leaves enough after all functions of a patch.
 func makeThunk(entry uintptr, o *original, n int, at uintptr) (thunk []byte, from uintptr, jump []byte, moved int) {
 	const size = 5 // JMP rel32
 	none := func() ([]byte, uintptr, []byte, int) { return nil, 0, nil, 0 }
