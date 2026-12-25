@@ -29,7 +29,7 @@ go build -o bin/hgo ./cmd/hgo
 ## Running tests
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e
 ```
@@ -37,6 +37,8 @@ go test -timeout 30m -tags e2e -v ./e2e
 The tests of the agent and of the jumps patch the test binary itself, so it has to be built the way `hgo` builds a program: hence the flags.
 
 The end-to-end suite builds and runs many programs, so it gets a longer timeout than `go test`'s default 10 minutes, and clones two small open-source programs the first time (cached afterwards). To test another toolchain, set `GO`, for example `GO=go1.26.12`.
+
+After a change to the diff, the agent or the loader, try some programs of [Go's test suite](https://hamdiwanis.github.io/hotgraft/project/testing#the-test-suite-of-go) too, such as `go run ./e2e/gotest -run '^typeparam/'`. CI runs all of them once a week.
 
 Before sending a pull request, also run:
 

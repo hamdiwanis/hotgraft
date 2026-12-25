@@ -1,0 +1,60 @@
+name: gotest
+
+# The programs of Go's test suite under hgo, each compared with a fresh start:
+# see docs/project/testing.md. They take too long for every push.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 2 * * 6" # weekly
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gotest-${{ github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The versions of ci.yml, and the newest release candidate of one that is not
+  # out yet, if any.
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.find.outputs.go }}
+    steps:
+      - id: find
+        run: |
+          curl -fsS --retry 5 --retry-all-errors -o dl.json 'https://go.dev/dl/?mode=json&include=all'
+          go=$(jq -c '
+            def minor: capture("^go1\\.(?<n>[0-9]+)").n | tonumber;
+            (map(select(.stable).version | minor) | max) as $stable
+            | [.[].version | select(test("^go1\\.[0-9]+rc[0-9]+$") and minor > $stable)]
+            | max_by([minor, (capture("rc(?<n>[0-9]+)$").n | tonumber)])
+            | ["1.25.x", "1.26.x", "1.27.x"] + if . then [ltrimstr("go")] else [] end' dl.json)
+          echo "versions: $go"
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
+  gotest:
+    needs: versions
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ${{ fromJSON(needs.versions.outputs.go) }}
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # What this installs has the programs, in $GOROOT/test. The toolchains that
+      # the go command downloads by itself (GOTOOLCHAIN) come without them.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - run: go run ./e2e/gotest -shard ${{ matrix.part }}/4
+        env:
+          GOTOOLCHAIN: local

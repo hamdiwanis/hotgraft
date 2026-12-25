@@ -37,7 +37,7 @@ jobs:
           go-version: ${{ matrix.go }}
           cache: false
       - run: go version && go env GOOS GOARCH
-      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
+      - run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
       - run: go test -count=1 -timeout 10m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       # Some of the TestDebug... need Delve, and the right to attach to a
       # program that is not its child.
@@ -135,7 +135,7 @@ jobs:
       - name: tables match the candidate
         run: go run ./internal/goloader/toolchain/gen -check -goroot "$(go env GOROOT)"
       - if: ${{ !cancelled() }}
-        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload
+        run: go test -count=1 ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
       - if: ${{ !cancelled() }}
         run: go test -count=1 -timeout 10m -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" -v ./agent ./internal/trampoline
       - if: ${{ !cancelled() }}

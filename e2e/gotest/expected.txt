@@ -1,0 +1,106 @@
+# The programs of $GOROOT/test that hgo does not patch, for "go run ./e2e/gotest".
+#
+# A heading has the ways to save that it is about (see main.go) and a part of
+# the reasons that hgo gives. A program that restarts or is refused has
+# to be here. One that patches now can be taken out: gotest says which. The
+# reasons are only compared for a note, since a restart is never wrong.
+#
+# Under the heading skipped are programs that are not run, since they may do
+# something else than a fresh start with good reason.
+#
+# The list is for all versions of Go. Some programs are not in each of them.
+
+== new: initialization changed; new global set by init
+# They have an init function, or init completes a value that the compiler lays
+# out. Startup is over.
+blank.go
+convert4.go
+fixedbugs/bug264.go
+fixedbugs/bug500.go
+fixedbugs/issue18906.go
+fixedbugs/issue19201.go
+fixedbugs/issue22326.go
+fixedbugs/issue23017.go
+fixedbugs/issue27695b.go
+fixedbugs/issue27695c.go
+fixedbugs/issue29362.go
+fixedbugs/issue29362b.go
+fixedbugs/issue30041.go
+fixedbugs/issue4448.go
+fixedbugs/issue50672.go
+fixedbugs/issue51913.go
+fixedbugs/issue5244.go
+fixedbugs/issue58671.go
+fixedbugs/issue5963.go
+fixedbugs/issue80004.go
+fixedbugs/issue80517_1.go
+init1.go
+ken/chan.go
+ken/range.go
+ken/slicearray.go
+ken/sliceslice.go
+peano.go
+
+== new: new global set by init, and it uses
+# The value needs that of another variable or a flag, which comes later.
+append.go
+chan/doubleselect.go
+fixedbugs/issue66585.go
+floatcmp.go
+initialize.go
+
+== new: uses a variable the program was linked without
+# A table with computed values. In the others, the initial value of a new
+# variable is computed from another new one.
+cmplxdivide.go
+fixedbugs/issue18661.go
+fixedbugs/issue19040.go
+fixedbugs/issue43444.go
+
+== all: may now keep a variable
+# Closures that call a generic function. hgo does not know what those do with
+# what they get.
+fixedbugs/issue79812.go
+genmeth1.go
+typeparam/absdiff3.go
+typeparam/chans.go
+typeparam/combine.go
+typeparam/dictionaryCapture.go
+typeparam/issue44688.go
+typeparam/issue47775b.go
+typeparam/issue48042.go
+typeparam/issue58513.go
+typeparam/mdempsky/20.go
+typeparam/orderedmap.go
+typeparam/slices.go
+
+== new all: -gcflags=
+# The flags are the point of these programs, and hgo takes no others.
+convert5.go
+fixedbugs/bug513.go
+fixedbugs/cl833045_wasm_bool_control.go
+fixedbugs/issue28688.go
+fixedbugs/issue32680.go
+fixedbugs/issue35027.go
+fixedbugs/issue35073a.go
+fixedbugs/issue40917.go
+fixedbugs/issue46938.go
+fixedbugs/issue59334.go
+fixedbugs/issue68415.go
+fixedbugs/issue83419.go
+inline_caller.go
+inline_callers.go
+maymorestack.go
+reflectmethodcheckptr.go
+
+== new all: -race is not supported
+fixedbugs/issue20780b.go
+fixedbugs/issue29329.go
+fixedbugs/issue36516.go
+fixedbugs/issue81463.go
+
+== new: skipped
+# They panic by the addresses of variables. The language does not promise any,
+# and those that a patch brings are elsewhere.
+nilptr.go
+zerosize.go

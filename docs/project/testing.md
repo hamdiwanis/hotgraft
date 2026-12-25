@@ -5,7 +5,7 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ## Running the tests
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload    # unit tests
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest    # unit tests
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 60m -tags e2e -v ./e2e                                # end to end
 GO=go1.26.12 go test -timeout 60m -tags e2e -v ./e2e                   # with another toolchain
@@ -116,6 +116,24 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 
 Settings: `HOTGRAFT_FLIPS` (soak length), `HOTGRAFT_ROUNDS`, `HOTGRAFT_DURATION`, `HOTGRAFT_WORKERS` and `HOTGRAFT_GC=0` (graft test), `HOTGRAFT_E2E_FLAGS` (more flags for `hgo run`, e.g. `-debug`), `HOTGRAFT_E2E_REPORT` (write a Markdown table of results), `HOTGRAFT_E2E_TIMES` (log per-patch timings), `HOTGRAFT_E2E_HGO` (absolute path of an hgo to test, instead of building one), `HOTGRAFT_E2E_DOCKER` (the docker command, usually `docker`; without Docker, as root on Linux, the path of `e2e/testdata/docker.sh`, which takes its place).
 
+## The test suite of Go
+
+Go comes with about a thousand small programs that test the language, the compiler and the runtime, in `$GOROOT/test`. `e2e/gotest` runs them under `hgo run`, saves each while it runs, and compares what it does then with a fresh start: the output, tracebacks included, and the exit code.
+
+```sh
+go run ./e2e/gotest -run '^chan/'       # the programs whose name matches
+go run ./e2e/gotest -shard 1/4          # the first of four parts of all of them
+go run ./e2e/gotest -go go1.26.12 -v    # with another toolchain, listing every program
+```
+
+Each program is saved in two ways. With `new`, it does nothing before, and the save brings the whole program: this tests what a patch loads. With `all`, the program is there already, and the save changes each of its functions except `init`: this tests what a patch finds in the program, and no function may run in its old version afterwards. What was in `main` runs after the save, with the garbage collector all the time.
+
+For a program that does something else than a fresh start, `gotest` prints what both did, the source before and after the save, and the command that repeats it. With `-dir DIR` its files stay in that folder. The exit code is 1.
+
+A restart is right for some programs, and hgo refuses the flags that others need. They are in `e2e/gotest/expected.txt`, by the reason hgo gives. A program that restarts and isn't in the list is a failure: either something that used to patch no longer does, or the list needs it. One that is in the list and patches is only mentioned, so a change that makes more programs patch doesn't have to touch the list at once. Two programs under `skipped` aren't run in one of the two ways, because they depend on the addresses of variables.
+
+The programs aren't in every Go toolchain. The archives of [go.dev/dl](https://go.dev/dl) have them. The toolchains that the go command downloads by itself, for `GOTOOLCHAIN` or a `toolchain` line in `go.mod`, come without them. To test with one of those, give the folder from an archive of the same version: `-tests go1.28rc1/go/test`.
+
 ## Continuous integration
 
 Every push and pull request, and a weekly run, runs the unit and end-to-end tests on:
@@ -133,6 +151,8 @@ plus `gofmt`, `go vet` on the whole module, a build of `hgo` without cgo, a dev-
 
 - the [files of a release](releases.md), built twice to see that they come out the same, and the end-to-end tests with the hgo from them, built with Go 1.27, on Go 1.25 and 1.26;
 - `TestContainer`.
+
+[The programs of Go's test suite](#the-test-suite-of-go) run once a week, and by hand, on Linux amd64 with each of these Go versions and a release candidate, if there is one: the workflow [gotest](https://github.com/hamdiwanis/hotgraft/actions/workflows/gotest.yml). They don't run for pull requests. What `actions/setup-go` installs has the programs, for a release candidate too.
 
 The tests of the VS Code extension run on Linux, macOS and Windows with one Go version.
 
