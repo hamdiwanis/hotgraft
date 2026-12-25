@@ -424,7 +424,15 @@ func Apply(req proto.Request) (resp proto.Response) {
 		// the code of this patch whatever comes later.
 		resp.NeedsRestart = errors.Is(err, trampoline.ErrNotUndone) || len(needInit) > 0 || mod.Filled
 		var je *trampoline.JumpError
-		if !resp.NeedsRestart && errors.Is(err, trampoline.ErrBreakpoint) && errors.As(err, &je) {
+		switch {
+		case errors.Is(err, trampoline.ErrTooFar) && errors.As(err, &je):
+			for f, from := range targets {
+				if slices.Contains(from, je.From) {
+					resp = fail(goloader.TooFar(f, int(mod.Syms[f]-je.From)))
+					resp.NeedsRestart = true
+				}
+			}
+		case !resp.NeedsRestart && errors.Is(err, trampoline.ErrBreakpoint) && errors.As(err, &je):
 			// Set since the first look, or further into the function than a
 			// jump goes that is near.
 			for f, from := range targets {

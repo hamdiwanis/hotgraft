@@ -9,10 +9,9 @@ const loadGuard = 0xf9400b90
 // makeThunk returns a thunk for the function at entry (see reroute.go), to be
 // placed at at, and the jump to it that replaces the code at from, the end of
 // the function's stub. It has the first moved bytes of the function; moved is 0
-// if there is no thunk that has n or more. The near form of the redirect
-// replaces one instruction. There is no thunk for the far form.
+// if there is no thunk. The redirect replaces one instruction.
 func makeThunk(entry uintptr, o *original, n int, at uintptr) (thunk []byte, from uintptr, jump []byte, moved int) {
-	if n > 4 || len(o.code) < 8 || binary.LittleEndian.Uint32(o.code) != loadGuard {
+	if len(o.code) < 8 || binary.LittleEndian.Uint32(o.code) != loadGuard {
 		return nil, 0, nil, 0
 	}
 	back := jumpTo(at+4, entry+4)

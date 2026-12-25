@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"runtime"
 	"unsafe"
 )
 
@@ -49,6 +48,9 @@ func check(from, to uintptr) error {
 	if o.undo != nil {
 		n = len(jumpTo(from, from)) // to a thunk nearby
 	}
+	if n == 0 {
+		return ErrTooFar
+	}
 	if len(o.code) < o.at+n {
 		return fmt.Errorf("trampoline: the function is shorter than the %d-byte jump", n)
 	}
@@ -61,6 +63,10 @@ type Jump struct{ From, To uintptr }
 // ErrNotUndone means that a redirect failed and that the ones written before
 // it could not be taken back.
 var ErrNotUndone = errors.New("undoing the other redirects failed too")
+
+// ErrTooFar means that no jump leads from the old function to the new one:
+// arm64's reaches 128 MiB.
+var ErrTooFar = errors.New("trampoline: the new version is too far away for a jump")
 
 // RedirectAddr patches the code at from to jump to to.
 func RedirectAddr(from, to uintptr) (*Patch, error) {
@@ -193,12 +199,8 @@ func undo(ps []*Patch) error {
 	ws := make([]*write, len(ps))
 	for i, p := range ps {
 		ws[i] = &write{addr: p.at, b: p.orig, want: originalOf(p.from).head[p.at-p.from:][:len(p.orig)], all: true}
-		// Only arm64's far jump spans instructions a goroutine can stop
-		// between. One in from's stub does no harm: it goes back to the code
-		// it came from.
-		if runtime.GOARCH == "arm64" && len(p.orig) > 4 {
-			ws[i].g.lo, ws[i].g.hi = p.at, p.at+uintptr(len(p.orig))
-		}
+		// The jump is one instruction, so no goroutine is inside it. One in
+		// from's stub does no harm: it goes back to the code it came from.
 	}
 	_, err := redirectCode(ws)
 	return err

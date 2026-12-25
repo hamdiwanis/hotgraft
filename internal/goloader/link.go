@@ -103,6 +103,9 @@ type RestartError = link.RestartError
 // Defines is a hotgraft addition; see obj.Defines.
 func Defines(file string, names map[string]bool) ([]string, error) { return obj.Defines(file, names) }
 
+// TooFar is a hotgraft addition; see link.TooFar.
+func TooFar(name string, distance int) *RestartError { return link.TooFar(name, distance) }
+
 // HostType is a hotgraft addition; see link.HostType.
 func HostType(name string) uintptr { return link.HostType(name) }
 

@@ -271,7 +271,7 @@ func TestSwapCode(t *testing.T) {
 		}
 	}
 	unit := len(trap())
-	for _, n := range []int{len(jumpTo(0, 0)), len(jumpTo(0, 1<<40)), 32} {
+	for _, n := range []int{len(jumpTo(0, 0)), 14, 20, 32} {
 		next := bytes.Repeat([]byte{0xEE}, n)
 		for off := 0; off+n <= len(area); off += unit {
 			fill()

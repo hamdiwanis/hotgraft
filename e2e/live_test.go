@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,4 +85,34 @@ func TestMethodSets(t *testing.T) {
 	s = startOne(t, prog(imports, "show()", show("{{.N}}")))
 	step(t, s, "helper no template can use", prog(imports, "show(), p.(*T).half()", half+show("{{.N}}")), Patched, "3 <nil> 1")
 	step(t, s, "method for a template", prog(imports, "show()", half+total+show("{{.Total}}")), Restart, "9 <nil>")
+}
+
+// TestFarPool has large variables between the program's code and the code pool:
+// the linker sorts both by size. A branch reaches 2 GiB on amd64 and 128 MiB on
+// arm64, where nothing in this program can be patched.
+func TestFarPool(t *testing.T) {
+	prog := func(value, sum string) map[string]string {
+		return map[string]string{"main.go": serve("", value, `var a, b, c, d [40 << 20]byte
+
+func init() { a[1], b[1], c[1], d[1] = 1, 2, 3, 4 }
+
+// sum calls nothing: only the jump to its new version is too long.
+func sum(p *[4]byte) (n int) {
+	for i := range p {
+		n += `+sum+`
+	}
+	return n
+}
+`)}
+	}
+	want := Patched
+	if runtime.GOARCH == "arm64" {
+		want = Restart
+	}
+	s := startOne(t, prog("sum(&[4]byte{a[1], b[1], c[1], d[1]})", "int(p[i])"))
+	step(t, s, "a function that calls nothing", prog("sum(&[4]byte{a[1], b[1], c[1], d[1]})", "int(p[i]) * 2"), want, "20")
+	step(t, s, "one that calls others", prog(`"sum", sum(&[4]byte{a[1], b[1], c[1], d[1]})`, "int(p[i]) * 2"), want, "sum 20")
+	if n := strings.Count(s.Log(), "the program is too large to patch on arm64: "); want == Restart && n != 2 {
+		t.Errorf("hgo gave the reason %d times, want 2", n)
+	}
 }

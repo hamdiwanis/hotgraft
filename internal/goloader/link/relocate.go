@@ -259,6 +259,15 @@ func (linker *Linker) relocatePCREL(symAddr uintptr, loc obj.Reloc, segment *seg
 	return nil
 }
 
+// TooFar is why there is no patch if arm64's branches do not reach between new
+// code and the function name, distance bytes away (a hotgraft addition).
+func TooFar(name string, distance int) *RestartError {
+	if distance < 0 {
+		distance = -distance
+	}
+	return &RestartError{fmt.Sprintf("the program is too large to patch on arm64: %s is %d MiB away from the new code, and a branch reaches 128 MiB", name, distance>>20)}
+}
+
 func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segment) error {
 	byteOrder := linker.Arch.ByteOrder
 	add := loc.Add
@@ -269,10 +278,11 @@ func (linker *Linker) relocateCALLARM(addr uintptr, loc obj.Reloc, segment *segm
 	// hotgraft: BL reaches +-128 MiB (a 26-bit word offset); upstream switched
 	// to the LDR X27/BR X27 stub past 32 MiB. That stub is not safe: a
 	// goroutine async-preempted on the BR resumes with X27 clobbered by
-	// asyncPreempt and branches to itself forever. Fail the load instead.
+	// asyncPreempt and branches to itself forever. The program has to restart
+	// instead.
 	if loc.Type != reloctype.R_CALLARM {
 		if offset > 0x1FFFFFF || offset < -0x2000000 {
-			return fmt.Errorf("call to %s is out of branch range (%d MiB away); restart to continue patching", loc.SymName, offset*4>>20)
+			return TooFar(loc.SymName, offset*4)
 		}
 		val := byteOrder.Uint32(segment.codeByte[loc.Offset:])
 		val |= uint32(offset) & 0x03FFFFFF

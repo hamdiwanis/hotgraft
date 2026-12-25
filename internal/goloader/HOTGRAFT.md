@@ -85,10 +85,10 @@ Go 1.28 release candidate.
   the table pointer (which `itabAdd` replaces when the table grows).
   `iface.1.10.go` reads the table through the pointer.
 - `link/relocate.go` `relocateCALLARM`: an arm64 `BL` beyond its ±128 MiB
-  range fails the load with an error that asks for a restart. Upstream
-  switched to an `LDR X27; BR X27` stub past 32 MiB, which is unsafe: a
-  goroutine async-preempted on the `BR` resumes with X27 clobbered and
-  branches to itself forever.
+  range makes the program restart (`TooFar`). Upstream switched to an
+  `LDR X27; BR X27` stub past 32 MiB, which is unsafe: a goroutine
+  async-preempted on the `BR` resumes with X27 clobbered and branches to
+  itself forever.
 - `link/ld.go`: `CodeModule.Types` records the type descriptors and itabs a
   module placed (like `Globals` for variables), so later patches link to
   them instead of loading a second copy, which the runtime would treat as a

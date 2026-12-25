@@ -111,9 +111,8 @@ func asmcgocall(fn, arg unsafe.Pointer) int32
 // amd64: a 5-byte JMP may cover more than one instruction, so no goroutine may
 // be paused inside it: the world is stopped (as on Linux), the code checked
 // (quiesce.go) and written in place. arm64 stops the world only when there is
-// something to check (the far jump, which covers five instructions, or the old
-// function's stub), or if several writes have to appear at once, and swaps the
-// page.
+// something to check (the old function's stub), or if several writes have to
+// appear at once, and swaps the page.
 func writeCode(ws []*write) (string, error) {
 	if runtime.GOARCH == "amd64" {
 		return writeInPlace(ws)

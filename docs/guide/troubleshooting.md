@@ -74,6 +74,7 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `import removed`: a package that was imported as `_`, for what its `init` does, isn't any more.
 - `new global set by init`: a global is initialized by a function call. Initialize it lazily ([example](what-patches-live.md#globals-and-state)).
 - `uses cgo`: the package uses cgo. Move cgo code into a small package of its own.
+- `the program is too large to patch on arm64`: patched code can't be more than 128 MiB away from the program's own code there, and the program's code, embedded files and large variables take that much. From about 80 MiB of them this restart comes after some patches, and with 128 MiB or more it comes with every save. Embed large files only in release builds, with a build tag, and read them from disk while you develop. amd64 has no such limit in practice (2 GiB).
 - `code pool full`: the pool for patched code is full after about 3,000 patches. The restart empties it.
 - `the program replaced itself (exec)`: the program started itself again in the same process, which undoes the patches. hgo restarts it with the code on disk. A program that has no patches yet can do so without a restart.
 
