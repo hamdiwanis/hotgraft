@@ -212,7 +212,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		if _, ok := o.tree.parent[root]; ok {
 			continue
 		}
-		if same(o, n, root) {
+		if same(o, n, root, root) {
 			continue
 		}
 		matchClosures(o, n, root, root, func(a, b string) {
@@ -221,7 +221,10 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			}
 			if b == "" {
 				kept[root] = kept[root] || o.captures().lasting(oldSyms[a])
-			} else if oldFP[a] != newFP[b] {
+			} else if !same(o, n, a, b) {
+				// Its own code can be the same, and only the call of a defer
+				// or go statement in it another one: the compiler makes a
+				// function for that.
 				changed[b] = true
 			}
 		})

@@ -427,14 +427,16 @@ func (s *side) args(name string) string {
 	return fmt.Sprintf("%d %x", f.Func.Args, info)
 }
 
-// same reports whether nothing about root and its closures differs between
-// the two, so that there is no need to know what they capture.
-func same(o, n *side, root string) bool {
-	if o.fp[root] != n.fp[root] || len(o.tree.children[root]) != len(n.tree.children[root]) {
+// same reports whether nothing about the old function a and its closures
+// differs from the new function b and its closures, so that there is no need to
+// know what they capture.
+func same(o, n *side, a, b string) bool {
+	as, bs := o.tree.children[a], n.tree.children[b]
+	if o.fp[a] != n.fp[b] || len(as) != len(bs) {
 		return false
 	}
-	for _, c := range o.tree.children[root] {
-		if _, ok := n.fp[c]; !ok || !same(o, n, c) {
+	for i := range as {
+		if as[i][len(a):] != bs[i][len(b):] || !same(o, n, as[i], bs[i]) {
 			return false
 		}
 	}
