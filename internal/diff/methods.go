@@ -3,6 +3,8 @@ package diff
 import (
 	"encoding/binary"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
@@ -33,28 +35,59 @@ func (m Methods) Implements(iface Methods) bool {
 }
 
 // MethodSets are the method sets of a type before and after a change.
-type MethodSets struct{ Old, New Methods }
+type MethodSets struct {
+	Old, New Methods
+	// Moved are methods that are in both with the same type, but other
+	// functions: the old ones, which the process has in the descriptor, don't
+	// lead to the new ones.
+	Moved []string
+}
 
 const (
 	namedata   = "type:.namedata."
 	importpath = "type:.importpath."
 )
 
-// methodSets returns the method sets of the types that are in both objects and
-// whose methods differ, by the types' names ("*main.T"). It leaves out types
-// for which own is true.
-func methodSets(oldSyms, newSyms map[string]*obj.ObjSymbol, own func(name string) bool) map[string]MethodSets {
+// noMethods matches the names of types that can't have methods, and neither can
+// pointers to them.
+var noMethods = regexp.MustCompile(`^(\*|\[|map\[|func\(|chan |<-chan |interface \{|\w*$)`)
+
+// hasMethodSet reports whether name is the descriptor of a type that can have
+// methods.
+func hasMethodSet(name string) bool {
+	typ, ok := strings.CutPrefix(name, "type:")
+	return ok && !strings.HasPrefix(typ, ".") && !noMethods.MatchString(strings.TrimPrefix(typ, "*"))
+}
+
+// methodSets returns the method sets of the types that the process has from
+// the old object or an earlier one, and whose methods are others in the new
+// object, by the types' names ("*main.T").
+func methodSets(oldSyms, newSyms map[string]*obj.ObjSymbol, gone Gone) map[string]MethodSets {
 	var out map[string]MethodSets
 	for name, n := range newSyms {
-		if !strings.HasPrefix(name, "type:") || strings.HasPrefix(name, "type:.") || own(name) {
+		if !hasMethodSet(name) || n.IsInterface() {
 			continue
 		}
-		o, ok := oldSyms[name]
-		if !ok || sameRefs(o, n) || n.IsInterface() {
+		var sets MethodSets
+		var code map[string][2]string
+		if o, ok := oldSyms[name]; ok {
+			if sameRefs(o, n) {
+				continue
+			}
+			sets.Old, code = methods(o, oldSyms), methodCode(o, oldSyms)
+		} else if d, ok := gone[name]; ok {
+			sets.Old, code = d.Methods, d.Code
+		} else {
 			continue
 		}
-		sets := MethodSets{methods(o, oldSyms), methods(n, newSyms)}
-		if len(sets.Old) == len(sets.New) && sets.New.Implements(sets.Old) {
+		sets.New = methods(n, newSyms)
+		for m, f := range methodCode(n, newSyms) {
+			if sets.Old[m] == sets.New[m] && code[m] != f {
+				sets.Moved = append(sets.Moved, m)
+			}
+		}
+		slices.Sort(sets.Moved)
+		if len(sets.Old) == len(sets.New) && sets.New.Implements(sets.Old) && len(sets.Moved) == 0 {
 			continue
 		}
 		if out == nil {
@@ -97,6 +130,38 @@ func sameRefs(a, b *obj.ObjSymbol) bool {
 		}
 	}
 	return true
+}
+
+// withoutMethods returns the descriptor s of a named type as it would be if the
+// type had no methods. They are at its end, and an internal/abi.UncommonType
+// says where they start and how many there are. If that does not fit, it
+// returns s, and any change of a method is one of the type.
+//
+// It also leaves out abi.TFlagRegularMemory. Go 1.28 can set the flags before it
+// knows that one, so a type without methods that its package does not use lacks
+// it. The function that compares two values, which the descriptor has too, says
+// the same.
+func withoutMethods(s *obj.ObjSymbol) *obj.ObjSymbol {
+	const uncommon, method = 16, 16 // the sizes of the two
+	const tflag, regularMemory = 20, 1 << 3
+	for _, r := range s.Reloc {
+		// Other references to the package are pointers.
+		if !strings.HasPrefix(r.SymName, importpath) || r.Size != 4 || r.Offset+uncommon > len(s.Data) {
+			continue
+		}
+		u := s.Data[r.Offset:]
+		count, start := int(binary.LittleEndian.Uint16(u[4:])), r.Offset+int(binary.LittleEndian.Uint32(u[8:]))
+		if start+count*method != len(s.Data) {
+			break
+		}
+		t := *s
+		t.Data = slices.Clone(s.Data[:start])
+		clear(t.Data[r.Offset+4 : r.Offset+8]) // the numbers of methods and of exported ones
+		t.Data[tflag] &^= regularMemory
+		t.Reloc = slices.DeleteFunc(slices.Clone(s.Reloc), func(r obj.Reloc) bool { return r.Offset >= start })
+		return &t
+	}
+	return s
 }
 
 // interfaceMethods is where the methods of an interface type can start in its

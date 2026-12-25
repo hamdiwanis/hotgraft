@@ -27,7 +27,7 @@ The patch is right if
 
 **Closures.** One that exists may be stored anywhere. If the new code has a [closure that can take over](how-it-works.md#_3-find-what-changed), it is redirected like a function. If not, and it can outlive the call that made it, nothing is proven, and the program restarts. If it can't, because the compiler put it on the stack, it is part of the function around it. So are the functions that the compiler makes for `go` and `defer` statements. What is deferred can run until the function that defers it returns, so that one has to be left too. For a `defer` in the body of a loop over a function (`for range seq`), that is the function around the loop.
 
-**Methods.** The type descriptor refers to all methods of a type, and the process keeps the one it has, with the old code and the old signature. It is read when a value is converted to an interface that has the method, and when reflection looks a method up. hgo knows all interface types in the program and which functions look methods up by name, as for [changed method sets](how-it-works.md#_3-find-what-changed). It restarts if the type, with any versions of its methods it has had, implements an interface with the method, or if the method is exported and something looks up methods by name. It keeps checking this at later saves, which can bring such an interface.
+**Methods.** The type descriptor refers to all methods of a type, and the process keeps the one it has, with the old code and the old signature. It is read when a value is converted to an interface that has the method, and when reflection looks a method up. A method with a value receiver is two functions there: the method itself, and a wrapper that takes a pointer, which is what an interface calls. Both are in *R*. hgo knows all interface types in the program and which functions look methods up by name, as for [changed method sets](how-it-works.md#_3-find-what-changed). It restarts if the type, with any versions of its methods it has had, implements an interface with the method, or if the method is exported and something looks up methods by name. It keeps checking this at later saves, which can bring such an interface.
 
 **Earlier versions.** Code that is no longer in the source can still run: in a loop that never ends, in a closure that kept its code, or as a function value made by a line that is gone. hgo remembers for the whole run what each version it replaced referred to, and applies the same rules to that.
 
@@ -43,7 +43,7 @@ The patch is right if
 - It is called by `main.main`, which never returns, or by code that only runs at startup, such as `init` and the initial value of a global.
 - It is called by a function that is still running after half a second.
 - It is a method, and an interface or a lookup by name can reach it.
-- It is a method with a value receiver, or a type that is not a pointer gets it from an embedded one: that changes the descriptor of the type itself.
+- It is a method whose receiver changed from a pointer to a value, or the reverse.
 - It is generic, or a method of a generic type.
 - Closures that it made before would keep its old code.
 - A constant or type in the signature changed, and the signature itself reads the same.

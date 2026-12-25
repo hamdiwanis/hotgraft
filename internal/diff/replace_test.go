@@ -198,10 +198,13 @@ func TestReplace(t *testing.T) {
 			funcs: []string{"main.(*T).F"}, changed: []string{"main.H"}, leave: []string{"main.H"}},
 		{name: "a method with a value receiver", src: [2]string{
 			"func (t T) F(a string) {}\nfunc H(s string) { T{}.F(s) }", "func (t T) F(a string, n int) {}\nfunc H(s string) { T{}.F(s, 1) }"},
-			funcs: []string{}, refused: []string{"main.T.F a method with a value receiver"}},
+			funcs: []string{"main.(*T).F", "main.T.F"}, changed: []string{"main.H"}, leave: []string{"main.(*T).F", "main.H"}},
+		{name: "a method with a value receiver as a value", src: [2]string{
+			"func (t T) F(a string) {}\nfunc H(s string) { sink = (*T).F }", "func (t T) F(a string, n int) {}\nfunc H(s string) { sink = (*T).F }"},
+			funcs: []string{"main.(*T).F", "main.T.F"}, refused: []string{"main.T.F called by main.(*T).F, which main.H uses as a value"}},
 		{name: "another receiver", src: [2]string{
 			"func (t T) F(a string) {}\nfunc H(s string) { T{}.F(s) }", "func (t *T) F(a string) {}\nfunc H(s string) { new(T).F(s) }"},
-			funcs: []string{}, refused: []string{"main.(*T).F a method with a value receiver"}},
+			funcs: []string{}, refused: []string{"main.(*T).F whose receiver was a pointer or became one"}},
 		{name: "a method value", src: [2]string{
 			"func (t *T) F(a string) {}\nfunc H(s string) { hs = append(hs, new(T).F) }",
 			"func (t *T) F(a string, n int) {}\nfunc H(s string) { new(T).F(s, 1) }"},
@@ -217,7 +220,7 @@ func TestReplace(t *testing.T) {
 		{name: "a promoted method", src: [2]string{
 			"type O struct { *T }\nfunc (t *T) F(a string) {}\nfunc H(s string) { sink = new(O); O{}.F(s) }",
 			"type O struct { *T }\nfunc (t *T) F(a string, n int) {}\nfunc H(s string) { sink = new(O); O{}.F(s, 1) }"},
-			funcs: []string{"main.(*O).F", "main.(*T).F", "main.O.F"}, refused: []string{"main.(*T).F called by main.O.F, which is a method of the type main.O, too"}},
+			funcs: []string{"main.(*O).F", "main.(*T).F", "main.O.F"}, changed: []string{"main.H"}, leave: []string{"main.(*O).F", "main.H", "main.O.F"}},
 		{name: "a promoted method of a pointer type", src: [2]string{
 			"type O struct { T }\nfunc (t *T) F(a string) {}\nfunc H(s string) { sink = new(O); new(O).F(s) }",
 			"type O struct { T }\nfunc (t *T) F(a string, n int) {}\nfunc H(s string) { sink = new(O); new(O).F(s, 1) }"},
@@ -251,6 +254,11 @@ func TestReplace(t *testing.T) {
 			callers := slices.DeleteFunc(slices.Clone(v.res.Changed), func(f string) bool { return v.replaced.has(f) })
 			if !slices.Equal(callers, tc.changed) {
 				t.Errorf("changed = %v, want %v", callers, tc.changed)
+			}
+			for _, f := range v.res.Changed {
+				if cause := v.replaced.Funcs[f]; v.replaced.has(f) && cause != f {
+					t.Errorf("changed has %s, a wrapper for %s", f, cause)
+				}
 			}
 			if !slices.Equal(v.leave(), tc.leave) {
 				t.Errorf("leave = %v, want %v", v.leave(), tc.leave)
@@ -304,6 +312,11 @@ func TestReplaceAfterSaves(t *testing.T) {
 			f1 + "func H(s string) { hs = append(hs, func(string) { println(1) })\n\ths = append(hs, func(string) { println(s) }) }",
 			f2 + "func H(s string) { hs = append(hs, func(string) { println(1) })\n\ths = append(hs, func(string) { println(s) }) }"},
 			[]string{"main.H.func2"}, nil},
+		{"a type that is gone, with a value receiver", []string{
+			"type V int\nfunc (v V) F(a string) {}\nfunc H(s string) { sink = V(1) }", "func H(s string) {}",
+			"type V int\nfunc (v V) F(a string, n int) {}\nfunc H(s string) { V(1).F(s, 1) }"},
+			nil, []string{"main.V.F which earlier code may still have as a value or in a closure",
+				"main.V.F called by main.(*V).F, which earlier code may still have as a value or in a closure"}},
 		{"twice", []string{f1 + "func H(s string) { F(s) }", f2 + "func H(s string) { F(s, 1) }", f3 + "func H(s string) { F(s, 1, 2) }"},
 			[]string{"main.H"}, nil},
 		{"and back", []string{f1 + "func H(s string) { F(s) }", f2 + "func H(s string) { F(s, 1) }", f1 + "func H(s string) { F(s) }"},

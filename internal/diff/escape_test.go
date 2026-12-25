@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"go/build"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,13 @@ func main()                         {}
 		reads = "func use(p *T) int { return p.n }\n"
 		keeps = "func use(p *T) int { kept = p; return p.n }\n"
 	)
+	// Go 1.28 calls the wrapper for the method of T, and that stays.
+	const embeds = "type S struct{ T }; func (t *T) use() {}; func F() { x := S{}; (*S).use(&x) }\n"
+	keepsT := strings.Replace(embeds, "use() {}", "use() { kept = t }", 1)
+	own, promoted := "(*S).use keeps s: F", "(*S).use ?: F"
+	if slices.Contains(build.Default.ReleaseTags, "go1.28") {
+		own, promoted = "", ""
+	}
 	for _, tc := range []struct {
 		name  string
 		steps []string // what the source has besides decls, one version after another
@@ -72,6 +80,10 @@ func F() { x := T{next: &T{}}; use(&x) }`}, "use keeps p: F"},
 		{"method expression",
 			[]string{`func (t *T) use(p *T) {}; func F(t *T) { x := T{}; f := (*T).use; f(t, &x) }`,
 				`func (t *T) use(p *T) { kept = p }; func F(t *T) { x := T{}; f := (*T).use; f(t, &x) }`}, "(*T).use keeps p: F"},
+		{"promoted method that becomes the type's own", []string{embeds, embeds + `func (s *S) use() { kept = &s.T }`}, own},
+		{"and the reverse", []string{keepsT + `func (s *S) use() {}`, keepsT}, promoted},
+		{"and the reverse, which keeps nothing", []string{embeds + `func (s *S) use() {}`, embeds}, ""},
+		{"promoted method that stays", []string{embeds, embeds + `func (s *S) other() { kept = &s.T }`}, ""},
 		{"interface that can only have one type",
 			[]string{`func (i impl) do(p *T) int { return i.n }; func F() { var d doer = impl{1}; x := T{}; d.do(&x) }`,
 				`func (i impl) do(p *T) int { kept = p; return i.n }; func F() { var d doer = impl{1}; x := T{}; d.do(&x) }`},

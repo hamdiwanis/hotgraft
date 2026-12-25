@@ -251,10 +251,9 @@ func (x *replacer) symbol(p Package, name string) (sym, why string) {
 	switch {
 	case genericSignature(was) || genericSignature(now):
 		return sym, "which is generic"
-	case strings.Contains(name, ".") && (!strings.HasPrefix(was, "*") || !strings.HasPrefix(now, "*")):
-		// The method table of the type itself changes, not only that of the
-		// pointer type.
-		return sym, "a method with a value receiver"
+	case strings.HasPrefix(was, "*") != strings.HasPrefix(now, "*"):
+		// The compiler makes the method with the other receiver, or none.
+		return sym, "whose receiver was a pointer or became one"
 	}
 	cur, prev := x.new[p.Path].syms[sym], x.old[p.Path].syms[sym]
 	if cur == nil || !symkind.IsText(cur.Kind) || cur.DupOK || prev == nil && p.Gone[sym].Kind != "func" || prev != nil && !symkind.IsText(prev.Kind) {
@@ -362,10 +361,6 @@ func (x *replacer) referrer(o *object, r ref, f, cause string) error {
 	switch {
 	case strings.HasPrefix(r.from, "type:"):
 		typ := strings.TrimPrefix(r.from, "type:")
-		if strings.HasPrefix(typ, o.prefix+".") {
-			x.refuse(cause, f, "which is a method of the type %s, too", typ)
-			return nil
-		}
 		m, ok := x.Methods[typ]
 		if !ok {
 			m = ReplacedMethods{Names: map[string]bool{}, Sets: MethodSets{Old: methods(s, o.syms)}}
@@ -377,7 +372,7 @@ func (x *replacer) referrer(o *object, r ref, f, cause string) error {
 			x.Methods[typ] = m
 		}
 		for name, code := range methodCode(s, o.syms) {
-			if code == f {
+			if code[0] == f || code[1] == f {
 				m.Names[name] = true
 			}
 		}
@@ -476,8 +471,10 @@ func (x *replacer) declared(f string) bool {
 	return false
 }
 
-// methodCode returns the function of each method in the type descriptor s.
-func methodCode(s *obj.ObjSymbol, syms map[string]*obj.ObjSymbol) map[string]string {
+// methodCode returns the functions of each method in the type descriptor s: the
+// one an interface calls, with a pointer to the value, and the method itself. For
+// a pointer type they are the same.
+func methodCode(s *obj.ObjSymbol, syms map[string]*obj.ObjSymbol) map[string][2]string {
 	pkg := ""
 	at := map[int]string{} // by offset
 	for _, r := range s.Reloc {
@@ -486,11 +483,11 @@ func methodCode(s *obj.ObjSymbol, syms map[string]*obj.ObjSymbol) map[string]str
 			pkg = strings.TrimSuffix(p, ".")
 		}
 	}
-	out := map[string]string{}
+	out := map[string][2]string{}
 	for _, r := range s.Reloc {
-		// An internal/abi.Method: the name, its type, and the function twice.
+		// An internal/abi.Method: the name, its type, and the two functions.
 		if name := at[r.Offset-8]; r.Type == reloctype.R_METHODOFF && strings.HasPrefix(name, namedata) {
-			out[methodName(syms[name], pkg)] = r.SymName
+			out[methodName(syms[name], pkg)] = [2]string{r.SymName, at[r.Offset+4]}
 		}
 	}
 	return out
@@ -533,7 +530,7 @@ func (r *Replaced) leave(o, n *side, prefix string, closures map[string]string, 
 			if _, inner := o.tree.parent[f]; !inner {
 				closures[f] = f
 			}
-			if b := closures[f]; n.syms[b] != nil && !isInit(b, prefix) {
+			if b := closures[f]; n.syms[b] != nil && !isInit(b, prefix) && !r.has(b) {
 				changed[b] = true
 			}
 		}

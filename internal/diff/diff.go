@@ -49,9 +49,18 @@ type Gone map[string]Decl
 // Decl is what has to stay the same about a declaration for the running code
 // and new code to share it.
 type Decl struct {
-	Kind    string // "func", "var", "type" or "dict"
+	Kind    string // "func", "var", "type", "dict" or "methods" (a type of which only those count)
 	Layout  string `json:",omitempty"` // a variable's type and size
-	Content string `json:",omitempty"` // hash of the initial value, the type, the dictionary or the code
+	Content string `json:",omitempty"` // hash of the initial value, the type without its methods, the dictionary or the code
+	// Methods and Code are the methods of a type and their functions.
+	Methods Methods              `json:",omitempty"`
+	Code    map[string][2]string `json:",omitempty"`
+}
+
+func (d *Decl) methods(s *obj.ObjSymbol, syms map[string]*obj.ObjSymbol) {
+	if m := methods(s, syms); len(m) > 0 {
+		d.Methods, d.Code = m, methodCode(s, syms)
+	}
 }
 
 // declOf describes the symbol name, if it is one of those kinds.
@@ -69,8 +78,15 @@ func declOf(x *hasher, prefix, name string) (Decl, bool) {
 	case strings.HasPrefix(name, "type:"+prefix+"."):
 		// The hash covers what the descriptor points to as well: swapping two
 		// fields of the same type, or changing a field from *A to *B, leaves
-		// its bytes alone and changes only its relocations.
+		// its bytes alone and changes only its relocations. Not the methods:
+		// methodSets compares those.
 		d.Kind = "type"
+		d.methods(s, x.syms)
+		s = withoutMethods(s)
+	case hasMethodSet(name) && !s.IsInterface():
+		d.Kind = "methods"
+		d.methods(s, x.syms)
+		return d, true
 	case isGlobal(name, prefix):
 		d.Kind, d.Layout = "var", fmt.Sprintf("%s %d", s.Type, s.Size)
 	default:
@@ -116,8 +132,11 @@ type Result struct {
 	// did not keep their name: to another number, or nowhere (""), when no
 	// closure of the new code can take over from one that already exists.
 	Closures map[string]string
-	// Methods has the types whose method set changed, by name, except named
-	// types that are not pointers: those are in Warnings.
+	// Wrappers are the existing methods that the compiler makes, for a type that
+	// gets them from an embedded field or from the type it points to, and whose
+	// code changed: patch these too.
+	Wrappers []string
+	// Methods has the types whose method set changed, by name.
 	Methods map[string]MethodSets
 	// Kept are the functions with such closures that can outlive the call
 	// that made them: those keep their old code.
@@ -148,7 +167,7 @@ type Result struct {
 
 // Nothing reports whether there is nothing to patch.
 func (r *Result) Nothing() bool {
-	return len(r.Changed) == 0 && len(r.Closures) == 0 && len(r.Values) == 0
+	return len(r.Changed)+len(r.Wrappers)+len(r.Closures)+len(r.Values) == 0
 }
 
 // Objects compares two objects of package pkgPath ("main" for a main package).
@@ -201,11 +220,14 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		}
 		if d.Kind == "func" {
 			// Not closures: Closures says what becomes of those.
-			if _, own := oldFP[name]; !own || o.tree.root(name) != name {
+			switch _, own := oldFP[name]; {
+			case own && o.tree.root(name) != name, !own && !isWrapper(name, prefix):
 				continue
-			}
-			if !replaced.has(name) {
+			case replaced.has(name):
+			case own:
 				d.Content = o.code(name)
+			default:
+				d.Content = fmt.Sprintf("%x", oldHash.symbol(oldSyms[name]))
 			}
 		}
 		res.Gone[name] = d
@@ -287,7 +309,22 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	}
 	slices.Sort(res.Kept)
 	replaced.leave(o, n, prefix, pairs, res, changed)
-	res.Past = past(o, n, pairs)
+	for name, s := range newSyms {
+		if _, own := newFP[name]; own || !symkind.IsText(s.Kind) || !isWrapper(name, prefix) || replaced.has(name) {
+			continue
+		}
+		code := newHash.symbol(s)
+		if old := oldSyms[name]; old == nil {
+			if was, had := oldObj.Gone[name]; !had || was.Content == fmt.Sprintf("%x", code) {
+				continue
+			}
+		} else if oldHash.symbol(old) == code {
+			continue
+		}
+		res.Wrappers = append(res.Wrappers, name)
+	}
+	slices.Sort(res.Wrappers)
+	res.Past = past(o, n, pairs, res.Wrappers)
 	res.Behind = replaced.behind(o, n, pairs)
 	for name := range changed {
 		res.Changed = append(res.Changed, name)
@@ -295,7 +332,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	slices.Sort(res.Changed)
 	slices.Sort(res.Added)
 
-	res.Methods = methodSets(oldSyms, newSyms, func(name string) bool { return strings.HasPrefix(name, "type:"+prefix+".") })
+	res.Methods = methodSets(oldSyms, newSyms, oldObj.Gone)
 	for typ, sets := range res.Methods {
 		for name, t := range sets.Old {
 			if elem, ok := strings.CutPrefix(typ, "*"); ok && res.Methods[elem].Old[name] != "" {
@@ -407,6 +444,15 @@ func union(a, b map[string][32]byte) map[string]bool {
 		out[k] = true
 	}
 	return out
+}
+
+// isWrapper reports whether name, a function that fingerprints leaves out, is a
+// method the compiler makes that can change while its name stays: it calls
+// that of an embedded field, and another one if the type gets a method of its
+// own. Those that Go 1.28 shares between types (pkg..embed...) are named after
+// what they call.
+func isWrapper(name, prefix string) bool {
+	return !strings.HasPrefix(name, "type:") && !strings.HasPrefix(name, prefix+"..")
 }
 
 // funcData reports whether name is data the compiler attaches to a function

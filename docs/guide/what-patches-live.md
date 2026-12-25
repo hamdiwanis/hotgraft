@@ -14,7 +14,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New functions, including one called from another package in the same save | <span class="chip live">live</span> |
 | Editing a function an earlier patch added | <span class="chip live">live</span> |
 | Using a type in a new way: printing it, passing it as an interface, calling a method that nothing called before | <span class="chip live">live</span> |
-| New methods with a pointer receiver, unless [something looks for them](#methods-and-interfaces) | <span class="chip live">live</span> |
+| New methods, unless [something looks for them](#methods-and-interfaces) | <span class="chip live">live</span> |
 | A function's or method's signature, with every caller updated in the same save, unless [something else could call the old one](#signatures) | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
@@ -24,11 +24,10 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Functions that call assembly functions | <span class="chip live">live</span> |
 | Functions deleted and put back, changed or not | <span class="chip live">live</span> |
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
-| The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface or has a value receiver | <span class="chip restart">restart</span> |
+| The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface | <span class="chip restart">restart</span> |
 | A function that now keeps a pointer it only looked at before, if [a loop that is running passes it a variable on its stack](#pointers-to-the-stack) | <span class="chip restart">restart</span> |
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
-| A method with a pointer receiver that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
-| New methods with a value receiver (they change the type's method set) | <span class="chip restart">restart</span> |
+| A method that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
 | New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
@@ -182,8 +181,9 @@ Code that calls a new method directly finds it. Code that asks a value for its m
 
 - The type now implements an interface that any package of the program knows, or no longer does. hgo names it: `method set changed: *store.Item now implements fmt.Stringer`. It can be one that a later save adds.
 - An exported method is new or gone, and the program has code that looks methods up by name: `text/template`, `html/template`, `net/rpc` or a use of `reflect`. In such a program a new helper method stays live if it is unexported.
+- With Go 1.28, a type gets a method of its own in place of one from an embedded field, or loses it, and either of the two above can find it: `promoted method changed: store.(*Item).Close, which is a method of io.Closer`. Before Go 1.28 that patches live.
 
-A method that none of this applies to is live, and so is any method of a type whose values never get into an interface.
+A method that none of this applies to is live, and so is any method of a type whose values never get into an interface. It makes no difference whether the receiver is a pointer.
 
 ## Signatures
 
@@ -200,7 +200,7 @@ Code compiled against one signature can't call a body built for another. So this
 - A function that calls it doesn't return: `main`, or a goroutine with a loop. hgo waits half a second for the callers to return. A loop that calls it through another function is no problem.
 - `init` or the initial value of a global calls it. That only runs at startup.
 - It is a method that belongs to an interface which any package of the program knows (`Close() error` and `io.Closer`), or an exported one in a program that looks methods up by name, as templates do.
-- It is a method with a value receiver, or one that a struct type gets by embedding a pointer (`struct{ *T }`).
+- It is a method whose receiver was a pointer and no longer is, or the reverse.
 - It is a generic function, or a method of a generic type.
 - It made closures that exist, and the new ones [capture something else](#closures).
 

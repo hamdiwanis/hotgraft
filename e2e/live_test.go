@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"fmt"
+	goversion "go/version"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -114,6 +116,93 @@ func TestMethodSets(t *testing.T) {
 	s = startOne(t, prog(imports, "show()", show("{{.N}}")))
 	step(t, s, "helper no template can use", prog(imports, "show(), p.(*T).half()", half+show("{{.N}}")), Patched, "3 <nil> 1")
 	step(t, s, "method for a template", prog(imports, "show()", half+total+show("{{.Total}}")), Restart, "9 <nil>")
+}
+
+// TestValueMethods is TestMethodSets for methods with a value receiver. They are
+// in the method set of the type itself, and of those that embed it.
+func TestValueMethods(t *testing.T) {
+	prog := func(value, decls string) map[string]string {
+		return map[string]string{"main.go": serve("", value, "type T struct{ N int }\n\ntype S struct{ T }\n\nvar p, q any = T{3}, S{T{4}}\n\n"+decls)}
+	}
+	const (
+		double = "func (t T) Double() int { return 2 * t.N }\n"
+		times  = "func (t T) Double(n int) int { return 2 * t.N * n }\n"
+		half   = "func (t T) Half() int { return t.N / 2 }\n"
+		is     = "func is(x any) bool { _, ok := x.(interface{ Double(int) int }); return ok }\n"
+	)
+	s := startOne(t, prog("p, q, p.(T).Double()", double))
+	step(t, s, "helper", prog("p, q, p.(T).Half(), q.(S).Half()", double+half), Patched, "{3} {{4}} 1 2")
+	step(t, s, "another signature", prog("p, q, p.(T).Double(5), q.(S).Double(5)", times), Patched, "{3} {{4}} 30 40")
+	step(t, s, "removed", prog("p, q", ""), Patched, "{3} {{4}}")
+	step(t, s, "back, with an interface", prog("is(p), is(q)", times+is), Restart, "true true")
+	step(t, s, "String", prog("p, q", "func (t T) String() string { return \"T!\" }\n"), Restart, "T! T!")
+	for _, want := range []string{
+		"signature changed: main.T.Double, which is a method of interface { Double(int) int }",
+		"method set changed: main.T now implements fmt.Stringer",
+	} {
+		if !strings.Contains(s.Log(), want) {
+			t.Errorf("hgo did not say %q", want)
+		}
+	}
+}
+
+// TestPromotedMethods gives a type its own method in place of one that it has
+// from an embedded field, and takes it away. Interfaces and method expressions
+// have to find the one that counts.
+func TestPromotedMethods(t *testing.T) {
+	version, err := exec.Command(goBin(), "env", "GOVERSION").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict := Patched
+	if v, _, _ := strings.Cut(string(version), "rc"); goversion.Compare(strings.TrimSpace(v), "go1.28") >= 0 {
+		// A type shares the wrapper for the method with others: there is no
+		// function to redirect.
+		verdict = Restart
+	}
+	for _, recv := range []string{"", "*"} {
+		t.Run("receiver "+recv+"S", func(t *testing.T) {
+			prog := func(n, own string) map[string]string {
+				return map[string]string{"main.go": serve("", n+", call(a), call(b), b.(*S).F(), (*S).F(b.(*S))", `type T struct{ n int }
+
+func (t `+recv+`T) F() int { return t.n }
+
+type S struct{ T }
+
+var a, b any = S{T{1}}, &S{T{2}}
+
+type caller interface{ F() int }
+
+func call(x any) int {
+	if c, ok := x.(caller); ok {
+		return c.F()
+	}
+	return 0
+}
+
+`+own)}
+			}
+			with, without, why := "100 100 100 100", "1 2 2 2", "promoted method changed: main.S.F, which is a method of main.caller"
+			if recv != "" {
+				with, without, why = "0 100 100 100", "0 2 2 2", strings.Replace(why, "S.F", "(*S).F", 1)
+			}
+			own := "func (s " + recv + "S) F() int { return 100 }\n"
+			s := startOne(t, prog("0", ""))
+			for i, src := range []string{own, "", own} {
+				save(t, s, prog(fmt.Sprint(i), src))
+				if v, detail := s.Verdict(); v != verdict || v == Restart && !strings.Contains(s.Log(), why) {
+					t.Fatalf("save %d: %s %s, want %s (if restart, because of %q)", i, v, detail, verdict, why)
+				}
+				want := with
+				if src == "" {
+					want = without
+				}
+				if got := s.Body("/"); got != fmt.Sprintln(i, want) {
+					t.Fatalf("save %d: the page is %q, want %q", i, got, fmt.Sprintln(i, want))
+				}
+			}
+		})
+	}
 }
 
 // TestFarPool has large variables between the program's code and the code pool:

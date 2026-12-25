@@ -48,7 +48,8 @@ func joined(a, b []string) []string {
 }
 
 // calls returns the functions that name calls or refers to, also through the
-// wrappers the compiler makes. If into is not nil, those that the closures it
+// wrappers the compiler makes, and those: one for a method of an embedded field
+// makes way for the type's own (Result.Wrappers). If into is not nil, those that the closures it
 // approves call count too.
 func (s *side) calls(name string, into func(closure string) bool) []string {
 	seen := map[string]bool{}
@@ -66,7 +67,7 @@ func (s *side) calls(name string, into func(closure string) bool) []string {
 				continue
 			}
 			_, own := s.fp[f]
-			if !here || own && s.wrapper(f) == "" {
+			if !own || s.wrapper(f) == "" {
 				out = append(out, f)
 			}
 			_, closure := s.tree.parent[f]
@@ -265,6 +266,9 @@ func Escapes(rs []*Result, remains ...Remains) []Escape {
 	find := func(f string) (*Leak, bool) {
 		for _, r := range rs {
 			now := r.now(f)
+			if slices.Contains(r.Wrappers, now) {
+				return nil, true // it calls another function
+			}
 			if _, here := r.new.fp[now]; here && touched[now] {
 				if leak, ok := r.escapes(f, now); ok {
 					return leak, true

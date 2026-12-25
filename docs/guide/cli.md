@@ -99,6 +99,7 @@ Restart reasons:
 | `overlay changed: F` | The file given with `-overlay` was edited. |
 | `new variable with a value from -ldflags -X: V` | The save is the first to use a variable that `-X` sets. Only the linker can give it the value. |
 | `method set changed: T ...` | A method makes the type implement an interface, or its removal ends that, or code can look it up by name. The line says which. See [Methods and interfaces](what-patches-live.md#methods-and-interfaces). |
+| `promoted method changed: F, ...` | A type got a method of its own in place of one from an embedded field, or lost it, and something could still find the old one. Only with Go 1.28. See [Methods and interfaces](what-patches-live.md#methods-and-interfaces). |
 | `import removed: P` | An `import _` is gone. What the `init` of the package did can't be undone. |
 | `new global set by init: V` | A new global whose value is computed at startup. |
 | `... uses cgo, which cannot be patched` | The package uses cgo. |

@@ -45,11 +45,17 @@ func (t typeMethods) clone() typeMethods {
 func (t typeMethods) add(sets ...diff.Methods) {
 	for _, m := range sets {
 		for name, typ := range m {
-			if t.types[name] == nil {
-				t.types[name] = map[string]bool{}
-			}
-			t.types[name][typ] = true
+			t.addTypes(map[string]map[string]bool{name: {typ: true}})
 		}
+	}
+}
+
+func (t typeMethods) addTypes(all map[string]map[string]bool) {
+	for name, types := range all {
+		if t.types[name] == nil {
+			t.types[name] = map[string]bool{}
+		}
+		maps.Copy(t.types[name], types)
 	}
 }
 
@@ -135,13 +141,15 @@ func (s *signatures) check(r *diff.Replaced, sets *methodSets, k known, edits []
 			}
 		}
 	}
-	for _, typ := range slices.Sorted(maps.Keys(s.next)) {
+	reached := map[string]string{} // by type
+	for typ := range s.next {
 		m := s.next[typ].clone()
-		m.add(sets.types[typ].Now, sets.types[typ].Seen)
+		m.addTypes(sets.types[typ].Had)
 		if f, w := code.reaches(typ, m); w != "" {
-			why = append(why, signatureChanged(f, w))
+			reached[typ] = signatureChanged(f, w)
 		}
 	}
+	why = append(why, perType(reached)...)
 	if len(why) > 0 {
 		return needsRestart(why...)
 	}

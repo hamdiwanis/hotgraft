@@ -55,7 +55,7 @@ The diff also decides when **not** to patch:
 
 - a changed function or method signature, if something could still call the old version. Signatures are compared on the source, with the names of packages replaced by their import paths. See [Changed signatures](signatures.md);
 - a type alias that stands for something else now;
-- a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts;
+- a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts. Its methods are compared on their own, see below;
 - types declared inside functions whose number changed: their symbols are named by it (`main.row·2`), and hashes of the names are compiled into type switches;
 - a global whose type changed, or its initial value if init code computes it, or a new global set by init code;
 - a name that was a function and is now a variable, or the reverse;
@@ -66,6 +66,10 @@ The diff also decides when **not** to patch:
 Those need a restart, and `hgo run` does it. It builds the new program to another file, since the old one runs until that is done, and the agent, a debugger and Windows need its file. Then it stops the old one and puts the new file in its place. From the first step of the build on, what hgo knows is about the new program. So if the build fails, it doesn't patch the old one any more, and tries the restart again with the next save.
 
 **Method sets** are decided with the agent's help. The process keeps its type descriptors: a patch can't add a method to one, because the descriptor has 32-bit offsets into the binary, and libraries such as `encoding/json` remember what they once found out about a type. So when the methods of a type differ, hgo asks the agent which ones the process's descriptor has. If it has none for the type, the patch brings the new one. Otherwise hgo reads the interface types in the archives of all packages of the program (0.1 to 0.3 s for a web server, once per run, and only then) and restarts if the type implements one of them with the old methods but not with the new, or the reverse. It also restarts for an exported method if the process has a function that the compiler marked as looking up methods by name. It keeps comparing at later saves, since those can bring an interface that a method added earlier makes the type implement.
+
+This is enough because nothing else calls what a descriptor has for a method. (`NumMethod` of the reflect package still gives the old number.) The compiler puts them at its end, behind everything that says how a value is laid out, so a type that differs only there has the same values as before. hgo compares the descriptor without that part, and the methods of the type, of the pointer to it and of every type that embeds one of them. A type that a save removes keeps its descriptor in the process, so its methods are remembered in case it comes back. So is every signature that a method has had: one that was gone and comes back with another is treated like a [changed signature](signatures.md).
+
+**Promoted methods** can become another function without a change to the method set. If `S` embeds `T` and gets an `F` of its own, `S` had an `F` before, of the same type. What the descriptor has for it is a small wrapper that the compiler made, `main.(*S).F`, which called `T`'s. The new one calls `S`'s and has the same name, so it is patched like a function whose body changed, and everything that has the old one gets there. Since Go 1.28, types that embed `T` at the same place share one wrapper for pointers, named after `T`'s method. It has to stay as it is for the others. So there the entry in the descriptor is out of date, and hgo restarts if an interface or a lookup by name can reach it.
 
 ## 4. Load into the process
 

@@ -499,7 +499,7 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 				// The others may use its code, which is all new.
 				req.Archives = append(req.Archives, proto.Archive{Path: res.Object, PkgPath: res.PkgPath})
 			case !e.quiet() || len(e.d.Added) > 0:
-				req.Packages = append(req.Packages, proto.Package{Object: res.Object, PkgPath: res.PkgPath, Funcs: e.d.Changed, Closures: e.d.Closures, Values: valuesOf(e.d), Init: e.c.init})
+				req.Packages = append(req.Packages, proto.Package{Object: res.Object, PkgPath: res.PkgPath, Funcs: slices.Concat(e.d.Changed, e.d.Wrappers), Closures: e.d.Closures, Values: valuesOf(e.d), Init: e.c.init})
 				req.Patched = append(req.Patched, e.c.names(e.d)...)
 				req.PatchedVars = append(req.PatchedVars, varsOf(e.d)...)
 			}
@@ -552,6 +552,9 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 func (c *compiled) names(d *diff.Result) []string {
 	if len(d.Changed) > 0 || len(d.Values) > 0 {
 		return d.Changed
+	}
+	if len(d.Wrappers) > 0 {
+		return d.Wrappers
 	}
 	var names []string
 	for _, pkg := range c.init {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,6 +72,75 @@ func TestLookedUp(t *testing.T) {
 	}
 }
 
+// The process keeps the descriptor that it has of a type: what counts is what is
+// in there, however many saves ago that was.
+func TestStaleMethods(t *testing.T) {
+	const str, num = "func() string", "func() int"
+	f := func(typ string) diff.Methods { return diff.Methods{"F": typ} }
+	stringer, inter := map[string]diff.Methods{"app.Str": f(str)}, map[string]diff.Methods{"app.Int": f(num)}
+	none := diff.Methods{}
+	for _, tc := range []struct {
+		name  string
+		saves []diff.MethodSets
+		code  map[string]diff.Methods
+		want  string
+	}{
+		{"new", []diff.MethodSets{{Old: none, New: f(num)}}, inter, "method set changed: main.S now implements app.Int"},
+		{"new, without the interface", []diff.MethodSets{{Old: none, New: f(num)}}, stringer, ""},
+		{"gone and back", []diff.MethodSets{{Old: f(str), New: none}, {Old: none, New: f(str)}}, stringer, ""},
+		{"back with another signature", []diff.MethodSets{{Old: f(str), New: none}, {Old: none, New: f(num)}},
+			inter, "signature changed: main.S.F, which is a method of app.Int"},
+		{"the interface it had", []diff.MethodSets{{Old: f(str), New: none}, {Old: none, New: f(num)}},
+			stringer, "signature changed: main.S.F, which is a method of app.Str"},
+		{"and gone again", []diff.MethodSets{{Old: f(str), New: none}, {Old: none, New: f(num)}, {Old: f(num), New: none}},
+			stringer, "signature changed: main.S.F, which is a method of app.Str"},
+		{"and no interface", []diff.MethodSets{{Old: f(str), New: none}, {Old: none, New: f(num)}}, nil, ""},
+		{"another function", []diff.MethodSets{{Old: f(num), New: f(num), Moved: []string{"F"}}, {Old: f(num), New: diff.Methods{"F": num, "G": num}}},
+			inter, "promoted method changed: main.S.F, which is a method of app.Int"},
+	} {
+		var m, late methodSets
+		for i, s := range tc.saves {
+			m.add(map[string]diff.MethodSets{"main.S": s})
+			late.add(map[string]diff.MethodSets{"main.S": s})
+			if i == len(tc.saves)-1 {
+				late.came(nil)
+			}
+		}
+		read := func() (*dynamicCode, error) { return &dynamicCode{interfaces: tc.code, all: true}, nil }
+		has := func(methods diff.Methods) []string { return slices.Collect(maps.Keys(methods)) }
+		if got, _ := m.types["main.S"].stale("main.S", has(tc.saves[0].Old), read); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+		// A type that only comes to the process now is up to date.
+		s := late.types["main.S"]
+		if got, _ := s.stale("main.S", has(s.Now), read); got != "" {
+			t.Errorf("%s, for a type the process did not have: %q", tc.name, got)
+		}
+	}
+}
+
+func TestPerType(t *testing.T) {
+	got := perType(map[string]string{
+		"*main.T": "method set changed: *main.T now implements fmt.Stringer",
+		"main.T":  "method set changed: main.T now implements fmt.Stringer",
+		"*main.S": "signature changed: main.(*S).F, which is a method of io.Closer",
+		"main.S":  "signature changed: main.S.F, which is a method of io.Closer",
+		"*main.U": "method set changed: *main.U now implements io.Writer",
+		"main.U":  "method set changed: main.U now implements fmt.Stringer",
+		"*main.V": "method set changed: *main.V now implements fmt.Stringer",
+	})
+	want := []string{
+		"method set changed: *main.U now implements io.Writer",
+		"method set changed: *main.V now implements fmt.Stringer",
+		"signature changed: main.S.F, which is a method of io.Closer",
+		"method set changed: main.T now implements fmt.Stringer",
+		"method set changed: main.U now implements fmt.Stringer",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestInterfaces(t *testing.T) {
 	for in, want := range map[string]string{
 		"runtime.stringer": "runtime.stringer",
@@ -101,10 +171,10 @@ func TestMethodSetsWith(t *testing.T) {
 	var none methodSets
 	first := none.with(change(diff.Methods{}, str))
 	second := first.with(change(str, name))
-	if len(none.types) != 0 || !maps.Equal(first.types["main.T"].Now, str) || !maps.Equal(first.types["main.T"].Seen, str) {
+	if len(none.types) != 0 || !maps.Equal(first.types["main.T"].Now, str) || len(first.types["main.T"].Had) != 1 {
 		t.Errorf("a later save changed what was there: %v, %v", none, first)
 	}
-	if got := second.types["main.T"]; !maps.Equal(got.Now, name) || len(got.Seen) != 2 {
+	if got := second.types["main.T"]; !maps.Equal(got.Now, name) || len(got.Had) != 2 {
 		t.Errorf("got %v", got)
 	}
 }

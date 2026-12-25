@@ -2,6 +2,7 @@ package diff
 
 import (
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
@@ -77,8 +78,8 @@ func (p *Past) call(caller string, funcs map[string]bool) {
 }
 
 // past returns what the code of o refers to that n does not have. closures is as
-// in Replaced.leave.
-func past(o, n *side, closures map[string]string) *Past {
+// in Replaced.leave, and wrappers is Result.Wrappers.
+func past(o, n *side, closures map[string]string, wrappers []string) *Past {
 	p := newPast()
 	for name, s := range o.syms {
 		now := n.syms[name]
@@ -88,7 +89,7 @@ func past(o, n *side, closures map[string]string) *Past {
 				continue
 			}
 			for _, f := range methodCode(s, o.syms) {
-				p.Values[f] = true
+				p.Values[f[0]], p.Values[f[1]] = true, true
 			}
 		case !symkind.IsText(s.Kind):
 			// Also if the new code has it: it is easier than to compare.
@@ -97,7 +98,7 @@ func past(o, n *side, closures map[string]string) *Past {
 					p.Values[r.SymName] = true
 				}
 			}
-		case now != nil && o.fp[name] == n.fp[name]:
+		case now != nil && o.fp[name] == n.fp[name] && !slices.Contains(wrappers, name):
 		default:
 			p.replaced(o, name, s, closures)
 		}

@@ -28,8 +28,11 @@ type methodSets struct {
 
 // methodSet is the method set of a type.
 type methodSet struct {
-	Now  diff.Methods // in the newest code
-	Seen diff.Methods // all it has had
+	Now diff.Methods // in the newest code
+	// Had has the types of all the methods that it has had, by name. A method
+	// can have several, also because it was gone in between.
+	Had   map[string]map[string]bool
+	Moved map[string]bool // those that became another function (diff.MethodSets)
 }
 
 // with returns the method sets with those that edits change. m stays as it is.
@@ -44,10 +47,14 @@ func (m methodSets) with(edits []edit) methodSets {
 // add records the method sets that a save changes.
 func (m *methodSets) add(changes map[string]diff.MethodSets) {
 	for typ, c := range changes {
-		s := methodSet{Now: c.New, Seen: diff.Methods{}}
-		maps.Copy(s.Seen, m.types[typ].Seen)
-		maps.Copy(s.Seen, c.Old)
-		maps.Copy(s.Seen, c.New)
+		s := methodSet{Now: c.New, Had: map[string]map[string]bool{}, Moved: map[string]bool{}}
+		maps.Copy(s.Moved, m.types[typ].Moved)
+		for _, name := range c.Moved {
+			s.Moved[name] = true
+		}
+		had := typeMethods{types: s.Had}
+		had.addTypes(m.types[typ].Had)
+		had.add(c.Old, c.New)
 		if m.types == nil {
 			m.types = map[string]methodSet{}
 		}
@@ -91,51 +98,104 @@ func (m *methodSets) check(k known) error {
 	for typ := range m.types {
 		symbols = append(symbols, "type:"+typ)
 	}
-	// A type the process does not have comes with the patch, as it is now.
 	found, err := k.find(symbols)
 	if err != nil {
 		return err
 	}
-	var code *dynamicCode
-	var why []string
-	for _, symbol := range slices.Sorted(maps.Keys(found)) {
+	m.came(found)
+	code := sync.OnceValues(func() (*dynamicCode, error) { return m.read(k) })
+	why := map[string]string{} // by type
+	for symbol, has := range found {
 		typ := strings.TrimPrefix(symbol, "type:")
-		s, was := m.types[typ], diff.Methods{}
-		gained, lost := diff.Methods{}, diff.Methods{}
-		for _, name := range found[symbol] {
-			was[name] = s.Seen[name]
-			if _, ok := s.Now[name]; !ok {
-				lost[name] = was[name]
-			}
-		}
-		for name, t := range s.Now {
-			if _, ok := was[name]; !ok {
-				gained[name] = t
-			}
-		}
-		if len(gained)+len(lost) == 0 {
-			continue
-		}
-		if code == nil {
-			if code, err = m.read(k); err != nil {
-				return err
-			}
-		}
-		w := code.implements(was, s.Now)
-		if w == "" {
-			w = code.lookedUp("has a new method", gained)
-		}
-		if w == "" {
-			w = code.lookedUp("lost the method", lost)
+		w, err := m.types[typ].stale(typ, has, code)
+		if err != nil {
+			return err
 		}
 		if w != "" {
-			why = append(why, "method set changed: "+shortType(typ)+" "+w)
+			why[typ] = w
 		}
 	}
 	if len(why) > 0 {
-		return needsRestart(why...)
+		return needsRestart(perType(why)...)
 	}
 	return nil
+}
+
+// came forgets what the types were like that are not in found: the process does
+// not have them, and they come with a patch, as they are then.
+func (m *methodSets) came(found map[string][]string) {
+	for typ, s := range maps.Clone(m.types) {
+		if _, ok := found["type:"+typ]; !ok {
+			delete(m.types, typ)
+			m.add(map[string]diff.MethodSets{typ: {New: s.Now}})
+		}
+	}
+}
+
+// stale tells why the descriptor that the process has for the type does not do
+// with the newest code, if so. has are the methods in it.
+func (s methodSet) stale(typ string, has []string, read func() (*dynamicCode, error)) (string, error) {
+	was, gained, lost := diff.Methods{}, diff.Methods{}, diff.Methods{}
+	moved, retyped := map[string]bool{}, map[string]bool{}
+	for _, name := range has {
+		now, ok := s.Now[name]
+		if was[name] = now; len(s.Had[name]) > 1 {
+			retyped[name] = true // it can be any of the types
+		} else {
+			for t := range s.Had[name] {
+				was[name] = t
+			}
+		}
+		if !ok {
+			lost[name] = was[name]
+		} else if s.Moved[name] {
+			moved[name] = true
+		}
+	}
+	for name, t := range s.Now {
+		if _, ok := was[name]; !ok {
+			gained[name] = t
+		}
+	}
+	if len(gained)+len(lost)+len(moved)+len(retyped) == 0 {
+		return "", nil
+	}
+	code, err := read()
+	if err != nil {
+		return "", err
+	}
+	w := code.implements(was, s.Now)
+	if w == "" {
+		w = code.lookedUp("has a new method", gained)
+	}
+	if w == "" {
+		w = code.lookedUp("lost the method", lost)
+	}
+	if w != "" {
+		return "method set changed: " + shortType(typ) + " " + w, nil
+	}
+	if f, w := code.reaches(typ, typeMethods{moved, s.Had}); w != "" {
+		return "promoted method changed: " + shortName(f) + ", " + w, nil
+	}
+	if f, w := code.reaches(typ, typeMethods{retyped, s.Had}); w != "" {
+		return signatureChanged(f, w), nil
+	}
+	return "", nil
+}
+
+// noPointer makes *main.T and main.(*T).F the same as main.T and main.T.F.
+var noPointer = strings.NewReplacer("(*", "", ")", "", "*", "")
+
+// perType sorts reasons that are by type. A pointer type also has the methods of
+// the type it points to: what is the matter with both is told once.
+func perType(why map[string]string) (all []string) {
+	for _, typ := range slices.Sorted(maps.Keys(why)) {
+		elem, pointer := strings.CutPrefix(typ, "*")
+		if !pointer || noPointer.Replace(why[typ]) != noPointer.Replace(why[elem]) {
+			all = append(all, why[typ])
+		}
+	}
+	return all
 }
 
 // dynamicCode is what the program can find methods by at run time.
