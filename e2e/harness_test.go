@@ -383,8 +383,12 @@ func writeAtomic(t *testing.T, path, data string) {
 }
 
 // restoreSources puts every .go file under dir back as it was when the test
-// ends, whatever happened.
+// ends, whatever happened. In the hotgraft checkout that is only for examples/,
+// which has no other changes (checkClean): someone may work on the rest.
 func restoreSources(t *testing.T, dir string) {
+	if dir == root {
+		dir = filepath.Join(root, "examples")
+	}
 	orig := map[string][]byte{}
 	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err == nil && d.IsDir() && (d.Name() == "node_modules" || d.Name() == ".git") {
