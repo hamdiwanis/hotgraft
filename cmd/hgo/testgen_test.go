@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsTest(t *testing.T) {
@@ -323,5 +325,30 @@ func TestOverlayGo(t *testing.T) {
 	}
 	if env := userEnv(&exec.Cmd{}); slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "GOROOT=") || kv == "GOTOOLCHAIN=local" }) {
 		t.Errorf("the user's program gets hgo's settings: %q", env)
+	}
+}
+
+// A file that comes while hgo lists what the external tests embed may not be in
+// the list, so hgo lists them again.
+func TestFindEmbedsMeanwhile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "testdata", "a.txt"), "a")
+	script := filepath.Join(t.TempDir(), "go")
+	write(t, script, "#!/bin/sh\nls testdata/*.txt\nsleep 0.05\necho b > testdata/b.txt\n")
+	if err := os.Chmod(script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := &testPackage{goBin: script, dir: dir, extDir: dir + "_test"}
+	for i := range 2 {
+		time.Sleep(30 * time.Millisecond)
+		if err := p.findEmbeds(); err != nil {
+			t.Fatal(err)
+		}
+		if now, _ := p.embedFolders(); len(p.embedded) != i+1 || (now == p.folders) != (i == 1) {
+			t.Errorf("list %d: %d files, and hgo is content: %v", i, len(p.embedded), now == p.folders)
+		}
 	}
 }

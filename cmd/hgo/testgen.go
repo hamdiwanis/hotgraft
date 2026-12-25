@@ -492,6 +492,7 @@ func renameMain(f *ast.File, fset *token.FileSet, src []byte) []byte {
 // findEmbeds finds the files that the external test package embeds. In its
 // folder, which only the overlay has, the patterns match nothing.
 func (p *testPackage) findEmbeds() error {
+	began := time.Now().Add(-10 * time.Millisecond) // the times of folders are behind
 	// Without -test the go command leaves the list empty.
 	out, err := goOutput(p.goBin, p.dir, nil, append(append([]string{"list", "-e", "-test"}, p.flags...), "-f",
 		fmt.Sprintf(`{{if eq .ImportPath %q}}{{join .XTestEmbedFiles "\n"}}{{end}}`, p.path), ".")...)
@@ -499,7 +500,13 @@ func (p *testPackage) findEmbeds() error {
 		return err
 	}
 	p.embedded = map[string]string{}
-	defer func() { p.folders = p.embedFolders() }()
+	defer func() {
+		var last time.Time
+		p.folders, last = p.embedFolders()
+		if !last.Before(began) && !last.After(time.Now()) {
+			p.folders = "" // a file that came meanwhile may be missing: list again
+		}
+	}()
 	for name := range strings.Lines(out) {
 		if name = filepath.FromSlash(strings.TrimSpace(name)); name != "" {
 			p.embedded[filepath.Join(p.extDir, name)] = filepath.Join(p.dir, name)
@@ -510,10 +517,10 @@ func (p *testPackage) findEmbeds() error {
 
 // embedFolders returns the state of the folders that have what the external
 // tests embed: the overlay shows the files one by one, so nothing else would
-// see that there is another.
-func (p *testPackage) embedFolders() string {
+// see that there is another. last is when the last one of them changed.
+func (p *testPackage) embedFolders() (state string, last time.Time) {
 	if p.embedded == nil {
-		return ""
+		return "", last
 	}
 	dirs := map[string]bool{p.dir: true}
 	for _, file := range p.embedded {
@@ -525,9 +532,12 @@ func (p *testPackage) embedFolders() string {
 	for _, d := range slices.Sorted(maps.Keys(dirs)) {
 		if fi, err := os.Stat(d); err == nil {
 			fmt.Fprintf(&sb, "%s:%d;", d, fi.ModTime().UnixNano())
+			if fi.ModTime().After(last) {
+				last = fi.ModTime()
+			}
 		}
 	}
-	return sb.String()
+	return sb.String(), last
 }
 
 // testFiles tells whether the test files of a folder changed, like watcher for
@@ -572,7 +582,8 @@ func (t *testFiles) changed(dir string, all bool) bool {
 // refresh generates the overlay anew if a test file changed, and shows it to
 // the watcher and to the go commands of a running program's build.
 func (p *testPackage) refresh(r *runner) error {
-	if !p.look.changed(p.dir, p.name == "main") && p.embedFolders() == p.folders {
+	folders, _ := p.embedFolders()
+	if !p.look.changed(p.dir, p.name == "main") && folders == p.folders {
 		return nil
 	}
 	before := p.replace
