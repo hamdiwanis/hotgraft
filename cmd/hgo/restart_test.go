@@ -123,12 +123,16 @@ func testInstall(t *testing.T, dir string) {
 		if err != nil || runtime.GOOS != "windows" && fi.Mode()&0o100 == 0 {
 			t.Errorf("%v, %v: want a program", fi, err)
 		}
+		_ = os.SameFile(fi, fi) // Windows looks up a file's number only when asked
 		if before != nil && os.SameFile(fi, before) {
 			t.Error("the old file was written over")
 		}
 		// Open, so that the system does not give its number to another file.
-		if f, err := os.Open(to); err == nil && runtime.GOOS != "windows" {
-			defer f.Close()
+		// On Windows an open file can't be replaced, and keeps nothing here.
+		if runtime.GOOS != "windows" {
+			if f, err := os.Open(to); err == nil {
+				defer f.Close()
+			}
 		}
 		before = fi
 	}
