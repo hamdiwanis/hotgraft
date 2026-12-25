@@ -93,6 +93,7 @@ inline_caller.go
 inline_callers.go
 maymorestack.go
 reflectmethodcheckptr.go
+simd/bug3.go
 
 == new all: -race is not supported
 fixedbugs/issue20780b.go
