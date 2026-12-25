@@ -38,6 +38,8 @@ test('what the status bar says', () => {
     'compile error', 'compile error', 'building ./cmd/server', 'watching ./cmd/server']);
   const many = e('patched', { functions: ['a.A', 'a.B', 'a.C', 'a.D'], duration_ms: 4.26, kept_closures: ['a.B'] });
   assert.equal(status(after(watching, many)).text, 'patched a.A, a.B +2 more · 4.3 ms');
+  const limits = e('patched', { functions: [], variables: ['example.com/app/store.limits'], duration_ms: 4, kept_closures: [] });
+  assert.equal(status(after(watching, limits)).text, 'patched store.limits · 4.0 ms');
   assert.ok(status(after(watching, e('error', { message: 'x'.repeat(500) }))).text.length <= 90);
 });
 

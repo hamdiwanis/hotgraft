@@ -171,3 +171,10 @@ Go 1.28 release candidate.
   the wrong operand.
 - `obj/defines.go`: the names that a compiled package defines for others with
   `go:linkname`, for `hgo` to find the archive that has a symbol.
+- `link/value.go`: `ReadObjFuncs` also takes `ValueOf(name)`, the initial value
+  of a variable the host has. It is loaded as data under that name, and
+  `CodeModule.Values` has its address. `CodeModule.Data` is the memory that values
+  of a module are in, and `HostData` that of the host. `HostTypes` finds the
+  types and itabs that a value refers to.
+- `link/ld.go`: a module may have data only. `buildModule` indexed an empty
+  table of functions.

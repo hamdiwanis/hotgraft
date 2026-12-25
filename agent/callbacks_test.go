@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hamdiwanis/hotgraft/internal/onpatch"
 	"github.com/hamdiwanis/hotgraft/internal/testprog"
 	"github.com/hamdiwanis/hotgraft/reload"
 )
@@ -40,7 +41,7 @@ func TestCallbacks(t *testing.T) {
 	if resp := Apply(req); resp.OK {
 		t.Error("patched with an object that does not exist")
 	}
-	patched([]string{"main.c"})
+	patched(onpatch.Patch{Funcs: []string{"main.c"}})
 	if got := next(t, calls); got[1] != "main.c" {
 		t.Errorf("called after a patch that failed: %q", got)
 	}
@@ -55,12 +56,12 @@ func TestCallbacksFail(t *testing.T) {
 	defer reload.OnPatch(func(p reload.Patch) { p.Funcs[0] = "mine" })()
 	defer reload.OnPatch(func(p reload.Patch) { calls <- p.Funcs; <-hold })()
 	for range 2 {
-		patched([]string{"main.a"})
+		patched(onpatch.Patch{Funcs: []string{"main.a"}})
 		if got := next(t, calls); !slices.Equal(got, []string{"main.a"}) {
 			t.Errorf("called with %q", got)
 		}
-		patched([]string{"main.c", "main.b"})
-		patched([]string{"main.b", "main.d"})
+		patched(onpatch.Patch{Funcs: []string{"main.c", "main.b"}})
+		patched(onpatch.Patch{Funcs: []string{"main.b", "main.d"}})
 		hold <- true
 		if got := next(t, calls); !slices.Equal(got, []string{"main.b", "main.c", "main.d"}) {
 			t.Errorf("then with %q", got)

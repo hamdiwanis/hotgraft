@@ -71,20 +71,23 @@ func TestNested(t *testing.T) {
 	for _, depth := range []int{1, 4, 9, 40} {
 		was := compile(t, dir, "a", src(nested(depth, "app v1"), nested(depth, "app v1")))
 		for _, tc := range []struct {
-			name, src string
-			changed   []string
-			warning   string
+			name, src       string
+			changed, values []string
 		}{
-			{"nothing", src(nested(depth, "app v1"), nested(depth, "app v1")), nil, ""},
-			{"function", src(nested(depth, "app v2"), nested(depth, "app v1")), []string{"main.show"}, ""},
-			{"variable", src(nested(depth, "app v1"), nested(depth, "app v2")), nil, "initial value changed (it only applies at startup): main.tree"},
+			{"nothing", src(nested(depth, "app v1"), nested(depth, "app v1")), nil, nil},
+			{"function", src(nested(depth, "app v2"), nested(depth, "app v1")), []string{"main.show"}, nil},
+			{"variable", src(nested(depth, "app v1"), nested(depth, "app v2")), nil, []string{"main.tree"}},
 		} {
 			res, err := Objects(was, compile(t, dir, "b", tc.src), "main")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(res.Changed, tc.changed) || strings.Join(res.Warnings, "; ") != tc.warning {
-				t.Errorf("%d deep, %s: changed %v, warnings %q", depth, tc.name, res.Changed, res.Warnings)
+			var values []string
+			for _, v := range res.Values {
+				values = append(values, v.Name)
+			}
+			if !slices.Equal(res.Changed, tc.changed) || !slices.Equal(values, tc.values) || len(res.Warnings) > 0 {
+				t.Errorf("%d deep, %s: changed %v, values %v, warnings %q", depth, tc.name, res.Changed, values, res.Warnings)
 			}
 		}
 	}
@@ -229,10 +232,10 @@ func TestWarnings(t *testing.T) {
 			"package main\n\nvar x int64\n\nfunc main() { println(x) }\n",
 			"package main\n\nvar x float64\n\nfunc main() { println(x) }\n",
 			"global changed type"},
-		{"global's initial value",
-			"package main\n\nvar greeting = \"hi\"\n\nfunc main() { println(greeting) }\n",
-			"package main\n\nvar greeting = \"hello\"\n\nfunc main() { println(greeting) }\n",
-			"initial value changed"},
+		{"global's initial value, now computed",
+			"package main\n\nvar greeting = \"hi\"\n\nfunc hello() string { return \"hello\" }\n\nfunc main() { println(greeting, hello()) }\n",
+			"package main\n\nvar greeting = hello()\n\nfunc hello() string { return \"hello\" }\n\nfunc main() { println(greeting, hello()) }\n",
+			"initialization changed (it only runs at startup): main.init"},
 		{"init body",
 			"package main\n\nvar n int\n\nfunc init() { n = 1 }\n\nfunc main() { println(n) }\n",
 			"package main\n\nvar n int\n\nfunc init() { n = 2 }\n\nfunc main() { println(n) }\n",

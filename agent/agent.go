@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader"
+	"github.com/hamdiwanis/hotgraft/internal/onpatch"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 	"github.com/hamdiwanis/hotgraft/internal/trampoline"
 )
@@ -78,11 +79,11 @@ func init() {
 }
 
 // Apply loads the requested functions and redirects the host's copies to
-// them, all at once: until then the program runs the old code alone, and if
-// anything fails before that, it goes on with it. The code of all packages is
-// one module, so they can use what is new in each other, whichever way, and
-// what several of them bring (an instance of a generic function, a type) is
-// there once.
+// them, and gives variables their new initial values, all at once: until then
+// the program runs the old code alone, and if anything fails before that, it
+// goes on with it. The code of all packages is one module, so they can use what
+// is new in each other, whichever way, and what several of them bring (an
+// instance of a generic function, a type) is there once.
 //
 // Loaded code is never unloaded: a goroutine may still be running it, or a
 // closure, method value or string may still point into it, and nothing short of
@@ -93,6 +94,8 @@ func Apply(req proto.Request) (resp proto.Response) {
 	t0 := time.Now()
 	// What the packages of the patch ask for, together.
 	var funcs, init []string
+	var asked []proto.Value
+	var literals []string // the symbol prefixes of the packages in asked
 	closures := map[string]string{}
 	news := fresh{funcs: map[string]bool{}, pkgs: map[string]string{}, archives: map[string]bool{}}
 	pkgs := req.All()
@@ -111,15 +114,19 @@ func Apply(req proto.Request) (resp proto.Response) {
 			}
 		}
 		init = append(init, p.Init...)
+		if len(p.Values) > 0 {
+			asked, literals = append(asked, p.Values...), append(literals, goloader.PathToPrefix(p.PkgPath))
+		}
 	}
 	defer func() {
 		resp.Micros, resp.Instance = time.Since(t0).Microseconds(), instance
 		if resp.OK {
-			patched(slices.DeleteFunc(req.Patched, func(f string) bool {
+			resp.Values = len(asked)
+			patched(onpatch.Patch{Funcs: slices.DeleteFunc(req.Patched, func(f string) bool {
 				// hgo can't tell whether an earlier patch had the package.
 				pkg, ok := strings.CutSuffix(f, ".init")
 				return ok && slices.Contains(init, pkg) && !slices.Contains(resp.Inited, pkg)
-			}))
+			}), Vars: req.PatchedVars})
 		}
 	}()
 	mu.Lock()
@@ -177,13 +184,16 @@ func Apply(req proto.Request) (resp proto.Response) {
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
 	callers, out := copiesOf(req.Leave), copiesOf(req.Left)
+	stays := func(f string) proto.Response {
+		resp = fail(fmt.Errorf("%s is still running, and calls the version of %s from before the patch", f, req.Leave[f]))
+		resp.NeedsRestart, resp.Running = true, f
+		return resp
+	}
 	loaded, away := renumber(closures)
 	live := func() proto.Response {
 		loadedFuncs, moved = loaded, away
 		if f := left(callers); f != "" {
-			resp = fail(fmt.Errorf("%s is still running, and calls the version of %s from before the patch", f, req.Leave[f]))
-			resp.NeedsRestart, resp.Running = true, f
-			return resp
+			return stays(f)
 		}
 		if len(callers) > 0 {
 			step("no goroutine is left in %d function(s) that called one with another signature", len(callers))
@@ -211,7 +221,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.Error = trampoline.ErrBreakpoint.Error()
 		return resp
 	}
-	if len(funcs) == 0 && len(init) == 0 {
+	values, err := prepareValues(asked)
+	if err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 {
 		return live()
 	}
 
@@ -223,7 +239,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			step("%d functions are not in the program", n-len(funcs))
 		}
 	}
-	if len(funcs) == 0 && len(init) == 0 {
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 {
 		return live()
 	}
 
@@ -256,12 +272,16 @@ func Apply(req proto.Request) (resp proto.Response) {
 		if pkg := news.owner(name); pkg != "" && !ran[pkg] {
 			ran[pkg] = true // it is in the program
 		}
-		if news.has(name) {
+		if news.has(name) || slices.ContainsFunc(literals, func(prefix string) bool { return isInitClosure(name, prefix) }) {
 			delete(symPtr, name)
 		}
 	}
 
-	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, funcs, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "")
+	load := slices.Clone(funcs)
+	for _, v := range values {
+		load = append(load, goloader.ValueOf(v.name))
+	}
+	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, load, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "")
 	if maps := (*goloader.LeftOutMaps)(nil); errors.As(err, &maps) {
 		resp = fail(err)
 		resp.NeedsRestart = true
@@ -292,15 +312,22 @@ func Apply(req proto.Request) (resp proto.Response) {
 			return resp
 		}
 	}
-	if len(needInit) > 0 && len(funcs) > 0 {
-		if old := oldCode(goloader.HostUses(linker, needInit), req.Affected, funcs, symPtr); len(old) > 0 {
+	if len(needInit) > 0 && len(load) > 0 {
+		uses := goloader.HostUses(linker, needInit)
+		old := oldCode(uses, req.Affected, funcs, symPtr)
+		for _, v := range values {
+			if slices.Contains(uses, v.name) {
+				old = append(old, v.name)
+			}
+		}
+		if len(old) > 0 {
 			resp = fail(fmt.Errorf("a new package starts with code that this save changes: %s", strings.Join(old, ", ")))
 			resp.NeedsRestart = true
 			return resp
 		}
 	}
 	step("read %d object(s) and %d archive(s)", len(pkgs), len(req.Archives))
-	if len(funcs) == 0 && len(needInit) == 0 {
+	if len(load) == 0 && len(needInit) == 0 {
 		return live()
 	}
 	if os.Getenv("HOTGRAFT_DEBUG") != "" {
@@ -352,8 +379,16 @@ func Apply(req proto.Request) (resp proto.Response) {
 			}
 		}
 	}
-	if len(needInit) > 0 {
+	recordVars := func() {
+		for name := range mod.Globals {
+			if _, ok := shared[name]; !ok {
+				given[name] = []*goloader.CodeModule{mod}
+			}
+		}
 		record(mod.Globals)
+	}
+	if len(needInit) > 0 {
+		recordVars()
 		record(mod.Types)
 	}
 	for name, addr := range mod.Syms {
@@ -378,10 +413,33 @@ func Apply(req proto.Request) (resp proto.Response) {
 			left = append(left, f)
 		}
 	}
-	// All of them or none, and in one moment.
-	patches, err := trampoline.RedirectAllLeft(jumps, entries(out), patience)
-	if in := (*trampoline.StillInError)(nil); errors.As(err, &in) {
+	var sets []trampoline.Value
+	for _, v := range values {
+		vs, err := v.place(mod)
+		if err != nil {
+			resp = fail(valueFailure(err))
+			resp.NeedsRestart = true
+			return resp
+		}
+		sets = append(sets, vs...)
+	}
+	// All of them or none, and in one moment. With values, it is one at which
+	// the callers are left already (signatures.go).
+	leave := maps.Clone(out)
+	if len(sets) > 0 {
+		maps.Copy(leave, callers)
+	}
+	patches, err := trampoline.RedirectAllLeft(jumps, entries(leave), patience, sets...)
+	in, ve := (*trampoline.StillInError)(nil), (*trampoline.ValueError)(nil)
+	switch {
+	case errors.As(err, &in) && out[in.Entry] == "":
+		return stays(callers[in.Entry])
+	case errors.As(err, &in):
 		resp = fail(errors.New(req.Left[out[in.Entry]]))
+		resp.NeedsRestart = true
+		return resp
+	case errors.As(err, &ve):
+		resp = fail(valueFailure(err))
 		resp.NeedsRestart = true
 		return resp
 	}
@@ -416,12 +474,16 @@ func Apply(req proto.Request) (resp proto.Response) {
 		record(mod.Types)
 		return resp
 	}
-	record(mod.Globals)
+	recordVars()
 	record(mod.Types)
 	for _, f := range funcs {
 		n := len(targets[f])
 		step("%s: %s (first of %d)", f, patches[0].Info(), n)
 		patches = patches[n:]
+	}
+	for _, v := range values {
+		v.record(mod)
+		step("%s: set to its new initial value", v.name)
 	}
 	return live()
 }

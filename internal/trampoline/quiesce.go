@@ -160,13 +160,17 @@ var scanG = func(gp unsafe.Pointer) {
 // all are done, or apply fails. Before each time it looks at the bytes to
 // replace, also at those of the writes that have to wait, and gives up if any
 // are not what they should be. It also gives up, with a StillInError, if a
-// goroutine is where write.left does not allow it: RedirectAllLeft waits for
-// that. Nothing in apply may allocate or enter the scheduler.
+// goroutine is where write.left or setting.left does not allow it:
+// RedirectAllLeft waits for that. Nothing in apply may allocate or enter the
+// scheduler.
+//
+// If there are values to set (values.go), it waits until everything can be
+// written in one stop, and writes them last: if apply fails, they stay.
 func whenQuiet(ws []*write, apply func() verdict) error {
 	scan.spans = spansOf(ws)
 	defer func() { scan.spans = nil }()
 	v, in := fine, uintptr(0)
-	left := slices.ContainsFunc(ws, func(w *write) bool { return w.left && !w.done })
+	left := setting.left || slices.ContainsFunc(ws, func(w *write) bool { return w.left && !w.done })
 	err := retry(func() bool {
 		stop := stopTheWorld(0)
 		for _, w := range ws {
@@ -196,12 +200,28 @@ func whenQuiet(ws []*write, apply func() verdict) error {
 				v = look(w.addr, w.want)
 			}
 		}
+		if setting.busy = false; len(setting.list) > 0 && v == fine {
+			if more || !settable() {
+				startTheWorld(stop)
+				return false
+			}
+			if !expected() {
+				startTheWorld(stop)
+				return true
+			}
+		}
 		if ready && v == fine {
 			v = apply()
+		}
+		if v == fine {
+			store()
 		}
 		startTheWorld(stop)
 		return v != fine || !more
 	})
+	if ve := valueError(err); ve != nil {
+		return ve
+	}
 	if err != nil {
 		return err
 	}

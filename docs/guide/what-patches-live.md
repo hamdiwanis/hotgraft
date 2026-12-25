@@ -19,6 +19,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
+| A global's initial value (`var limit = 10` to `20`, a row in a table of structs), if the program [has not changed the variable and nothing at startup used it](#new-initial-values) | <span class="chip live">live</span> |
 | Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
 | Functions that call assembly functions | <span class="chip live">live</span> |
 | Functions deleted and put back, changed or not | <span class="chip live">live</span> |
@@ -31,7 +32,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
 | New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
-| Changing a global's initial value (`var limit = 10` to `20`) | <span class="chip restart">restart</span> |
+| A global's initial value in [other cases](#new-initial-values), also if the old or the new one is computed | <span class="chip restart">restart</span> |
 | A function that becomes a variable, or the other way round | <span class="chip restart">restart</span> |
 | A generic function that uses its type parameters in a new way (a `map[string]T` it did not have before) | <span class="chip restart">restart</span> |
 | `init` functions and other package initialization code, including the entries of a global's map literal | <span class="chip restart">restart</span> |
@@ -69,7 +70,7 @@ Put the work of a long-running loop in a function, and edit that function.
 
 A package that a save imports for the first time is loaded, and its `init` runs at that moment, while the program is running. What it registers is there from then on: the next `sql.Open` or `image.Decode` finds the driver or format. Code that has run already doesn't run again, so a list of plugins that `main` made at startup stays as it was.
 
-The `init` runs just before the save's other changes take effect. If it calls code of your program that the same save changes, it could keep what the old code says, so hgo restarts: `a new package starts with code that this save changes: config.Get`. hgo finds such calls through functions and methods, but not those through an interface or a function value.
+The `init` runs just before the save's other changes take effect. If it calls code of your program that the same save changes, or uses a variable whose [initial value](#new-initial-values) it changes, it could keep what the old one says, so hgo restarts: `a new package starts with code that this save changes: config.Get`. hgo finds such calls through functions and methods, but not those through an interface or a function value.
 
 The `init` of a package doesn't run backwards. Removing `import _ "x"` restarts the program. Removing a named import doesn't, although a package can register something as well: run [`hgo restart`](cli.md#hgo-restart) if that matters.
 
@@ -94,7 +95,35 @@ func matcher() *regexp.Regexp {
 
 A global that is there but was never used restarts too, on its first use, if it points to something computed at startup (`var conf = &Config{Port: port()}`): it was left out of the program.
 
-The running program holds each global's current value, so changing the initial value of an existing global (`var limit = 10` to `var limit = 20`) can't take effect in it. It only applies at startup, so it restarts. The same goes for `init` functions and other package initialization code: it already ran, and a patch can't run it again. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package.
+`init` functions and other package initialization code already ran, and a patch can't run them again, so changing them restarts. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package.
+
+### New initial values
+
+```go
+var limits = []Limit{
+	{Path: "/search", PerMinute: 30},
+	{Path: "/upload", PerMinute: 5},   // edit, add or remove rows
+}
+```
+
+When you change the initial value of a global that the program has, the program gets the new one, as if it had started with it:
+
+```console
+hgo ✓ patched main.limits · 38ms
+```
+
+That works for values the compiler can lay out before the program runs: numbers, strings, structs, arrays and slices of such values, pointers to them, and functions in them. It restarts instead if
+
+- **the program changed the variable**, or anything the value contains, such as one element of a slice. The new value would undo that.
+- **startup used it.** What an `init` function or the initial value of another global made of the old value would stay as it was. hgo looks at all the code that startup may call, in every package that can use the variable, and restarts if any of it does so.
+- **the value is computed**, by a function call for example. Maps are too: the program fills them when it starts.
+- **the variable changes its type.**
+- **it gets shorter while in use.** A loop over a slice by index would run past the new end. If a slice or a string in the value gets shorter, a pointer `nil`, or an interface holds another type, no function that uses the variable may be running, and no code may have a pointer to it (`&limits`, or a variable that is a pointer itself). Neither may code use it that can run although it is gone from the source: a function you deleted, or a closure that [keeps its old code](#closures).
+- **code has a pointer to an element of a slice** in the value (`&limits[i]`), and that slice changes. It gets a new array, and the pointer would stay with the old one.
+
+Code that has a pointer to the variable, or to an object in it, sees the new values too: with `var store = &Store{Limit: 10}`, the server that `main` made with `NewServer(store)` gets the new limit. A slice whose elements change gets a new array, so code that copied a slice, a string or a number out of the variable keeps what it copied: a router built in `main` from a table of routes still has the old routes. That is the same as with a function that `main` called once, and [`reload.OnPatch`](#what-was-made-at-startup) helps with both. A function in the middle of its work can see the old value first and then the new one, as if another goroutine had assigned it.
+
+A variable that gets its value from `-ldflags "-X main.version=..."` keeps that, whatever the source says, as in a fresh build.
 
 ## What was made at startup
 
@@ -115,7 +144,7 @@ func main() {
 `go get github.com/hamdiwanis/hotgraft` adds the module. You can leave the call in: in a normal build nothing calls the function, and the package brings in nothing of hgo's agent. Under `hgo run`, hgo uses the package it carries, whatever version `go.mod` names, also with a `vendor` folder or a workspace.
 
 - The functions are called one after another, in a goroutine that is none of the program's, so share what they make through a lock or an atomic value. Saves that are patched while they run are reported together in one more call.
-- `Patch.Funcs` has the patched functions by full name (`main.newRouter`).
+- `Patch.Funcs` has the patched functions by full name (`main.newRouter`), and `Patch.Vars` the variables that got a new value (`main.limits`).
 - They can be edited like other code, and are called for that save with their new body. If one panics, the panic is printed and the program carries on.
 - `OnPatch` returns a function that removes the registration, for one that belongs to a request or a connection.
 - They are not called at startup or after a restart, when the program makes everything anyway.
@@ -172,7 +201,7 @@ If a caller isn't updated, it is a compile error, and the program keeps running.
 
 When a package's API changes (constants, types, the types of variables, signatures, the bodies of generic functions), hgo recompiles the program's packages that import it and patches them too. A save that touches several packages is applied all together or not at all: every changed package compiles first. If one doesn't compile, nothing is patched, and the packages of that save are tried again with the next one.
 
-The program gets the new code of all packages in one step. All of it is loaded first, while the program runs on, and then every changed function is switched in the same moment, with all goroutines stopped. Once any new function has run, no call reaches an old one any more. If something goes wrong before that, the program goes on with the old code as if nothing had happened.
+The program gets the new code of all packages in one step. All of it is loaded first, while the program runs on, and then every changed function is switched and every variable set in the same moment, with all goroutines stopped. Once any new function has run, no call reaches an old one any more. If something goes wrong before that, the program goes on with the old code as if nothing had happened.
 
 What you save while hgo is still compiling becomes part of the same patch. You see neither a mix of the two saves nor an error message about code that you have put right already.
 

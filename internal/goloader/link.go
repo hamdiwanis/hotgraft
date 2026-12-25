@@ -117,3 +117,17 @@ func HostType(name string) uintptr { return link.HostType(name) }
 // escapes some characters, such as a dot in the last element ("yaml%2ev3").
 // A hotgraft addition.
 func PathToPrefix(pkgPath string) string { return obj.PathToPrefix(pkgPath) }
+
+// ValueOf is a hotgraft addition; see link.ValueOf.
+func ValueOf(name string) string { return link.ValueOf(name) }
+
+// HostTypes is a hotgraft addition; see link.HostTypes.
+func HostTypes(symPtr map[string]uintptr) func(name string) uintptr { return link.HostTypes(symPtr) }
+
+// HostData is a hotgraft addition; see link.HostData.
+func HostData(symPtr map[string]uintptr) ([][2]uintptr, error) { return link.HostData(symPtr) }
+
+// Data is a hotgraft addition; see link.CodeModule.Data.
+func (codeModule *CodeModule) Data() (start, end uintptr) {
+	return (*link.CodeModule)(codeModule).Data()
+}

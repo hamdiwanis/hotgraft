@@ -19,10 +19,10 @@ import (
 
 // Request asks the agent to patch the program: all of it, or nothing.
 //
-// A patch of one package has it in Object, PkgPath, Funcs, Closures and Init.
-// One of several has them in Packages (see Request.All). The agent loads all of
-// their code first, so that one can use what is new in another, and then
-// redirects all functions at once.
+// A patch of one package has it in Object, PkgPath, Funcs, Closures, Values and
+// Init. One of several has them in Packages (see Request.All). The agent loads
+// all of their code first, so that one can use what is new in another, and then
+// redirects all functions and sets all variables at once.
 type Request struct {
 	Object  string   `json:"object"`
 	PkgPath string   `json:"pkg_path"`
@@ -41,6 +41,9 @@ type Request struct {
 	// version, at the moment the patch takes effect. If one stays, the patch is
 	// not made, and Response.Error is what the map has for the function.
 	Left map[string]string `json:"left,omitempty"`
+	// Values are package-level variables to give the initial value that they
+	// have in Object (values.go). See Response.Values.
+	Values []Value `json:"values,omitempty"`
 	// Init lists packages that Object imports and the program may not have.
 	// Those that are new to it are loaded and initialized even if no function
 	// needs them: import _ "x" is there for what the init of x does.
@@ -71,6 +74,8 @@ type Request struct {
 	// (-ldflags -X). One that the program does not have needs a restart: a
 	// patch would bring it without that value.
 	Linked []string `json:"linked,omitempty"`
+	// PatchedVars are the variables that they set, likewise.
+	PatchedVars []string `json:"patched_vars,omitempty"`
 	// Instance is Response.Instance of the earlier patches, if there were
 	// any. A program that is another one by now refuses the request.
 	Instance string `json:"instance,omitempty"`
@@ -89,6 +94,7 @@ type Package struct {
 	PkgPath  string            `json:"pkg_path"`
 	Funcs    []string          `json:"funcs"`
 	Closures map[string]string `json:"closures,omitempty"`
+	Values   []Value           `json:"values,omitempty"`
 	Init     []string          `json:"init,omitempty"`
 }
 
@@ -97,7 +103,7 @@ func (r Request) All() []Package {
 	if r.PkgPath == "" {
 		return r.Packages
 	}
-	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Init}}, r.Packages...)
+	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Values, r.Init}}, r.Packages...)
 }
 
 // View is a change of the agent's list of files with debug information.
@@ -134,8 +140,11 @@ type Response struct {
 	NeedsRestart bool     `json:"needs_restart,omitempty"`
 	Running      string   `json:"running,omitempty"` // see Request.Leave
 	Inited       []string `json:"inited,omitempty"`  // packages this patch initialized
-	Steps        []string `json:"steps,omitempty"`
-	Micros       int64    `json:"micros"`
+	// Values is the number of variables in the request that have their new
+	// value now. An agent older than Request.Values leaves it out.
+	Values int      `json:"values,omitempty"`
+	Steps  []string `json:"steps,omitempty"`
+	Micros int64    `json:"micros"`
 	// Found answers Request.Find. For a type ("type:*main.T") it has the names
 	// of the methods. Unexported ones follow the symbol prefix of their package
 	// ("example.com/app.run").

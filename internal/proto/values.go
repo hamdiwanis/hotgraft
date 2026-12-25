@@ -1,0 +1,40 @@
+package proto
+
+// Value is a variable whose initial value changed. The compiler laid out the
+// value before and after, so no code has to run to make it.
+type Value struct {
+	Name string `json:"name"` // of the symbol
+	// Old is the value the program was given last, as the memory it takes:
+	// the variable first, then the data the compiler made for it that it
+	// points to, directly or not. A variable that no longer holds this was
+	// changed by the program, and stays as it is.
+	Old []Block `json:"old"`
+	// Shrinks means that a string or a slice gets shorter, or that something
+	// goes away. Code that checked the old value and then uses the variable
+	// again would panic, so no function that refers to it may be under way.
+	Shrinks bool `json:"shrinks,omitempty"`
+}
+
+// Block is a piece of memory. The pointers in it are zero in Data and listed
+// in Refs.
+type Block struct {
+	Data []byte `json:"data"`
+	Refs []Ref  `json:"refs,omitempty"`
+}
+
+// Ref is a pointer in a Block, at offset Off. It points to one of:
+type Ref struct {
+	Off   int `json:"off"`
+	Block int `json:"block,omitempty"` // another block of the value, by index, plus Add
+	// Keep is for a pointer to a Block that the new value has too, with an
+	// object of the same type, or a slice's array with the same elements. The
+	// pointer stays, and the object gets its new contents, so that code which
+	// has the pointer sees them as well.
+	Keep bool `json:"keep,omitempty"`
+	// Same is for a pointer to Keep whose Block does not change, nor anything
+	// it points to: there is nothing to write.
+	Same bool   `json:"same,omitempty"`
+	Func string `json:"func,omitempty"` // a function value without captured variables
+	Sym  string `json:"sym,omitempty"`  // a variable, a type or the like, plus Add
+	Add  int    `json:"add,omitempty"`
+}

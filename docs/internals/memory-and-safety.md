@@ -32,7 +32,26 @@ The Go garbage collector doesn't track memory outside its heap, so proving all t
 - If the program file on disk is no longer the running program, or has no symbol table, the agent refuses to patch instead of resolving symbols to wrong addresses.
 - Patched code is registered with the runtime before any jump points to it, so the GC and stack unwinder know about it before it can run.
 
-The tests check this under load: 20,000 redirects while 8 goroutines call the function and the GC runs constantly, 40 consecutive patches of a hot function, 2,000 redirects of a frameless leaf function while goroutines spin on it, and hundreds of redirects between versions that use different arguments. See [Testing](../project/testing.md).
+The tests check this under load: 20,000 redirects while 8 goroutines call the function and the GC runs constantly, 40 consecutive patches of a hot function, 2,000 redirects of a frameless leaf function while goroutines spin on it, hundreds of redirects between versions that use different arguments, and hundreds of new values for a string and a slice that goroutines read in a loop. See [Testing](../project/testing.md).
+
+## Writing a variable
+
+A variable that gets a new [initial value](../guide/what-patches-live.md#new-initial-values) is written as plain memory while the world is stopped, in the same stop as the jumps of the save and after the last of them. If a jump could not be written, no variable is touched. Before the first jump, the agent has to know of every variable of the save, in all its packages, that the program did not change it, that no goroutine is halfway through reading it, and that the garbage collector finds everything afterwards.
+
+**The program did not change it.** With the world stopped, the agent compares the variable, and all the compiler-made data it reaches, with the old value: the one in the binary, or the one of the last patch. The addresses of objects that are written in place are found this way as well, and count as part of the variable in what follows. It follows a pointer only into data of the binary or of the module that this value came from, so whatever the program may have put there is never followed. If anything differs, the program restarts.
+
+**No goroutine has half of it.** A string is a pointer and a length, which code loads one after the other. At a call, a goroutine has either loaded all of them or none: the compiler ties each load to a state of memory, and a call makes a new one. So only a goroutine that was stopped between two arbitrary instructions can have half, that is, one that the runtime preempted asynchronously, or one in a system call. To load the other half it needs the variable's address:
+
+- The function it stopped in names the variable. Then the address is in its code, in an instruction relative to the program counter on amd64, or in an `ADRP` and the instruction after it on arm64. The agent reads the code of that function.
+- Or it was given a pointer, which its code doesn't show. Then the address is in a register or in its stack frame. Asynchronous preemption saves the registers on the goroutine's stack, so the agent looks through the stack for an address in the variable.
+
+If either is so, the agent starts the world and tries again, for at least a second, and then restarts the program. Functions further up the stack stopped at a call, so they don't matter. (On arm64 a debugger's breakpoint can hide the instruction, so a function with one counts as if it named every variable.) The runtime and `reflect` are never preempted asynchronously, but the runtime's map code can stop at a call while it hashes or compares a key it has the address of; goroutines in it are treated like the others.
+
+**No code relies on more than there is.** A loop over a slice by index that has checked its length would run past the end of a shorter one. That would be a panic that a fresh build doesn't have. If something in the value gets shorter, a pointer becomes `nil` or an interface gets another type, no goroutine may be in a function that names the variable, however far up the stack, and `hgo` restarts if the source takes a pointer to the variable, or if it is in an object that the variable only points to. A plain number that such a loop uses as its bound is not recognised; it is the same as a constant in a function body that is patched while a caller goes on with the old one.
+
+**No old code starts later that the value isn't made for.** Whoever calls a function with a jump gets the new version, which fits the new values. Three kinds of old code have no jump. A function whose signature changed is only reached by its callers, so the values are written in a stop in which no goroutine is in one of those ([how](signatures.md#how-hgo-checks-it)). Functions that are gone from the source, and closures that keep their old code, may be called at any time by whoever has them. hgo remembers which variables they name, over all patches, and restarts if one of those gets shorter.
+
+**The garbage collector** is stopped as well, also in the middle of marking. The write needs no write barrier, because nothing the variable pointed to or points to now lives in the heap alone: it is data of the binary or of a module, and modules are never freed.
 
 ## The agent's socket
 

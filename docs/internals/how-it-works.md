@@ -49,13 +49,15 @@ What is left then is old code: calls that began before the patch, and closures a
 
 **Deleted declarations** stay in the process, so hgo remembers them: one that comes back is compared with what the process has, not with the last save.
 
+**Initial values** that the compiler laid out in the object can be set in the running program, so for a variable whose value differs the diff describes the old one: the bytes of the variable and of the data the compiler made for it (`pkg..stmp_0`, string constants), and what each pointer in them leads to. Whether that is safe depends on other code. What startup made of the old value would stay, so `hgo` follows the relocations from every init function of the package and of those that import it, through functions, function values, tables and the methods of types that become interfaces. If that reaches the variable, or data of its new value that init code fills in, it restarts. This is judged on the code as it is now, not as it was when the program started.
+
 The diff also decides when **not** to patch:
 
 - a changed function or method signature, if something could still call the old version. Signatures are compared on the source, with the names of packages replaced by their import paths. See [Changed signatures](signatures.md);
 - a type alias that stands for something else now;
 - a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts;
 - types declared inside functions whose number changed: their symbols are named by it (`main.row·2`), and hashes of the names are compiled into type switches;
-- a global whose type or initial value changed, or a new global set by init code;
+- a global whose type changed, or its initial value if init code computes it, or a new global set by init code;
 - a name that was a function and is now a variable, or the reverse;
 - a generic function whose dictionary (the types its body needs, passed by its callers) changed;
 - changed `init` functions or package initialization code, which only run at startup (closures they create are patched as usual);
@@ -67,7 +69,7 @@ Those need a restart, and `hgo run` does it. It builds the new program to anothe
 
 ## 4. Load into the process
 
-A save is one request, however many packages it changes. For each package it names the object, the functions to patch and the closures' new names. The agent links the changed functions of all of them into the running process, as one module, with a modified copy of [goloader](https://github.com/pkujhd/goloader):
+A save is one request, however many packages it changes. For each package it names the object, the functions to patch, the variables to set and the closures' new names. The agent links the changed functions of all of them into the running process, as one module, with a modified copy of [goloader](https://github.com/pkujhd/goloader):
 
 - **The program's symbols come from its file.** The agent reads the symbol table once, at the first patch (on Linux from `/proc/self/exe`, the running image itself). It first checks a sample of functions against the running image: a file rebuilt since the program started, or one without a symbol table, is refused with a request to restart.
 - **Symbols resolve to the program's own copies.** A patched function that reads a global, calls a helper or allocates a type uses exactly the program's global, helper and type, so state is shared.
@@ -78,6 +80,7 @@ A save is one request, however many packages it changes. For each package it nam
 - **New code is registered with the runtime** as an extra module, with its function table, stack maps and GC data. Stack traces, panics and `recover`, profilers and the garbage collector all work in patched code.
 - **What a patch adds is remembered.** A global, type descriptor or itab created by a patch keeps one copy; later patches link to it instead of creating it again, so state carries on and a type stays one type to the runtime. A function a patch added can be patched again, and later patches of other packages can call it.
 - **A changed signature makes another function.** It takes over the name, and the old one is not redirected. The agent waits until no goroutine is in old code that calls it. See [Changed signatures](signatures.md).
+- **New initial values are loaded as data.** The agent adds the value to the patch's module under a name of its own, and copies it into the variable together with the redirects. An object that the variable points to (`&Config{...}`) gets its new contents where it is, since code may have copied the pointer. A slice with the same elements as before keeps its array for the same reason. One that changed gets a new array, so that a loop over it doesn't get rows of both, and `hgo` restarts if the source takes the address of an element. Strings and new arrays stay in the module.
 - **All or nothing.** Until the redirect, nothing that runs knows of the new code, and the agent keeps no record of it. Whatever fails before, in any of the packages, leaves the program as it was. A loader panic is caught and reported, and the agent asks for a restart.
 - **One thing does run before the redirect:** the `init` of packages that are new to the program. Its calls into the patched functions get the new ones, since they are linked together. But a function that isn't patched itself runs in its only copy, which calls the old ones until the redirect. So the agent follows the references from the `init` code. If it gets to a function of the program in a package that the save changes, or in one that imports such a package, or to a type with a patched method, it asks for a restart instead. If the redirect fails after an `init` ran, it does so too.
 
@@ -106,7 +109,9 @@ Goroutines already **inside** the old function finish on the old code, which sta
 
 If hgo found [old code that must not go on](#_3-find-what-changed), the agent waits up to half a second for a stop in which no goroutine has a frame of it, in any version from before the patch, and writes the jumps in that same stop. If there is none, it writes nothing, and hgo restarts the program. It can't be left to a look at the stacks afterwards, as for [changed signatures](signatures.md): the old code would pass its variables to the new function until then. Nor could the callers be redirected first and the function later, since their new code would run with the old function for a while, a mixture that no version of the source ever was.
 
-After the redirect, the agent calls the functions the program registered with [`reload.OnPatch`](../guide/what-patches-live.md#what-was-made-at-startup), in a goroutine of their own. `reload` and the agent only share a list of functions (`internal/onpatch`), so the package brings nothing of the loader into a normal build.
+Variables that get a new initial value are written in the same stop of the world, after the jumps: a variable and the code that uses it change together, in all packages of the save. If a jump can't be written, no variable is, and the other way round, the agent looks at all variables before it writes the first jump. [Memory and safety](memory-and-safety.md#writing-a-variable) says when that is safe; if it isn't, the program restarts and nothing was written. Callers of a function whose signature changed count as old code that must not go on if there are variables to set.
+
+After that, the agent calls the functions the program registered with [`reload.OnPatch`](../guide/what-patches-live.md#what-was-made-at-startup), in a goroutine of their own. `reload` and the agent only share a list of functions (`internal/onpatch`), so the package brings nothing of the loader into a normal build.
 
 ### Breakpoints
 

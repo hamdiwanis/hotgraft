@@ -71,6 +71,9 @@ type CodeModule struct {
 	// Filled is a hotgraft addition: types of the program have methods in
 	// this module now (see methods.go).
 	Filled bool
+	// Values holds the initial values of variables of the host (a hotgraft
+	// addition, see ValueOf), by the variable's name.
+	Values    map[string]uintptr
 	module    *moduledata
 }
 
@@ -464,7 +467,9 @@ func (linker *Linker) addSymbolMap(symPtr map[string]uintptr, codeModule *CodeMo
 			symbolMap[name] = symPtr[name]
 		} else {
 			symbolMap[name] = uintptr(sym.Offset + segment.dataBase)
-			if isGlobalVar(sym) {
+			if v, ok := strings.CutSuffix(sym.Name, valueSuffix); ok {
+				codeModule.Values[v] = symbolMap[name]
+			} else if isGlobalVar(sym) {
 				codeModule.Globals[sym.Name] = symbolMap[name]
 			} else if isTypelink(sym) || isItabName(sym.Name) {
 				codeModule.Types[sym.Name] = symbolMap[name]
@@ -559,9 +564,12 @@ func (linker *Linker) buildModule(codeModule *CodeModule, symbolMap, symPtr map[
 			}
 		}
 	}
-	length := len(funcBucket) * FindFuncBucketSize
-	append2Slice(&module.pclntable, uintptr(unsafe.Pointer(&funcBucket[0])), length)
-	module.findfunctab = (uintptr)(unsafe.Pointer(&module.pclntable[len(module.pclntable)-length]))
+	// hotgraft: a module may have data only, and then no PC is in it.
+	if len(funcBucket) > 0 {
+		length := len(funcBucket) * FindFuncBucketSize
+		append2Slice(&module.pclntable, uintptr(unsafe.Pointer(&funcBucket[0])), length)
+		module.findfunctab = (uintptr)(unsafe.Pointer(&module.pclntable[len(module.pclntable)-length]))
+	}
 
 	if err = linker.addgcdata(codeModule, symbolMap); err != nil {
 		return err
@@ -613,6 +621,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 		Syms:    make(map[string]uintptr),
 		Globals: make(map[string]uintptr),
 		Types:   make(map[string]uintptr),
+		Values:  make(map[string]uintptr),
 		module: &moduledata{typemap: nil},
 	}
 

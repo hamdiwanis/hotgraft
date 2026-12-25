@@ -19,6 +19,8 @@ type Patch struct {
 	// Funcs are the patched functions of all packages, sorted, by full name:
 	// main.render, example.com/app/store.(*DB).Get.
 	Funcs []string
+	// Vars are the package-level variables that got a new initial value.
+	Vars []string
 }
 
 // OnPatch registers f to be called after each save that is patched into the
@@ -37,5 +39,5 @@ type Patch struct {
 // function that does not run again, such as main, it registers nothing until
 // the program restarts.
 func OnPatch(f func(Patch)) (remove func()) {
-	return onpatch.Add(func(funcs []string) { f(Patch{Funcs: funcs}) })
+	return onpatch.Add(func(p onpatch.Patch) { f(Patch(p)) })
 }

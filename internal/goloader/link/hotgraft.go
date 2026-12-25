@@ -25,6 +25,8 @@ var ranTask = initTask{state: 2}
 // The caller must remove the named functions from symPtr first, otherwise
 // they would resolve to the host's old bodies.
 //
+// funcs may also name initial values of variables (ValueOf).
+//
 // extra are more compiled packages (archive path, package path) whose code
 // may be used for symbols neither the object nor the host has. Only what is
 // reached from funcs is loaded. needInit lists the extra packages that code
@@ -61,6 +63,7 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	bytearrayAlign(&linker.NoPtrData, constants.PtrSize)
 	linker.NoPtrTypeData = append(linker.NoPtrTypeData, make([]byte, constants.PtrSize)...)
 	for _, name := range funcs {
+		linker.addValue(name)
 		if _, ok := linker.ObjSymbolMap[name]; !ok {
 			return nil, nil, fmt.Errorf("goloader: %s not found in %s", name, file)
 		}

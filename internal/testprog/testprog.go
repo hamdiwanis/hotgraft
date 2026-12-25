@@ -309,3 +309,173 @@ func Chans(v any) any {
 
 // Method returns a value of a func type that only reflect knows here.
 func Method(v any) any { return reflect.ValueOf(v).Method(0).Interface() }
+
+// Weight is like Money: the program has the type, but not its method.
+type Weight struct{ Grams int }
+
+func (w Weight) String() string { return fmt.Sprint(w.Grams, "g") }
+
+type Parcel struct{ Weight Weight }
+
+func NewParcel() *Parcel { return &Parcel{Weight{1}} }
+
+// Rule has a pointer of every kind that the compiler can lay out.
+type Rule struct {
+	Name  string
+	Max   int
+	Tags  []string
+	Next  *Rule
+	Check func(int) bool
+	Any   any
+	Shape Shape
+}
+
+// These get other initial values.
+var (
+	limit  = 10
+	ratio  = 0.5
+	unset  int
+	title  = "hello"
+	names  = []string{"a", "b", "c"}
+	grid   = [3]int{1, 2, 3}
+	first  = &grid[0]
+	raw    = []byte("bytes")
+	config = Rule{Name: "config", Max: 3}
+	rules  = []Rule{
+		{Name: "x", Max: 1, Tags: []string{"t"}, Next: &Rule{Name: "in"}, Check: Small, Any: 5, Shape: Square{2}},
+		{Name: "y", Check: func(n int) bool { return n > 7 }, Any: "str"},
+	}
+)
+
+func Small(n int) bool { return n < 5 }
+
+func (r Rule) String() string {
+	s := fmt.Sprintf("%v:%v:%v:%v:", r.Name, r.Max, r.Tags, r.Any)
+	if r.Next != nil {
+		s += "(" + r.Next.String() + ")"
+	}
+	if r.Check != nil {
+		s += fmt.Sprintf("%v%v%v", r.Check(1), r.Check(6), r.Check(8))
+	}
+	if r.Shape != nil {
+		s += fmt.Sprint(r.Shape.Area())
+	}
+	return s
+}
+
+// Vars describes the variables above.
+func Vars() string {
+	return fmt.Sprint(limit, " ", ratio, " ", unset, " ", title, " ", names, " ", grid, " ", *first, " ", string(raw), " ", config, " ", rules)
+}
+
+// Change changes one of the variables and returns a function that changes it
+// back.
+func Change(what string) (back func()) {
+	r := rules[0]
+	switch what {
+	case "limit":
+		limit++
+		return func() { limit-- }
+	case "element":
+		names[1] = "B"
+		return func() { names[1] = "b" }
+	case "append":
+		n := names
+		names = append(names, "d")
+		return func() { names = n }
+	case "shorter":
+		n := names
+		names = names[:2]
+		return func() { names = n }
+	case "copy":
+		n := names
+		names = append([]string(nil), names...)
+		return func() { names = n }
+	case "nested element":
+		rules[0].Tags[0] = "T"
+		return func() { rules[0].Tags[0] = "t" }
+	case "nested pointer":
+		next := *r.Next
+		rules[0].Next = &next
+	case "pointee":
+		r.Next.Max = 1
+		return func() { r.Next.Max = 0 }
+	case "function":
+		rules[0].Check = func(int) bool { return r.Max == 1 }
+	case "interface":
+		rules[0].Any = 6
+	case "nil":
+		all := rules
+		rules = nil
+		return func() { rules = all }
+	}
+	return func() { rules[0] = r }
+}
+
+// Torn reads two variables again and again, as fast as it can, and reports
+// whether it ever got half of one. Every string is as long as its first byte
+// says, and has nothing else in it, and so is every slice.
+func Torn(n int) string {
+	for range n {
+		if s := word; len(s) != int(s[0]-'a') || s[len(s)-1] != s[0] {
+			return fmt.Sprintf("string of %d: %q", len(s), s[:1])
+		}
+		if s := lens; len(s) != s[0] || cap(s) != s[0] || s[len(s)-1] != s[0] {
+			return fmt.Sprintf("slice of %d, cap %d: %d", len(s), cap(s), s[0])
+		}
+	}
+	return ""
+}
+
+var (
+	word = "b"
+	lens = []int{1}
+)
+
+// Spin takes about as long as Torn does, without the variables.
+func Spin(n int) (sum int) {
+	for i := range n * 4 {
+		sum += i ^ n
+	}
+	return sum
+}
+
+// Heap puts pointers to the heap in what the variables point to. ok reports
+// whether that is still what they hold, and takes them out again.
+func Heap() (ok func() bool) {
+	made := func(b byte) string {
+		s := make([]byte, 100)
+		for i := range s {
+			s[i] = b
+		}
+		return string(s)
+	}
+	name, r := names[1], rules[0]
+	names[1], rules[0].Next = made('n'), &Rule{Name: made('r'), Tags: []string{made('t')}}
+	return func() bool {
+		next := rules[0].Next
+		good := names[1] == made('n') && next.Name == made('r') && next.Tags[0] == made('t')
+		names[1], rules[0] = name, r
+		return good
+	}
+}
+
+// conf is an object that other code takes a pointer to.
+var conf = &Rule{Name: "conf", Max: 1, Tags: []string{"c"}, Next: &Rule{Name: "deep"}, Shape: &Box2{3}}
+
+type Box2 struct{ side float64 }
+
+func (b *Box2) Area() float64 { return b.side }
+
+func ConfTags() []string { return conf.Tags }
+
+// TakeConf returns a function that describes conf's object, the one after it
+// and its shape, by pointers from now, and then conf. change changes them all.
+func TakeConf() (show func() string, change func(by int)) {
+	c, n, b := conf, conf.Next, conf.Shape.(*Box2)
+	return func() string {
+			return fmt.Sprint(c.Name, c.Max, c.Tags, n.Name, n.Max, b.side) + " " + fmt.Sprint(conf.Name, conf.Max, conf.Tags, conf.Next.Name, conf.Next.Max, conf.Shape.Area())
+		}, func(by int) {
+			c.Max, n.Max, b.side = c.Max+by, n.Max+by, b.side+float64(by)
+		}
+}

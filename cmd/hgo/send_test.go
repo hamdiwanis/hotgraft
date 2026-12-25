@@ -74,11 +74,12 @@ func TestApplySave(t *testing.T) {
 		s := &session{pid: pid, instance: &instance, builder: builder, base: obj + ".base"}
 		return edit{&compiled{s: s, res: &build.Result{PkgPath: name, ImportPath: name, Object: obj}, init: init}, &d}
 	}
-	a, b := pkg("app/a", diff.Result{Changed: []string{"app/a.F", "gen.G[int]"}}), pkg("app/b", diff.Result{Changed: []string{"app/b.Broken", "gen.G[int]"}}, "driver", "known")
+	limit := diff.Value{Value: proto.Value{Name: "app/a.limit", Old: []proto.Block{{Data: make([]byte, 8)}}}}
+	a, b := pkg("app/a", diff.Result{Changed: []string{"app/a.F", "gen.G[int]"}, Values: []diff.Value{limit}}), pkg("app/b", diff.Result{Changed: []string{"app/b.Broken", "gen.G[int]"}}, "driver", "known")
 	same, more, added := pkg("app/same", diff.Result{}), pkg("app/more", diff.Result{Added: []string{"app/more.F"}}), pkg("app/new", diff.Result{})
 	added.c.s.added = true
 	edits := []edit{added, same, more, a, b}
-	_, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
+	_, _, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
 	var bp *breakpointError
 	if !errors.As(err, &bp) || !slices.Equal(bp.funcs, answer.Breakpoints) || errors.Is(err, errNeedsRestart) {
 		t.Errorf("got %v", err)
@@ -100,22 +101,30 @@ func TestApplySave(t *testing.T) {
 		t.Error("the refused save counts as live")
 	}
 
+	// An agent that doesn't know Values says nothing of them.
 	answer = proto.Response{OK: true, Instance: "x", Inited: []string{"driver"}}
-	patched, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
-	if want := []string{"app/a.F", "app/b.Broken", "gen.G[int]"}; err != nil || !slices.Equal(patched, want) {
-		t.Errorf("patched %q, %v, want %q", patched, err, want)
+	if _, _, err := apply(edits, []string{"app/a", "app/b", "main"}, nil); !errors.Is(err, errNeedsRestart) || !strings.Contains(err.Error(), "older version") || a.c.s.importPath != "" || instance != "" {
+		t.Errorf("with an old agent: %v", err)
+	}
+	got = got[:1]
+
+	answer.Values = 1
+	patched, vars, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
+	if want := []string{"app/a.F", "app/b.Broken", "gen.G[int]"}; err != nil || !slices.Equal(patched, want) || !slices.Equal(vars, []string{"app/a.limit"}) {
+		t.Errorf("patched %q and %q, %v, want %q and app/a.limit", patched, vars, err, want)
 	}
 	obj := func(e edit) string { return e.c.res.Object }
 	want := proto.Request{
 		Packages: []proto.Package{
 			{Object: obj(more), PkgPath: "app/more"},
-			{Object: obj(a), PkgPath: "app/a", Funcs: a.d.Changed},
+			{Object: obj(a), PkgPath: "app/a", Funcs: a.d.Changed, Values: []proto.Value{limit.Value}},
 			{Object: obj(b), PkgPath: "app/b", Funcs: b.d.Changed, Init: []string{"driver", "known"}},
 		},
-		Archives: []proto.Archive{{Path: obj(added), PkgPath: "app/new"}},
-		Affected: []string{"app/a", "app/b", "main"},
-		Patched:  []string{"app/a.F", "app/b.Broken", "gen.G[int]"},
-		Linked:   builder.Flags.LinkVars,
+		Archives:    []proto.Archive{{Path: obj(added), PkgPath: "app/new"}},
+		Affected:    []string{"app/a", "app/b", "main"},
+		Patched:     []string{"app/a.F", "app/b.Broken", "gen.G[int]"},
+		PatchedVars: []string{"app/a.limit"},
+		Linked:      builder.Flags.LinkVars,
 	}
 	if len(got) != 2 || !reflect.DeepEqual(got[0], want) || !reflect.DeepEqual(got[1], want) {
 		t.Errorf("requests:\n%+v\nwant twice\n%+v", got, want)
@@ -131,10 +140,10 @@ func TestApplySave(t *testing.T) {
 	got = nil
 	b.c.init = []string{"driver", "known"}
 	only := pkg("app/only", diff.Result{}, "driver", "known")
-	if patched, err := apply([]edit{same, only}, nil, nil); err != nil || !slices.Equal(patched, []string{"driver.init"}) {
+	if patched, _, err := apply([]edit{same, only}, nil, nil); err != nil || !slices.Equal(patched, []string{"driver.init"}) {
 		t.Errorf("patched %q, %v", patched, err)
 	}
-	if patched, err := apply([]edit{same, more}, nil, nil); err != nil || patched != nil {
+	if patched, _, err := apply([]edit{same, more}, nil, nil); err != nil || patched != nil {
 		t.Errorf("without a change: patched %q, %v", patched, err)
 	}
 	if want := (proto.Request{Object: obj(only), PkgPath: "app/only", Init: []string{"driver", "known"}, Patched: []string{"driver.init", "known.init"}, Linked: builder.Flags.LinkVars, Instance: "x"}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {

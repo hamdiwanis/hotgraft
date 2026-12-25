@@ -78,7 +78,11 @@ func add(name, text string) {
 func exists(name string) bool { _, err := os.Stat(filepath.Join(os.Args[1], name)); return err == nil }
 
 func main() {
-	add("runs", os.Getenv("HOTGRAFT_EVENT")+" "+os.Getenv("HOTGRAFT_PID")+" "+strings.ReplaceAll(os.Getenv("HOTGRAFT_FUNCS"), "\n", "|")+"\n")
+	what := strings.ReplaceAll(os.Getenv("HOTGRAFT_FUNCS"), "\n", "|")
+	if vars := os.Getenv("HOTGRAFT_VARS"); vars != "" {
+		what += " set " + strings.ReplaceAll(vars, "\n", "|")
+	}
+	add("runs", os.Getenv("HOTGRAFT_EVENT")+" "+os.Getenv("HOTGRAFT_PID")+" "+what+"\n")
 	for exists("hold") {
 		add("alive", ".")
 		time.Sleep(5 * time.Millisecond)
@@ -162,6 +166,17 @@ func TestOnPatch(t *testing.T) {
 	want += "patched " + first + " example.com/app/lib.v1.Name|main.handler\n"
 	check("several patches while it ran")
 
+	// A variable gets a new initial value, alone and with a function.
+	mustPatch(t, s, map[string]string{"main.go": prog(`"a3", t.A`, "type T struct{ A int }\n\nvar t T\n")})
+	want += "patched " + first + " main.handler\n"
+	check("before the variable changes")
+	mustPatch(t, s, map[string]string{"main.go": prog(`"a3", t.A`, "type T struct{ A int }\n\nvar t = T{5}\n")})
+	want += "patched " + first + "  set main.t\n"
+	check("a variable")
+	mustPatch(t, s, map[string]string{"main.go": prog(`"a3", -t.A`, "type T struct{ A int }\n\nvar t = T{6}\n")})
+	want += "patched " + first + " main.handler set main.t\n"
+	check("a variable and a function")
+
 	// One that fails ends nothing.
 	touch("fail")
 	mustPatch(t, s, map[string]string{"lib.v1/lib.go": lib("b5")})
@@ -213,6 +228,7 @@ type event struct {
 	Packages int
 
 	Functions    []string
+	Variables    []string
 	DurationMS   float64  `json:"duration_ms"`
 	KeptClosures []string `json:"kept_closures"`
 	Reasons      []string
@@ -298,9 +314,17 @@ var made = func() []func() string {
 			t.Errorf("watching: %+v, want pid %d", e, first)
 		}
 		step(t, s, "patch", prog(`"v2"`, fmt.Sprintf(add, "a")), Patched, fmt.Sprint(first, " v2"))
-		if e := next("patched"); !slices.Equal(e.Functions, []string{"main.handler"}) || e.DurationMS <= 0 || e.KeptClosures == nil || len(e.KeptClosures) > 0 {
+		if e := next("patched"); !slices.Equal(e.Functions, []string{"main.handler"}) || e.Variables == nil || len(e.Variables) > 0 || e.DurationMS <= 0 || e.KeptClosures == nil || len(e.KeptClosures) > 0 {
 			t.Errorf("patched: %+v", e)
 		}
+		step(t, s, "a new variable", prog(`"v2", limit`, fmt.Sprintf(add, "a")+"\nvar limit = 1\n"), Patched, fmt.Sprint(first, " v2 1"))
+		next("patched")
+		step(t, s, "its value", prog(`"v2", limit`, fmt.Sprintf(add, "a")+"\nvar limit = 2\n"), Patched, fmt.Sprint(first, " v2 2"))
+		if e := next("patched"); e.Functions == nil || len(e.Functions) > 0 || !slices.Equal(e.Variables, []string{"main.limit"}) {
+			t.Errorf("patched a variable: %+v", e)
+		}
+		step(t, s, "without it", prog(`"v2"`, fmt.Sprintf(add, "a")), Patched, fmt.Sprint(first, " v2"))
+		next("patched")
 		step(t, s, "another captured variable", prog(`"v2"`, fmt.Sprintf(add, "b")), Patched, fmt.Sprint(first, " v2"))
 		if e := next("patched"); !slices.Contains(e.Functions, "main.add") || !slices.Equal(e.KeptClosures, []string{"main.add"}) {
 			t.Errorf("patched, keeping a closure: %+v", e)

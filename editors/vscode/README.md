@@ -37,7 +37,7 @@ Each argument is an item of its own and arrives as it is: no shell reads them, s
 |---|---|
 | `building ./cmd/server` | The program is being built. |
 | `watching ./cmd/server` | It runs, and hgo waits for a save. |
-| `patched store.Name · 31 ms` | The save is live: the functions, and the time from save to live code. |
+| `patched store.Name · 31 ms` | The save is live: the functions and variables, and the time from save to live code. |
 | `saved, nothing to patch` | The save changed no code. |
 | `restarting: type changed: store.Pair` | The change needs a restart, and why. After it, `restarted:` with the reason stays until the next save. |
 | `compile error`, `error: …` | A program that was running keeps running the last good code. |
@@ -46,7 +46,7 @@ Each argument is an item of its own and arrives as it is: no shell reads them, s
 | `not patched: breakpoint in store.Name` | A debugger has a breakpoint where hgo has to write. Clear it and save again. |
 | `stopped`, `exited (3)` | You stopped hgo, or the program ended. |
 
-The tooltip has the rest: all patched functions, all reasons and the last restarts. There are no pop-ups for saves.
+The tooltip has the rest: all patched functions and variables, all reasons and the last restarts. There are no pop-ups for saves.
 
 Compile errors are in the Problems view, with the source `hgo`, until they are fixed. The Go extension reports most of them too, so you may see them twice.
 

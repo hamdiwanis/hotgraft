@@ -13,6 +13,11 @@ import (
 // closure without a successor (renumber). internal/diff/replace.go says when that
 // is right. The part that only the process can tell is here: that no goroutine
 // is left in the old code that calls the old function.
+//
+// Usually that is so a moment after the redirects are written: until then the
+// old function can still start. If the patch sets variables too, that must not
+// happen, since the old code may not be made for the new values. Everything is
+// written in a stop in which no goroutine is in a caller then.
 
 // patience is how long the callers of a replaced function have to return, and
 // the functions in Request.Left.

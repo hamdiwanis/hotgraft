@@ -86,14 +86,18 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 // A debugger's breakpoint in any of them is an ErrBreakpoint, and nothing is
 // written. It is compared once more by the instruction that writes: one that
 // is set while others are written is not lost either (store.go).
-func RedirectAll(js []Jump) ([]*Patch, error) {
+//
+// The values vs are written in the same stop, after the jumps (values.go). A
+// *ValueError tells that one of them couldn't be, and nothing was. After any
+// other error all variables are as they were too.
+func RedirectAll(js []Jump, vs ...Value) ([]*Patch, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	return redirectAll(js, redirectCode)
+	return redirectAll(js, vs, redirectCode)
 }
 
 // redirectAll makes the redirects with writeAll: redirectCode, or what uses it.
-func redirectAll(js []Jump, writeAll func(ws []*write) (string, error)) ([]*Patch, error) {
+func redirectAll(js []Jump, vs []Value, writeAll func(ws []*write) (string, error)) ([]*Patch, error) {
 	fail := func(from uintptr, err error) ([]*Patch, error) { return nil, &JumpError{from, err} }
 
 	for _, j := range js {
@@ -168,8 +172,11 @@ func redirectAll(js []Jump, writeAll func(ws []*write) (string, error)) ([]*Patc
 			ws[i].g.slo, ws[i].g.shi = 0, 0
 		}
 	}
+	setValues(vs)
 	mode, err := writeAll(append(frames, ws...))
-	if in := (*StillInError)(nil); errors.As(err, &in) {
+	setValues(nil)
+	in, ve := (*StillInError)(nil), (*ValueError)(nil)
+	if errors.As(err, &in) || errors.As(err, &ve) {
 		return nil, err
 	}
 	if err != nil {
@@ -215,7 +222,11 @@ func undo(ps []*Patch) error {
 }
 
 // redirectCode is writeCode for the start of functions: original.head follows.
+// There can be values to set only.
 func redirectCode(ws []*write) (string, error) {
+	if len(ws) == 0 {
+		return "", whenQuiet(nil, func() verdict { return fine })
+	}
 	mode, err := writeCode(ws)
 	for _, w := range ws {
 		if w.done {

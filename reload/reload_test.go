@@ -11,11 +11,11 @@ import (
 
 func TestOnPatch(t *testing.T) {
 	var got []string
-	remove := OnPatch(func(p Patch) { got = p.Funcs })
+	remove := OnPatch(func(p Patch) { got = append(p.Funcs, p.Vars...) })
 	for _, f := range onpatch.All() {
-		f([]string{"main.a", "main.b"})
+		f(onpatch.Patch{Funcs: []string{"main.a", "main.b"}, Vars: []string{"main.c"}})
 	}
-	if !slices.Equal(got, []string{"main.a", "main.b"}) {
+	if !slices.Equal(got, []string{"main.a", "main.b", "main.c"}) {
 		t.Errorf("called with %q", got)
 	}
 	remove()

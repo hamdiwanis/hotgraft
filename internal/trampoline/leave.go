@@ -68,14 +68,15 @@ func (e *StillInError) Error() string {
 // the time is up, it changes nothing and returns a StillInError.
 //
 // Unlike with WaitLeft, goroutines can get into the functions while it waits.
-func RedirectAllLeft(js []Jump, entries []uintptr, patience time.Duration) ([]*Patch, error) {
+func RedirectAllLeft(js []Jump, entries []uintptr, patience time.Duration, vs ...Value) ([]*Patch, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if len(entries) == 0 {
-		return redirectAll(js, redirectCode)
+		return redirectAll(js, vs, redirectCode)
 	}
-	return redirectAll(js, func(ws []*write) (string, error) {
+	return redirectAll(js, vs, func(ws []*write) (string, error) {
 		setLeave(entries)
+		setting.left = len(vs) > 0
 		for _, w := range ws {
 			w.left = true
 		}

@@ -47,6 +47,7 @@ type (
 	}
 	patchedEvent struct {
 		Functions  []string `json:"functions"`
+		Variables  []string `json:"variables"`
 		DurationMS float64  `json:"duration_ms"`
 		Kept       []string `json:"kept_closures"`
 	}

@@ -17,17 +17,18 @@ import (
 // callbacks are the calls of the functions registered with reload.OnPatch.
 var callbacks struct {
 	mu      sync.Mutex
-	pending []string // patched functions they have not been told about
+	pending onpatch.Patch // what they have not been told about
 	running bool
 }
 
-// patched calls the registered functions with funcs, without waiting for
+// patched calls the registered functions with p, without waiting for
 // them. If they still run for an earlier patch, they are called once more
 // when they are done, whatever the number of patches since.
-func patched(funcs []string) {
+func patched(p onpatch.Patch) {
 	callbacks.mu.Lock()
 	defer callbacks.mu.Unlock()
-	callbacks.pending = append(callbacks.pending, funcs...)
+	callbacks.pending.Funcs = append(callbacks.pending.Funcs, p.Funcs...)
+	callbacks.pending.Vars = append(callbacks.pending.Vars, p.Vars...)
 	if !callbacks.running {
 		callbacks.running = true
 		go runCallbacks()
@@ -37,16 +38,17 @@ func patched(funcs []string) {
 func runCallbacks() {
 	for {
 		callbacks.mu.Lock()
-		funcs := callbacks.pending
-		callbacks.pending = nil
-		if len(funcs) == 0 {
+		p := callbacks.pending
+		callbacks.pending = onpatch.Patch{}
+		if len(p.Funcs)+len(p.Vars) == 0 {
 			callbacks.running = false
 			callbacks.mu.Unlock()
 			return
 		}
 		callbacks.mu.Unlock()
-		slices.Sort(funcs)
-		funcs = slices.Compact(funcs)
+		slices.Sort(p.Funcs)
+		slices.Sort(p.Vars)
+		p.Funcs, p.Vars = slices.Compact(p.Funcs), slices.Compact(p.Vars)
 		for _, f := range onpatch.All() {
 			// Each in its own goroutine: one that ends its goroutine
 			// (runtime.Goexit) does not take the others with it.
@@ -58,7 +60,7 @@ func runCallbacks() {
 						fmt.Fprintf(os.Stderr, "hotgraft: a function registered with reload.OnPatch panicked: %v\n%s", r, debug.Stack())
 					}
 				}()
-				f(slices.Clone(funcs))
+				f(onpatch.Patch{Funcs: slices.Clone(p.Funcs), Vars: slices.Clone(p.Vars)})
 			}()
 			<-done
 		}

@@ -38,6 +38,7 @@ const progPkg = "github.com/hamdiwanis/hotgraft/internal/testprog"
 func TestMain(m *testing.M) {
 	code := m.Run()
 	_ = os.Remove(proto.SocketPath(os.Getpid())) // init listens
+	_ = os.RemoveAll(objects())
 	os.Exit(code)
 }
 

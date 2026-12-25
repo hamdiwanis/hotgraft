@@ -40,8 +40,10 @@ func TestEmit(t *testing.T) {
 		want string // after the time
 	}{
 		{"no details", func() { emit("unchanged", noDetails{}) }, `"event":"unchanged"}`},
-		{"empty lists", func() { emit("patched", patchedEvent{fullNames([]string{"m.F[<-chan int]"}), 1.5, fullNames(nil)}) },
-			`"event":"patched","functions":["m.F[<-chan int]"],"duration_ms":1.5,"kept_closures":[]}`},
+		{"empty lists", func() {
+			emit("patched", patchedEvent{fullNames([]string{"m.F[<-chan int]"}), fullNames(nil), 1.5, fullNames(nil)})
+		},
+			`"event":"patched","functions":["m.F[<-chan int]"],"variables":[],"duration_ms":1.5,"kept_closures":[]}`},
 		{"exit code 0", func() { emit("exited", exitedEvent{0}) }, `"event":"exited","code":0}`},
 		{"compile error", func() {
 			emitError(fmt.Errorf("x: %w", &build.CompileError{Msg: "a.go:1:2: b\n", Diagnostics: []build.Diagnostic{{File: filepath.Join(dir, "a.go"), Line: 1, Column: 2, Message: "b"}}}))

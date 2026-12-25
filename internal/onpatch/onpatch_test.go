@@ -10,12 +10,12 @@ func TestAdd(t *testing.T) {
 	call := func() string {
 		got.Reset()
 		for _, f := range All() {
-			f([]string{"x"})
+			f(Patch{Funcs: []string{"x"}})
 		}
 		return got.String()
 	}
 	add := func(name string) func() {
-		return Add(func(funcs []string) { got.WriteString(name + funcs[0] + " ") })
+		return Add(func(p Patch) { got.WriteString(name + p.Funcs[0] + " ") })
 	}
 	if s := call(); s != "" {
 		t.Errorf("before: %q", s)

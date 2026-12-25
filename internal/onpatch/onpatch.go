@@ -9,14 +9,16 @@ import (
 	"sync"
 )
 
+// Patch is what a save changed in the program, by full name.
+type Patch struct{ Funcs, Vars []string }
+
 var (
 	mu    sync.Mutex
-	funcs []*func([]string)
+	funcs []*func(Patch)
 )
 
-// Add registers f, which takes the names of the patched functions, and
-// returns a function that removes it.
-func Add(f func([]string)) (remove func()) {
+// Add registers f and returns a function that removes it.
+func Add(f func(Patch)) (remove func()) {
 	mu.Lock()
 	defer mu.Unlock()
 	p := &f
@@ -24,15 +26,15 @@ func Add(f func([]string)) (remove func()) {
 	return func() {
 		mu.Lock()
 		defer mu.Unlock()
-		funcs = slices.DeleteFunc(funcs, func(q *func([]string)) bool { return q == p })
+		funcs = slices.DeleteFunc(funcs, func(q *func(Patch)) bool { return q == p })
 	}
 }
 
 // All returns the registered functions, in the order they were added.
-func All() []func([]string) {
+func All() []func(Patch) {
 	mu.Lock()
 	defer mu.Unlock()
-	var out []func([]string)
+	var out []func(Patch)
 	for _, p := range funcs {
 		out = append(out, *p)
 	}

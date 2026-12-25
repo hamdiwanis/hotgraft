@@ -184,7 +184,7 @@ func TestJoinNames(t *testing.T) {
 		}
 	}
 	env := change{restarted: true, pid: 7}.env()
-	if want := []string{"HOTGRAFT_EVENT=restarted", "HOTGRAFT_PID=7", "HOTGRAFT_FUNCS="}; !slices.Equal(env, want) {
+	if want := []string{"HOTGRAFT_EVENT=restarted", "HOTGRAFT_PID=7", "HOTGRAFT_FUNCS=", "HOTGRAFT_VARS="}; !slices.Equal(env, want) {
 		t.Errorf("env = %q, want %q", env, want)
 	}
 }

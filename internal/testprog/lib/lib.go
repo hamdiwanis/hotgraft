@@ -6,6 +6,9 @@ const Name = "one"
 
 func Get() string { return Name }
 
+// Limit is always the number that app.Numbers has in its code.
+var Limit = 1
+
 // List refers to its strings by a number: the compiler makes a variable for
 // each.
 func List() []any { return []any{"a", "b"} }

@@ -65,7 +65,7 @@ hgo ✗ compile error
 |---|---|
 | `›` | Progress: building the program, or waiting for something. |
 | `●` | The program is running and hgo watches its packages. |
-| `✓` | A save is live: the functions patched, and the time from save to live code. |
+| `✓` | A save is live: the functions patched and the variables that got a new [initial value](what-patches-live.md#new-initial-values), and the time from save to live code. |
 | `·` | Nothing to do: the save changed nothing compiled (a comment, formatting) or left an embedded file as it was, the program exited cleanly, or hgo is waiting for the next save. |
 | `↻` | Restarting, with the reasons under it. |
 | `!` | A warning; hgo carries on. |
@@ -82,7 +82,13 @@ Restart reasons:
 | `type changed: T` | A type's layout changed, or fields were reordered. |
 | `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
 | `global changed type: V` | A package-level variable has another type. |
-| `initial value changed: V` | A package-level variable's initial value changed; it only applies at startup. |
+| `initial value changed: V` | A package-level variable's initial value changed, and the old or the new one is computed at startup. |
+| `initial value changed, but the program had changed the variable: V` | The variable, or something its value contains, is not as it was at startup any more. |
+| `initial value changed, and ... may have used the old one: V` | An `init` function, or the initial value of another variable, may have used it. |
+| `initial value changed, but F was using the variable all the time: V` | hgo found no moment in which it was safe to set it. |
+| `initial value changed, and code has a pointer to an element: V` | A slice in it changed. Code with `&V[i]` could go on with an element of the old one. |
+| `initial value got shorter, and code that is no longer in the source may still use it: V` | A function that was deleted, or a closure that keeps its old code, could go on with the old length. |
+| `initial value got shorter, and code has a pointer to it: V` | Code may go on with the old length, and hgo can't tell where. See [New initial values](what-patches-live.md#new-initial-values). |
 | `initialization changed: pkg.init` | An `init` function or other package initialization code changed. The map literal of a global is filled by such code. |
 | `function became a variable: F`, `variable became a function: V` | A name changed its kind. |
 | `generic function uses its type parameters differently: F` | The new body needs types that running callers don't pass. |
@@ -172,6 +178,7 @@ It also runs **after a restart**, since that makes a save live as well, and what
 | `HOTGRAFT_EVENT` | `patched` or `restarted` |
 | `HOTGRAFT_PID` | The program's process id. |
 | `HOTGRAFT_FUNCS` | The patched functions by full name (`main.render`, `example.com/app/store.(*DB).Get`), one per line. After a restart, those patched since, usually none. Longer than 16 KiB, it is cut and the last line is `...`. |
+| `HOTGRAFT_VARS` | The variables that got a new initial value (`main.limits`), likewise. |
 
 hgo doesn't wait for the command. If more is saved while it runs, it runs once more when it is done, for all of that together. If it fails, hgo prints a warning (`hgo ! -on-patch: exit status 1`) and carries on. What it prints goes to standard error. When hgo exits, it ends the command and whatever the command left in the background. On Linux and macOS it can't if it is killed itself (`kill -9`).
 
@@ -187,7 +194,7 @@ The program shares hgo's terminal, and anything it prints, half a line for examp
 $ hgo run -json ./cmd/server 2>/dev/null
 {"version":1,"time":"2026-12-25T09:30:00.120Z","event":"building","package":"./cmd/server","dir":"/src/app/cmd/server"}
 {"version":1,"time":"2026-12-25T09:30:01.450Z","event":"watching","package":"./cmd/server","dir":"/src/app/cmd/server","pid":4785,"packages":3}
-{"version":1,"time":"2026-12-25T09:30:20.031Z","event":"patched","functions":["example.com/app/store.Name"],"duration_ms":31.204,"kept_closures":[]}
+{"version":1,"time":"2026-12-25T09:30:20.031Z","event":"patched","functions":["example.com/app/store.Name"],"variables":[],"duration_ms":31.204,"kept_closures":[]}
 {"version":1,"time":"2026-12-25T09:30:31.877Z","event":"compile_error","errors":[{"file":"/src/app/store/store.go","line":13,"column":30,"message":"undefined: x2"}],"message":"store/store.go:13:30: undefined: x2"}
 ```
 
@@ -197,7 +204,7 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 |---|---|---|
 | `building` | `package`, `dir` | The program is being built, at the start or for a restart. The old one runs meanwhile. `package` is as in the messages, `dir` its folder. |
 | `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
-| `patched` | `functions`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
+| `patched` | `functions`, `variables`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `variables` those that got a new initial value, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
 | `unchanged` | | A save changed no function and no embedded file. |
 | `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
 | `waiting_for_debugger` | | A save has to wait: a debugger holds the program, at a breakpoint for example. The save's result follows when the program goes on. |
@@ -254,7 +261,7 @@ The build flags in `GOFLAGS` have to be those that the program was built with: h
 
 A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup) is told about these patches too.
 
-Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`. Without `-funcs`, it refuses a [changed signature](what-patches-live.md#signatures), also if all callers were updated: it doesn't know all the code that the program ran before.
+Without `-funcs`, hgo patch finds the changed functions, and variables with another initial value, by comparing with the object it last patched into that process, which it keeps in its cache folder. It sets variables of the main package only, since it does not know which other packages use one. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`. Without `-funcs`, it refuses a [changed signature](what-patches-live.md#signatures), also if all callers were updated: it doesn't know all the code that the program ran before.
 
 ## `hgo restart`
 

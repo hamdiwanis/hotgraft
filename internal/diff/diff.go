@@ -111,6 +111,7 @@ type Result struct {
 	Changed  []string // existing functions whose body changed: patch these
 	Added    []string // new functions; loaded automatically if a changed function uses them
 	Warnings []string // changes hotgraft cannot apply (types, globals)
+	Values   []Value  // variables whose initial value changed: set these
 	// Closures tells where the closures of the old code went, for those that
 	// did not keep their name: to another number, or nowhere (""), when no
 	// closure of the new code can take over from one that already exists.
@@ -133,12 +134,21 @@ type Result struct {
 	// be enough.
 	Leave   map[string]string
 	Refused []Refusal
+	// Behind are the variables, of any package, that code refers to which stays
+	// in the process and can still run, but has no counterpart in the new
+	// object.
+	Behind []string
 
 	prefix             string // of the package's symbols
 	old, new           *side
 	oldLeaks, newLeaks func() Leaks
 	pairs              map[string]string // all of matchClosures
 	replaced           Remains           // the old code that the patch replaces
+}
+
+// Nothing reports whether there is nothing to patch.
+func (r *Result) Nothing() bool {
+	return len(r.Changed) == 0 && len(r.Closures) == 0 && len(r.Values) == 0
 }
 
 // Objects compares two objects of package pkgPath ("main" for a main package).
@@ -236,8 +246,10 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			res.Warnings = append(res.Warnings, "signature changed (a type or constant in it did): "+name)
 		}
 		// A changed closure is patched with the function it belongs to, so
-		// that function creates the new version from now on.
-		if old, ok := oldFP[name]; rootExists && (!ok || old != fp) && !isInit(name, prefix) {
+		// that function creates the new version from now on. But variables
+		// do not get their initial values again: see below for the closures
+		// in those. New ones come with the value they are in.
+		if old, ok := oldFP[name]; rootExists && (!ok || old != fp) && !isInit(name, prefix) && root != prefix+".init" {
 			changed[root] = true
 		}
 	}
@@ -276,6 +288,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	slices.Sort(res.Kept)
 	replaced.leave(o, n, prefix, pairs, res, changed)
 	res.Past = past(o, n, pairs)
+	res.Behind = replaced.behind(o, n, pairs)
 	for name := range changed {
 		res.Changed = append(res.Changed, name)
 	}
@@ -324,6 +337,12 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		case !sameLayout(old.Layout, now.Layout):
 			res.Warnings = append(res.Warnings, "global changed type (not supported): "+name)
 		default:
+			init := prefix + ".init"
+			computed := oldFP[init] != newFP[init] && (refersTo(oldSyms[init], name) || refersTo(newSyms[init], name))
+			if v, ok := valueChange(oldHash, newHash, name); ok && !computed {
+				res.Values = append(res.Values, v)
+				continue
+			}
 			// The running program holds the variable's current value; a new
 			// initial value only takes effect from a fresh start.
 			res.Warnings = append(res.Warnings, "initial value changed (it only applies at startup): "+name)
@@ -334,6 +353,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	res.pairs = pairs
 	res.replaced = res.replaces()
 	res.Remains = res.remains(oldObj.Remains, replaced)
+	slices.SortFunc(res.Values, func(a, b Value) int { return strings.Compare(a.Name, b.Name) })
 	return res, nil
 }
 
@@ -855,4 +875,9 @@ func API(files []string) (string, error) {
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// refersTo reports whether s, which can be nil, refers to the symbol name.
+func refersTo(s *obj.ObjSymbol, name string) bool {
+	return s != nil && slices.ContainsFunc(s.Reloc, func(r obj.Reloc) bool { return r.SymName == name })
 }

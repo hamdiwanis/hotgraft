@@ -33,6 +33,8 @@ The patch is right if
 
 **Running code.** The agent does the last part. It writes the redirects of all packages in one stop of the world, and after that stops the world, walks the stacks of all goroutines and looks for a frame of a caller, in any copy from before the patch. If there is one, it tries again a moment later. From the first clean look on, the old function is out of reach. If a frame is still there after half a second, the caller is probably in a loop, which would go on calling the old function for as long as the program runs, so hgo restarts it. A goroutine that has been started and has not run yet counts too: its stack begins with the function made for the `go` statement. The runtime's usual stack traces leave that one out, so the agent uses the unwinder of the garbage collector. A stack that can't be followed to its end counts as one with such a frame.
 
+**New initial values.** Until that clean look, an old function can still start, which is harmless as long as everything it uses is as it was. A save that also [sets variables](memory-and-safety.md#writing-a-variable) is stricter, since the old function may use an element that a table no longer has. There the look at the stacks, the redirects and the new values are in the same stop of the world. If a caller is in the way in all of them, nothing is changed, and hgo restarts the program with the same reason.
+
 **Names.** From then on the name means the new function, for this patch and all later ones. Changing the signature back doesn't bring the old code back to life: the function is loaded again, as a third one.
 
 ## What always restarts

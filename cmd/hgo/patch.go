@@ -91,12 +91,21 @@ func patchCmd(args []string) error {
 		if err := s.methods.check(k); err != nil {
 			return err
 		}
-		if len(d.Changed) == 0 && len(c.init) == 0 {
+		if (edit{c, d}).quiet() {
 			return errors.New("no function bodies changed")
+		}
+		if c.res.PkgPath == "main" {
+			err = checkValues(edit{c, d}, []edit{{c, d}}, []*session{s})
+		} else if len(d.Values) > 0 {
+			// Those that import the package are not known here.
+			err = needsRestart("initial value changed, and other packages may have used the old one at startup: " + names(varsOf(d)))
+		}
+		if err != nil {
+			return err
 		}
 	}
 	t0 := time.Now()
-	patched, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil)
+	patched, vars, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil)
 	if err != nil {
 		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
 			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
@@ -106,10 +115,10 @@ func patchCmd(args []string) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	if len(patched) == 0 {
+	if len(patched)+len(vars) == 0 {
 		return errors.New("no function bodies changed")
 	}
-	done("patched %s · %s", names(patched), ms(time.Since(t0)+c.res.Compile))
+	done("patched %s · %s", names(slices.Concat(patched, vars)), ms(time.Since(t0)+c.res.Compile))
 	kept(d.Kept)
 	return nil
 }
@@ -139,6 +148,9 @@ type session struct {
 	methods    methodSets                // for hgo patch; hgo run has one for all packages
 	interrupts <-chan os.Signal          // signals for hgo run: they end a wait for the agent
 	debugInfo  *debugInfo                // nil without hgo run -debug; shared by its sessions
+	imported   map[string]bool           // the import paths of everything it imports, or did earlier in the process
+	pointers   diff.Pointers             // in its code, or in what was its code earlier in the process
+	behind     map[string]bool           // the variables that earlier code uses which can still run (diff.Result.Behind)
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -164,6 +176,8 @@ type saved struct {
 	Methods  map[string]methodSet
 	Leaks    diff.Leaks
 	Remains  diff.Remains
+	Pointers diff.Pointers
+	Behind   map[string]bool
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -176,7 +190,7 @@ func (s *session) save() error {
 	if s.leaks != nil {
 		leaks = s.leaks()
 	}
-	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains})
+	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind})
 	if err != nil {
 		return err
 	}
@@ -197,6 +211,7 @@ func (s *session) load() {
 		}
 		*s.instance = v.Instance
 		s.sigs, s.locals, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Locals, v.Gone, v.Asm, v.Blank, v.Methods
+		s.pointers, s.behind = v.Pointers, v.Behind
 		s.captures = func() diff.Captures { return v.Captures }
 		s.leaks, s.remains = func() diff.Leaks { return v.Leaks }, v.Remains
 	}
@@ -219,8 +234,9 @@ type compiled struct {
 	replaced *diff.Replaced
 	// same means that the source is as it was. It was compiled for what the
 	// functions it calls now do with what it passes them.
-	same  bool
-	began time.Time
+	same     bool
+	pointers diff.Pointers
+	began    time.Time
 	// against and deps are what it was compiled against: runner.against, and
 	// the objects of the program's own packages it imports, by import path.
 	against string
@@ -242,6 +258,9 @@ func (s *session) compile(outDir string, overrides map[string]string, quick bool
 	}
 	if err == nil {
 		c.locals, err = diff.LocalTypes(res.Files)
+	}
+	if err == nil {
+		c.pointers, err = diff.PointersIn(res.Files)
 	}
 	if err == nil {
 		err = c.findInit()
@@ -314,6 +333,22 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 		s.locals = map[string]diff.LocalType{}
 	}
 	maps.Copy(s.locals, c.locals) // and types
+	if s.pointers == nil {
+		s.pointers = diff.Pointers{}
+	}
+	s.pointers.Merge(c.pointers)
+	if s.behind == nil {
+		s.behind = map[string]bool{}
+	}
+	for _, v := range d.Behind {
+		s.behind[v] = true
+	}
+	if s.imported == nil {
+		s.imported = map[string]bool{}
+	}
+	for _, imp := range s.imports {
+		s.imported[imp] = true
+	}
 	if d.Gone != nil {
 		s.gone, s.remains = d.Gone, d.Remains
 	}
@@ -395,6 +430,11 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	// What -ldflags -X gives a variable takes the place of its initial value.
+	d.Values = slices.DeleteFunc(d.Values, func(v diff.Value) bool { return slices.Contains(s.builder.Flags.LinkVars, v.Name) })
+	if c.same {
+		d.Values = nil // the program has those of this source
+	}
 	refused := d.Refused
 	if c.replaced != nil {
 		for _, r := range c.replaced.Refused {
@@ -405,7 +445,7 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	}
 	why = append(why, refusals(refused)...)
 	for _, w := range d.Warnings {
-		if c.same && strings.HasPrefix(w, "initialization changed") {
+		if c.same && (strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")) {
 			continue // it did the same at startup: only a variable is elsewhere
 		}
 		// The refusal says more.
@@ -436,14 +476,14 @@ type edit struct {
 // quiet reports whether the program does not need to know: nothing it runs
 // changes.
 func (e edit) quiet() bool {
-	return len(e.d.Changed) == 0 && len(e.d.Closures) == 0 && len(e.c.init) == 0
+	return e.d.Nothing() && len(e.c.init) == 0
 }
 
 // apply patches the edits into the process, all at once or, if it returns an
 // error, not at all. Then it records them as running. affected and left are as
 // in proto.Request. It returns the functions patched, and for a package without
-// any, the packages whose init ran, as names does.
-func apply(edits []edit, affected []string, left map[string]string) ([]string, error) {
+// any, the packages whose init ran, as names does; and the variables set.
+func apply(edits []edit, affected []string, left map[string]string) (patched, vars []string, err error) {
 	t0 := time.Now()
 	resp := &proto.Response{}
 	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
@@ -459,36 +499,35 @@ func apply(edits []edit, affected []string, left map[string]string) ([]string, e
 				// The others may use its code, which is all new.
 				req.Archives = append(req.Archives, proto.Archive{Path: res.Object, PkgPath: res.PkgPath})
 			case !e.quiet() || len(e.d.Added) > 0:
-				req.Packages = append(req.Packages, proto.Package{Object: res.Object, PkgPath: res.PkgPath, Funcs: e.d.Changed, Closures: e.d.Closures, Init: e.c.init})
+				req.Packages = append(req.Packages, proto.Package{Object: res.Object, PkgPath: res.PkgPath, Funcs: e.d.Changed, Closures: e.d.Closures, Values: valuesOf(e.d), Init: e.c.init})
 				req.Patched = append(req.Patched, e.c.names(e.d)...)
+				req.PatchedVars = append(req.PatchedVars, varsOf(e.d)...)
 			}
 		}
 		replace(edits, &req)
 		leave(&req, edits[0].c.replaced)
-		req.Patched = fullNames(sortedOnce(req.Patched))
+		req.Patched, req.PatchedVars = fullNames(sortedOnce(req.Patched)), fullNames(sortedOnce(req.PatchedVars))
 		// The agent looks for them in all of the packages.
 		req.Linked = edits[0].c.s.builder.Flags.LinkVars
 		if len(req.Packages) == 1 { // the form that older agents know (hgo patch)
 			p := req.Packages[0]
-			req.Object, req.PkgPath, req.Funcs, req.Closures, req.Init = p.Object, p.PkgPath, p.Funcs, p.Closures, p.Init
+			req.Object, req.PkgPath, req.Funcs, req.Closures, req.Values, req.Init = p.Object, p.PkgPath, p.Funcs, p.Closures, p.Values, p.Init
 			req.Packages = nil
 		}
-		var err error
 		if resp, err = edits[0].c.s.send(req, edits); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	var patched []string
 	for _, e := range edits {
 		if err := e.c.s.accept(e.c, e.d); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// Another patch may have initialized some of them before.
 		e.c.init = slices.DeleteFunc(e.c.init, func(pkg string) bool { return !slices.Contains(resp.Inited, pkg) })
-		patched = append(patched, e.c.names(e.d)...)
+		patched, vars = append(patched, e.c.names(e.d)...), append(vars, varsOf(e.d)...)
 	}
 	if quiet {
-		return nil, nil
+		return nil, nil, nil
 	}
 	took := fmt.Sprintf("apply %s, total %s, code pool %d KiB", ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
 	for _, e := range edits {
@@ -504,13 +543,14 @@ func apply(edits []edit, affected []string, left map[string]string) ([]string, e
 	if len(edits) > 1 {
 		details("%d packages: %s", len(edits), took)
 	}
-	return sortedOnce(patched), nil
+	return sortedOnce(patched), sortedOnce(vars), nil
 }
 
-// names returns the functions that d patches. If there are none, but the new
-// code imports packages for their init, that is what counts.
+// names returns the functions that d patches. If there are none, and no
+// variables, but the new code imports packages for their init, that is what
+// counts.
 func (c *compiled) names(d *diff.Result) []string {
-	if len(d.Changed) > 0 {
+	if len(d.Changed) > 0 || len(d.Values) > 0 {
 		return d.Changed
 	}
 	var names []string
@@ -543,6 +583,12 @@ func (s *session) send(req proto.Request, edits []edit) (*proto.Response, error)
 		case len(resp.Breakpoints) > 0:
 			return nil, &breakpointError{resp.Breakpoints}
 		case resp.OK:
+			for _, p := range req.All() {
+				resp.Values -= len(p.Values)
+			}
+			if resp.Values < 0 {
+				return nil, needsRestart("the program was built with an older version of hotgraft, which can't set variables")
+			}
 			*s.instance = resp.Instance
 			if len(req.Archives) > 0 {
 				var pkgs []string

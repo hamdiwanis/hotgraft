@@ -319,9 +319,9 @@ func (r *runner) patch(dirs []string) {
 		}
 	}
 
-	var patched []string
+	var patched, vars []string
 	if err == nil {
-		if patched, err = apply(edits, r.affected(edits), w.left); err != nil {
+		if patched, vars, err = apply(edits, r.affected(edits), w.left); err != nil {
 			err = &refusedError{err}
 		}
 	}
@@ -350,16 +350,16 @@ func (r *runner) patch(dirs []string) {
 	r.signatures.patched(w.replaced, edits)
 	// An instance of a generic function is in every package using it.
 	old = sortedOnce(old)
-	if len(patched) == 0 {
+	if len(patched)+len(vars) == 0 {
 		idle("saved, no function bodies changed")
 		emit("unchanged", noDetails{})
 		return
 	}
 	took := time.Since(t0)
-	done("patched %s · %s", names(patched), ms(took))
+	done("patched %s · %s", names(slices.Concat(patched, vars)), ms(took))
 	kept(old)
-	emit("patched", patchedEvent{fullNames(patched), float64(took.Microseconds()) / 1000, fullNames(old)})
-	r.hook.live(change{pid: r.app.cmd.Process.Pid, funcs: patched})
+	emit("patched", patchedEvent{fullNames(patched), fullNames(vars), float64(took.Microseconds()) / 1000, fullNames(old)})
+	r.hook.live(change{pid: r.app.cmd.Process.Pid, funcs: patched, vars: vars})
 }
 
 // refusedError is an error for runner.refused.
@@ -483,6 +483,11 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	var why []string
 	if w.left, why = escapes(edits, remains); len(why) > 0 {
 		return nil, needsRestart(why...)
+	}
+	for _, e := range edits {
+		if err := checkValues(e, edits, slices.Collect(maps.Values(r.sessions))); err != nil {
+			return nil, &refusedError{err}
+		}
 	}
 	return edits, nil
 }

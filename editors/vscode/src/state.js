@@ -41,7 +41,7 @@ function next(s, e) {
       return { ...s, phase: 'watching', package: e.package ?? s.package, pid: e.pid, packages: e.packages, errors: [], ...lost(s),
         reasons: s.phase === 'restarting' ? s.reasons : [] };
     case 'patched':
-      return { ...s, phase: 'patched', functions: list(e.functions), ms: e.duration_ms ?? 0, kept: list(e.kept_closures), errors: [], reasons: [] };
+      return { ...s, phase: 'patched', functions: [...list(e.functions), ...list(e.variables)], ms: e.duration_ms ?? 0, kept: list(e.kept_closures), errors: [], reasons: [] };
     case 'unchanged':
       return { ...s, phase: 'unchanged', errors: [], reasons: [] };
     case 'compile_error':
