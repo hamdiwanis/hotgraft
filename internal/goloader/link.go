@@ -60,6 +60,9 @@ func RegSymbol(symPtr map[string]uintptr) error {
 	return link.RegSymbol(symPtr)
 }
 
+// HostCode is a hotgraft addition; see link.HostCode.
+func HostCode(addr uintptr, n int) []byte { return link.HostCode(addr, n) }
+
 func RegSymbolWithPath(symPtr map[string]uintptr, path string) error {
 	return link.RegSymbolWithPath(symPtr, path)
 }

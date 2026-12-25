@@ -169,6 +169,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			return resp
 		}
 		hostSyms = syms
+		trampoline.HostCode = goloader.HostCode
 		step("read %d host symbols", len(hostSyms))
 	}
 
@@ -191,6 +192,28 @@ func Apply(req proto.Request) (resp proto.Response) {
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
 	funcs, away := renumber(req.Closures)
+	// Where a function runs now: its entry in the binary, if it has one, and
+	// every copy an earlier patch loaded.
+	places := func(f string) []uintptr {
+		if addr, ok := hostSyms[f]; ok && !away[f] {
+			return append([]uintptr{addr}, funcs[f]...)
+		}
+		return funcs[f]
+	}
+	// Before loading anything, so that a refused patch costs nothing.
+	for _, f := range req.Funcs {
+		if slices.ContainsFunc(places(f), trampoline.Breakpoint) {
+			resp.Breakpoints = append(resp.Breakpoints, f)
+		}
+	}
+	if len(resp.Breakpoints) > 0 {
+		resp.Error = trampoline.ErrBreakpoint.Error()
+		return resp
+	}
+	if req.Check {
+		resp.OK = true
+		return resp
+	}
 	if len(req.Funcs) == 0 && len(req.Init) == 0 {
 		loadedFuncs, moved = funcs, away
 		resp.OK = true
@@ -214,15 +237,10 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 
-	// Where each function runs now: its entry in the binary, if it has
-	// one, and every copy an earlier patch loaded.
-	targets := map[string][]uintptr{}
+	targets := map[string][]uintptr{} // before the copies this patch loads
 	n := 0
 	for _, f := range req.Funcs {
-		if addr, ok := hostSyms[f]; ok && !away[f] {
-			targets[f] = append(targets[f], addr)
-		}
-		targets[f] = append(targets[f], funcs[f]...)
+		targets[f] = places(f)
 		n += len(targets[f])
 	}
 	if n == 0 {
@@ -303,6 +321,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	for name, addr := range mod.Syms {
+		trampoline.Remember(addr)
 		funcs[name] = append(funcs[name], addr)
 		// Code of other packages stays whatever happens to the patch: its
 		// package may just have been initialized.
@@ -333,7 +352,19 @@ func Apply(req proto.Request) (resp proto.Response) {
 	patches, err := trampoline.RedirectAll(jumps)
 	if err != nil {
 		resp = fail(err)
-		resp.NeedsRestart = errors.Is(err, trampoline.ErrNotUndone)
+		var je *trampoline.JumpError
+		switch {
+		case errors.Is(err, trampoline.ErrNotUndone):
+			resp.NeedsRestart = true
+		case errors.Is(err, trampoline.ErrBreakpoint) && errors.As(err, &je):
+			// Set since the first look, or further into the function than a
+			// jump goes that is near.
+			for f, from := range targets {
+				if slices.Contains(from, je.From) {
+					resp.Breakpoints = []string{f}
+				}
+			}
+		}
 		return resp
 	}
 	for _, f := range req.Funcs {

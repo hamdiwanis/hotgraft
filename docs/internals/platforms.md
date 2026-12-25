@@ -4,10 +4,10 @@ hotgraft runs on six platforms, each tested in CI with Go 1.25, 1.26 and 1.27. F
 
 | Platform | Writing the jump |
 |---|---|
-| **Linux amd64** | Stop the world; `mprotect` read+write+execute, one atomic store, `membarrier(SYNC_CORE)`, back to read+execute. Loaded code is mapped read+write+execute and needs no `mprotect`. |
+| **Linux amd64** | Stop the world; `mprotect` read+write+execute, one atomic compare-and-swap, `membarrier(SYNC_CORE)`, back to read+execute. Loaded code is mapped read+write+execute and needs no `mprotect`. |
 | **Linux arm64** | As amd64, with a 4-byte `B`, which arm64 allows changing under a running core. |
 | **macOS arm64** (Apple silicon) | Copy the page, patch the copy, `mach_vm_remap` it over the original: pages are never writable and executable at once. The far jump (new code more than 128 MiB away) is swapped in the same way, with the world stopped and goroutines checked. |
-| **macOS amd64** (Intel) | Stop the world; `mach_vm_protect` with `VM_PROT_COPY` (the code segment's maximum protection is read+execute), one atomic store, back to read+execute. |
+| **macOS amd64** (Intel) | Stop the world; `mach_vm_protect` with `VM_PROT_COPY` (the code segment's maximum protection is read+execute), one atomic compare-and-swap, back to read+execute. |
 | **Windows amd64** | `VirtualProtect` to read+write+execute; stop the world for the store; restore; `FlushInstructionCache`. |
 | **Windows arm64** | As Windows amd64, with a 4-byte `B`. |
 

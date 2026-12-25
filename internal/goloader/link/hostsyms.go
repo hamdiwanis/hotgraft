@@ -26,16 +26,72 @@ func hostSymbols(path string) ([]hostSym, error) {
 		return nil, err
 	}
 	defer f.Close()
+	hostFile.info, err = f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	hostFile.path, hostFile.code = path, nil
 	if ef, err := elf.NewFile(f); err == nil {
+		for _, p := range ef.Progs {
+			if p.Type == elf.PT_LOAD && p.Flags&elf.PF_X != 0 {
+				hostFile.code = append(hostFile.code, codeRange{p.Vaddr, p.Filesz, p.Off})
+			}
+		}
 		return elfSymbols(ef)
 	}
 	if mf, err := macho.NewFile(f); err == nil {
+		if t := mf.Segment("__TEXT"); t != nil {
+			hostFile.code = append(hostFile.code, codeRange{t.Addr, t.Filesz, t.Offset})
+		}
 		return machoSymbols(mf), nil
 	}
 	if pf, err := pe.NewFile(f); err == nil {
+		for _, s := range pf.Sections {
+			if s.Characteristics&pe.IMAGE_SCN_MEM_EXECUTE != 0 {
+				hostFile.code = append(hostFile.code, codeRange{peBase(pf) + uint64(s.VirtualAddress), uint64(min(s.Size, s.VirtualSize)), uint64(s.Offset)})
+			}
+		}
 		return peSymbols(pf), nil
 	}
 	return nil, fmt.Errorf("%s: not an ELF, Mach-O or PE executable", path)
+}
+
+// hostFile is where the program's code is in its file, as hostSymbols and
+// regSymbol found it.
+var hostFile struct {
+	path  string
+	info  os.FileInfo
+	code  []codeRange
+	slide int64 // what to add to an address in the file (ASLR)
+}
+
+type codeRange struct{ addr, size, off uint64 }
+
+// HostCode returns the n bytes of the program's code at addr as they are in
+// its file, whatever a debugger changed in memory. It returns nil if they are
+// not in there, or if the file is not the one RegSymbol read any more.
+func HostCode(addr uintptr, n int) []byte {
+	at, size := uint64(int64(addr)-hostFile.slide), uint64(n)
+	for _, r := range hostFile.code {
+		if at < r.addr || at+size > r.addr+r.size {
+			continue
+		}
+		f, err := os.Open(hostFile.path)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		was := hostFile.info
+		if fi, err := f.Stat(); err != nil || !os.SameFile(fi, was) || fi.Size() != was.Size() || !fi.ModTime().Equal(was.ModTime()) {
+			return nil
+		}
+		b := make([]byte, n)
+		if _, err := f.ReadAt(b, int64(r.off+at-r.addr)); err != nil {
+			return nil
+		}
+		return b
+	}
+	return nil
 }
 
 func elfSymbols(f *elf.File) ([]hostSym, error) {
@@ -104,13 +160,7 @@ func machoSymbols(f *macho.File) []hostSym {
 // section's virtual address plus Value (before ASLR, which regSymbol adjusts
 // for).
 func peSymbols(f *pe.File) []hostSym {
-	var base uint64
-	switch h := f.OptionalHeader.(type) {
-	case *pe.OptionalHeader64:
-		base = h.ImageBase
-	case *pe.OptionalHeader32:
-		base = uint64(h.ImageBase)
-	}
+	base := peBase(f)
 	const (
 		cntCode   = 0x00000020 // IMAGE_SCN_CNT_CODE
 		cntUninit = 0x00000080 // IMAGE_SCN_CNT_UNINITIALIZED_DATA
@@ -137,4 +187,14 @@ func peSymbols(f *pe.File) []hostSym {
 		out = append(out, hostSym{Name: s.Name, Addr: base + uint64(sect.VirtualAddress) + uint64(s.Value), Code: code})
 	}
 	return out
+}
+
+func peBase(f *pe.File) uint64 {
+	switch h := f.OptionalHeader.(type) {
+	case *pe.OptionalHeader64:
+		return h.ImageBase
+	case *pe.OptionalHeader32:
+		return uint64(h.ImageBase)
+	}
+	return 0
 }

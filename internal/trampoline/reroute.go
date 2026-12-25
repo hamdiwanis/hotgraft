@@ -1,6 +1,7 @@
 package trampoline
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/mmap"
@@ -20,40 +21,10 @@ import (
 // stopped in the thunk, which the runtime knows nothing about: the runtime
 // stops one asynchronously only in functions it knows.
 
-// original is what RedirectAddr keeps of a function it redirects.
-type original struct {
-	prologue []byte // the start of the function before any redirect
-	stub     stub
-	hasStub  bool
-	loop     int // where the function's first loop starts, if it has no stub (findLoop)
-	moved    int // the stub ends in a thunk with this many bytes of the prologue
-}
-
 var (
-	mu        sync.Mutex // held while redirecting
-	originals = map[uintptr]*original{}
-	thunks    []byte // what is left of the current page of thunks
+	mu     sync.Mutex // held while redirecting
+	thunks []byte     // what is left of the current page of thunks
 )
-
-// maxPrologue is enough for the instructions a jump at the entry can cover.
-const maxPrologue = 32
-
-// originalOf returns what the function at entry was before any redirect.
-func originalOf(entry uintptr) *original {
-	o := originals[entry]
-	if o == nil {
-		n := maxPrologue
-		for !inFunc(entry, entry+uintptr(n)-1) {
-			n--
-		}
-		o = &original{prologue: append([]byte(nil), code(entry, n)...)}
-		if o.stub, o.hasStub = findStub(entry); !o.hasStub {
-			o.loop = findLoop(entry)
-		}
-		originals[entry] = o
-	}
-	return o
-}
 
 // stubWrite is a change to an old function's stub that writeStubs is to make.
 type stubWrite struct {
@@ -89,8 +60,9 @@ func reroute(entry uintptr, o *original, n int) *stubWrite {
 		return nil
 	}
 	thunks = thunks[(len(thunk)+align-1)&^(align-1):]
-	r := &stubWrite{o: o, moved: moved, thunk: &write{addr: at, b: thunk}, jump: &write{addr: from, b: jump}}
-	if covers(from, len(jump)) {
+	old := o.code[from-entry:]
+	r := &stubWrite{o: o, moved: moved, thunk: &write{addr: at, b: thunk}, jump: &write{addr: from, b: jump, want: old[:len(jump)]}}
+	if covers(old, len(jump)) {
 		r.jump.g.lo, r.jump.g.hi = from, from+uintptr(len(jump))
 	}
 	return r
@@ -98,6 +70,7 @@ func reroute(entry uintptr, o *original, n int) *stubWrite {
 
 // writeStubs makes the changes. A stub that can't be changed stays as it is.
 func writeStubs(rs []*stubWrite) {
+	rs = slices.DeleteFunc(rs, func(r *stubWrite) bool { return look(r.jump.addr, r.jump.want) != fine })
 	if len(rs) == 0 {
 		return
 	}

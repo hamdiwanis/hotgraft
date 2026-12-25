@@ -47,22 +47,12 @@ func writeCode(ws []*write) (string, error) {
 			return "", fmt.Errorf("trampoline: VirtualProtect rwx: %w", err)
 		}
 	}
-	werr := whenQuiet(ws, func() bool {
-		for _, w := range ws {
-			if w.ready() {
-				storeCode(w.addr, w.b)
-				w.done = true
-			}
-		}
-		return true
-	})
+	werr := whenQuiet(ws, func() verdict { return storeAll(ws) })
 
 	err := restore(len(ps))
 	proc, _, _ := procGetCurrentProcess.Call()
 	for _, w := range ws {
-		if w.done {
-			procFlushInstructionCache.Call(proc, w.addr, uintptr(len(w.b)))
-		}
+		procFlushInstructionCache.Call(proc, w.addr, uintptr(len(w.b)))
 	}
 	if werr != nil {
 		return "", werr

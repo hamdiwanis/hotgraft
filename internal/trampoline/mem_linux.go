@@ -13,8 +13,8 @@ import (
 // stw_linux.go). Linux allows RWX mappings unless a security module forbids it,
 // and the pages of loaded code are always mapped so (mmap/pool_linux.go).
 // Nothing between stopping and starting the world allocates or enters the
-// scheduler: only raw syscalls, stores and the goroutine check (see quiesce.go)
-// when a guard lists PCs. After an error, done tells which were written.
+// scheduler: only raw syscalls, stores and the checks before them (quiesce.go).
+// After an error, done tells which were written.
 func writeCode(ws []*write) (string, error) {
 	ps := pagesOf(slices.DeleteFunc(slices.Clone(ws), func(w *write) bool { return mmap.InPool(w.addr) }),
 		uintptr(syscall.Getpagesize()))
@@ -25,33 +25,26 @@ func writeCode(ws []*write) (string, error) {
 	const rx, rwx = syscall.PROT_READ | syscall.PROT_EXEC, syscall.PROT_READ | syscall.PROT_WRITE | syscall.PROT_EXEC
 
 	var e1, e2 syscall.Errno
-	err := whenQuiet(ws, func() bool {
+	err := whenQuiet(ws, func() verdict {
 		for i, p := range ps {
 			if e1 = protect(p, rwx); e1 != 0 {
 				for _, p := range ps[:i] {
 					protect(p, rx)
 				}
-				return false
+				return failed
 			}
 		}
-		for _, w := range ws {
-			if w.ready() {
-				storeCode(w.addr, w.b)
-			}
-		}
+		v := storeAll(ws)
 		for _, p := range ps {
 			if e := protect(p, rx); e != 0 {
 				e2 = e
 			}
 		}
 		for _, w := range ws {
-			if w.ready() {
-				flushICache(w.addr, len(w.b))
-				w.done = true
-			}
+			flushICache(w.addr, len(w.b))
 		}
 		syncCores()
-		return true
+		return v
 	})
 	if err != nil {
 		return "", err

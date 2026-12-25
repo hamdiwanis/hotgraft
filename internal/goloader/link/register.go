@@ -91,6 +91,7 @@ func regSymbol(symPtr map[string]uintptr, path string, isIgnoreItab bool) error 
 	//Address space layout randomization(ASLR)
 	//golang 1.15 symbol address has offset, before 1.15 offset is 0
 	addrOff := int64(uintptr(unsafe.Pointer(&os.Stdout))) - int64(symPtr[constants.OsStdout])
+	hostFile.slide = addrOff
 	for _, sym := range symbols {
 		code := strings.ToUpper(string(sym.Code))
 		if code == "B" || code == "D" || code == "T" || code == "R" {

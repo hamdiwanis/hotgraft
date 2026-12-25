@@ -2,9 +2,9 @@ package trampoline
 
 import "github.com/hamdiwanis/hotgraft/internal/goloader/x86asm"
 
-// findStub locates the stack-growth stub of the function at entry (see
-// stub.go). Go's amd64 prologue compares the stack pointer with the guard and
-// branches to the stub, which reads:
+// findStub locates the stack-growth stub of the function at entry, whose code is
+// b (see stub.go). Go's amd64 prologue compares the stack pointer with the guard
+// and branches to the stub, which reads:
 //
 //	MOVQ AX, 8(SP)   // spill the argument registers the function reads
 //	CALL runtime.morestack_noctxt(SB)
@@ -13,14 +13,14 @@ import "github.com/hamdiwanis/hotgraft/internal/goloader/x86asm"
 //
 // Before the JMP there can be a NOP, so that it does not cross a 32-byte
 // boundary, which some CPUs run slowly.
-func findStub(entry uintptr) (s stub, ok bool) {
+func findStub(entry uintptr, b []byte) (s stub, ok bool) {
 	// The prologue's first conditional branch (JLS, or JCS for a huge
 	// frame) goes to the stub. Anything else first, such as the jump an
 	// earlier patch wrote over the entry, means there is no stub to find.
 	var start uintptr
 	pc := entry
 	for i := 0; i < 6 && start == 0; i++ {
-		inst, ok := decodeAt(entry, pc)
+		inst, ok := decodeAt(b, pc-entry)
 		if !ok {
 			return stub{}, false
 		}
@@ -39,7 +39,7 @@ func findStub(entry uintptr) (s stub, ok bool) {
 	}
 	pc = start
 	for i := 0; i < 64; i++ {
-		inst, ok := decodeAt(entry, pc)
+		inst, ok := decodeAt(b, pc-entry)
 		if !ok {
 			return stub{}, false
 		}
@@ -61,7 +61,7 @@ func findStub(entry uintptr) (s stub, ok bool) {
 			return stub{}, false
 		default:
 			if s.lo != 0 && inst.Op != x86asm.NOP {
-				s.reloads = append(s.reloads, string(code(pc, inst.Len)))
+				s.reloads = append(s.reloads, string(b[pc-entry:next-entry]))
 			}
 		}
 		pc = next
@@ -69,12 +69,11 @@ func findStub(entry uintptr) (s stub, ok bool) {
 	return stub{}, false
 }
 
-// decodeAt decodes the instruction at pc, which must lie in the function at
-// entry.
-func decodeAt(entry, pc uintptr) (x86asm.Inst, bool) {
-	if !inFunc(entry, pc) {
+// decodeAt decodes the instruction at offset off of b.
+func decodeAt(b []byte, off uintptr) (x86asm.Inst, bool) {
+	if off >= uintptr(len(b)) {
 		return x86asm.Inst{}, false
 	}
-	inst, err := x86asm.Decode(code(pc, 16), 64)
+	inst, err := x86asm.Decode(b[off:], 64)
 	return inst, err == nil
 }

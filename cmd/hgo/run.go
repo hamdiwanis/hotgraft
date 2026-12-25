@@ -306,6 +306,10 @@ func (r *runner) patch(dirs []string) {
 		r.restartNow(why...)
 		return
 	}
+	if err := r.checkBreakpoints(all, changes); err != nil {
+		failed(fmt.Errorf("%w\nclear it and save again", err))
+		return
+	}
 	var patched, old []string
 	last := -1 // of the packages to patch
 	for i, d := range changes {
@@ -329,6 +333,11 @@ func (r *runner) patch(dirs []string) {
 		}
 		funcs, err := c.s.apply(c, d, save)
 		if err != nil {
+			if bp := (*breakpointError)(nil); errors.As(err, &bp) {
+				// Someone is debugging: keep the process, and r.pending.
+				failed(fmt.Errorf("%w\nclear it and save again", err))
+				return
+			}
 			why := reasons(err)
 			if why == nil {
 				why = []string{err.Error()}
@@ -361,6 +370,38 @@ func (r *runner) patch(dirs []string) {
 // sortedOnce returns the strings sorted, each once.
 func sortedOnce(list []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(list)))
+}
+
+// checkBreakpoints returns an error if a debugger is in the way of any of the
+// changes, so that a save of several packages is patched whole or not at all.
+// The agent makes sure of that for one.
+func (r *runner) checkBreakpoints(all []*compiled, changes []*diff.Result) error {
+	var reqs []proto.Request
+	for i, c := range all {
+		if len(changes[i].Changed) > 0 {
+			req := request(c, changes[i])
+			req.Check = true
+			reqs = append(reqs, req)
+		}
+	}
+	if len(reqs) < 2 {
+		return nil
+	}
+	set := &breakpointError{}
+	for _, req := range reqs {
+		var bp *breakpointError
+		if _, err := all[0].s.send(req, ""); errors.As(err, &bp) {
+			set.funcs = append(set.funcs, bp.funcs...)
+		} else if err != nil {
+			return nil // apply will say it better
+		}
+	}
+	if len(set.funcs) == 0 {
+		return nil
+	}
+	slices.Sort(set.funcs)
+	set.funcs = slices.Compact(set.funcs)
+	return set
 }
 
 // discover finds the packages of the program's own that the pending ones

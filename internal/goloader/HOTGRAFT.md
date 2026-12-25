@@ -41,6 +41,8 @@ Go 1.28 release candidate.
   Replaces upstream's dependency on a copy of `$GOROOT/src/cmd/internal`.
 - `link/hostsyms.go`: the program's own symbol table is read with
   `debug/elf` / `debug/macho` instead of `cmd/internal/objfile`.
+- `link/hostsyms.go` `HostCode`: the program's code as it is in its file, to
+  tell what a debugger changed in memory. `regSymbol` notes where it is.
 - `obj/abi.go`: the three ABI numbers previously taken from
   `cmd/internal/obj`.
 - Files only built for Go versions before 1.25 or for platforms hotgraft does

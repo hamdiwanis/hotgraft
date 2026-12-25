@@ -14,7 +14,7 @@ func TestStubPadding(t *testing.T) {
 	stubs, padded := 0, 0
 	for pc := funcAddr(runtime.GC); runtime.FuncForPC(pc) != nil; {
 		entry := runtime.FuncForPC(pc).Entry()
-		if s, ok := findStub(entry); ok {
+		if s, ok := findStub(entry, code(entry, int(funcEnd(entry)-entry))); ok {
 			stubs++
 			reloads, nops := 0, 0
 			for at := s.lo; at < s.hi; {

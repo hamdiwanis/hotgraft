@@ -26,7 +26,8 @@ import (
 //
 // Jumps written together share the stop and one walk of the stacks. Each is
 // still checked by itself: those that a goroutine is in the way of are left for
-// the next stop, and don't hold up the others.
+// the next stop, and don't hold up the others. A breakpoint in any of them does:
+// it stays until someone clears it (original.go).
 
 // Like stopTheWorld (stw.go), these need -ldflags=-checklinkname=0, which
 // every hotgraft dev build uses.
@@ -37,10 +38,12 @@ func forEachGRace(fn func(gp unsafe.Pointer))
 //go:linkname gcallers runtime.gcallers
 func gcallers(gp unsafe.Pointer, skip int, pcbuf []uintptr) int
 
-// write is a change of code: b goes to addr.
+// write is a change of code: b goes to addr, where want is now. A thunk has no
+// want: nothing was there before.
 type write struct {
 	addr uintptr
 	b    []byte
+	want []byte
 	g    guard
 	busy bool // a goroutine would resume at a PC that g lists
 	done bool
@@ -142,13 +145,16 @@ var scanG = func(gp unsafe.Pointer) {
 
 // whenQuiet stops the world, and calls apply to write those of ws that are
 // ready: all but the ones whose guard lists a PC at which a stopped goroutine
-// would resume. It does so again until all are done, or apply returns false.
-// Nothing in apply may allocate or enter the scheduler.
-func whenQuiet(ws []*write, apply func() bool) error {
+// would resume. It does so again until all are done, or apply fails. Before
+// each time it looks at the bytes to replace, also at those of the writes that
+// have to wait, and gives up if any are not what they should be. Nothing in
+// apply may allocate or enter the scheduler.
+func whenQuiet(ws []*write, apply func() verdict) error {
 	scan.spans = spansOf(ws)
 	defer func() { scan.spans = nil }()
-	return retry(func() bool {
-		w := stopTheWorld(0)
+	v := fine
+	err := retry(func() bool {
+		stop := stopTheWorld(0)
 		for _, w := range ws {
 			w.busy = false
 		}
@@ -159,11 +165,20 @@ func whenQuiet(ws []*write, apply func() bool) error {
 		for _, w := range ws {
 			ready = ready || w.ready()
 			left = left || w.busy && !w.done
+			if !w.done && v == fine {
+				v = look(w.addr, w.want)
+			}
 		}
-		ok := !ready || apply()
-		startTheWorld(w)
-		return !ok || !left
+		if ready && v == fine {
+			v = apply()
+		}
+		startTheWorld(stop)
+		return v != fine || !left
 	})
+	if err != nil {
+		return err
+	}
+	return v.err()
 }
 
 // errBusy is returned when goroutines kept being paused where the jump may not

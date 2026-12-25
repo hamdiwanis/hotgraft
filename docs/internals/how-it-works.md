@@ -76,7 +76,7 @@ How the jump is written safely, while other goroutines may be running the old fu
 
 | Platform | Method |
 |---|---|
-| arm64 (Linux) | Stop the world, write the instruction with one atomic store, flush the instruction cache. arm64 allows changing one `B` under a running core. |
+| arm64 (Linux) | Stop the world, write the instruction with one atomic compare-and-swap, flush the instruction cache. arm64 allows changing one `B` under a running core. |
 | arm64 (macOS) | Copy the page, patch the copy, and swap it over the original in one `mach_vm_remap`: on Apple silicon a page is never writable and executable at once. The far jump is swapped in the same way with the world stopped. |
 | amd64 | Stop the world, check that no goroutine is paused inside the 5 bytes; write; then serialize every core before it runs again (`membarrier` on Linux, the return from the kernel on macOS and Windows). |
 | Windows (both) | Make the page writable with `VirtualProtect`, stop the world only for the store, restore the protection and flush the instruction cache. |
@@ -90,6 +90,16 @@ A goroutine that is about to enter the old function needs care as well. Function
 Goroutines already **inside** the old function finish on the old code, which stays in memory.
 
 When the last package of a save is redirected, the agent calls the functions the program registered with [`reload.OnPatch`](../guide/what-patches-live.md#what-was-made-at-startup), in a goroutine of their own. `reload` and the agent only share a list of functions (`internal/onpatch`), so the package brings nothing of the loader into a normal build.
+
+### Breakpoints
+
+A debugger sets a breakpoint by writing an instruction over the program's code (`INT3`, one byte, on amd64; `BRK`, four bytes, on arm64). When the breakpoint is cleared, or the debugger detaches, it writes the old bytes back. If a jump was written there meanwhile, the old byte ends up in the middle of it and the next call goes anywhere.
+
+So the agent knows what the bytes it replaces must be: those in the program's file, or the jump it wrote there itself. For code that a patch loaded, it notes them right after loading. It compares them for every function of a patch, and every copy of it that an earlier patch loaded, before it loads the patch, and again with the world stopped before it writes the first jump. If a breakpoint is there, the whole patch is refused and nothing changes; with a save of several packages, `hgo` has the agent look at all of them before it patches the first. `hgo` then asks for the breakpoint to be cleared instead of restarting the program, since someone is debugging it. If the bytes differ in another way, something else patches the program, and `hgo` restarts it.
+
+Stopping the world does not stop a debugger, which is another process. So the write itself is a compare-and-swap: a breakpoint that is set after the last look is seen by the instruction that would overwrite it. The jumps written until then are taken back. On macOS on arm64, where a whole page is swapped, that is not possible: a breakpoint that is set in the few microseconds between the last look and the swap is lost.
+
+A breakpoint further into the old function does no harm.
 
 ## Where things live
 

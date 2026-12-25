@@ -45,6 +45,8 @@ type Request struct {
 	// Instance is Response.Instance of the earlier patches, if there were
 	// any. A program that is another one by now refuses the request.
 	Instance string `json:"instance,omitempty"`
+	// Check asks only for Response.Breakpoints: nothing is loaded.
+	Check bool `json:"check,omitempty"`
 }
 
 // Archive is a compiled package archive (a build-cache .a file).
@@ -64,6 +66,10 @@ type Response struct {
 	// Unresolved lists symbols neither the program nor the request provides;
 	// the caller can retry with the archives of their packages.
 	Unresolved []string `json:"unresolved,omitempty"`
+	// Breakpoints lists functions that a debugger has a breakpoint in where
+	// the jump goes. The program is as it was, and the request can be sent
+	// again once they are cleared.
+	Breakpoints []string `json:"breakpoints,omitempty"`
 	// NeedsRestart means the patch can never be applied to this process, for
 	// example because it needs a package whose initialization never ran.
 	NeedsRestart bool     `json:"needs_restart,omitempty"`

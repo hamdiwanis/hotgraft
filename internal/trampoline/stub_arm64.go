@@ -2,8 +2,8 @@ package trampoline
 
 import "encoding/binary"
 
-// findStub locates the stack-growth stub of the function at entry (see
-// stub.go). Go's arm64 prologue compares the stack pointer with the guard and
+// findStub locates the stack-growth stub of the function at entry, whose code
+// is b (see stub.go). Go's arm64 prologue compares the stack pointer with the guard and
 // branches (B.cond) to the stub, which reads:
 //
 //	MOVD R30, R3
@@ -11,11 +11,12 @@ import "encoding/binary"
 //	BL   runtime.morestack_noctxt(SB)
 //	MOVD 8(RSP), R0  // reload them
 //	B    entry
-func findStub(entry uintptr) (s stub, ok bool) {
-	word := func(pc uintptr) uint32 { return binary.LittleEndian.Uint32(code(pc, 4)) }
+func findStub(entry uintptr, b []byte) (s stub, ok bool) {
+	word := func(pc uintptr) uint32 { return binary.LittleEndian.Uint32(b[pc-entry:]) }
+	inside := func(pc uintptr) bool { return pc >= entry && pc-entry+4 <= uintptr(len(b)) }
 	var start uintptr
 	for pc := entry; pc < entry+8*4 && start == 0; pc += 4 {
-		if !inFunc(entry, pc) {
+		if !inside(pc) {
 			return stub{}, false
 		}
 		switch w := word(pc); {
@@ -29,7 +30,7 @@ func findStub(entry uintptr) (s stub, ok bool) {
 		return stub{}, false
 	}
 	for pc := start; pc < start+64*4; pc += 4 {
-		if !inFunc(entry, pc) {
+		if !inside(pc) {
 			return stub{}, false
 		}
 		switch w := word(pc); {
@@ -48,7 +49,7 @@ func findStub(entry uintptr) (s stub, ok bool) {
 			return stub{}, false
 		default:
 			if s.lo != 0 {
-				s.reloads = append(s.reloads, string(code(pc, 4)))
+				s.reloads = append(s.reloads, string(b[pc-entry:][:4]))
 			}
 		}
 	}

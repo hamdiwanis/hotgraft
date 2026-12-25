@@ -29,19 +29,13 @@ type stub struct {
 	reloads []string // the reload instructions, as bytes
 }
 
-// needs returns the stub of the function at to, which tells the registers it
-// needs at entry. Without a stub that is not known, and all may be needed.
-func needs(to uintptr) stub {
-	s, ok := findStub(to)
-	if !ok {
-		s.reloads = []string{"unknown"}
-	}
-	return s
+// needsMore reports whether the function at to needs registers at entry that
+// the stub old does not reload. Without a stub of its own that is not known,
+// and all may be needed.
+func needsMore(old stub, to uintptr) bool {
+	o := originalOf(to)
+	return !o.hasStub || !subset(o.stub.reloads, old.reloads)
 }
-
-// needsMore reports whether a function with the stub cur needs registers at
-// entry that the stub old does not reload.
-func needsMore(old, cur stub) bool { return !subset(cur.reloads, old.reloads) }
 
 func subset(a, b []string) bool {
 	for _, x := range a {

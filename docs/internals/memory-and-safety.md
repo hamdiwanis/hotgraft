@@ -24,6 +24,7 @@ The Go garbage collector doesn't track memory outside its heap, so proving all t
 - The jump is written with the world stopped (or, on Apple silicon, by swapping the whole page atomically), so no goroutine is ever caught in a half-written instruction.
 - A stopped goroutine isn't always at a function's entry: the runtime can preempt a small leaf function between its first instructions. When a jump covers more than one old instruction, the agent checks every goroutine's stack with the world stopped and writes only if none would resume inside the jump, retrying for at least a second. If the old function loops back into those bytes, no goroutine may be in it at all.
 - A goroutine stopped just before it enters an old function finishes that call in the old version if the new one uses arguments the old one ignored ([how](how-it-works.md#_5-redirect)).
+- Nothing is written over a debugger's breakpoint. The agent compares the bytes a jump replaces with the program's file, or with the jump it wrote there itself, and refuses the patch if they differ ([why](how-it-works.md#breakpoints)).
 - A closure that exists already runs new code only if that captures the same variables in the same places.
 - A patch is applied whole or not at all: every redirect is checked first, and the ones written are undone if a later one fails.
 - If the program file on disk is no longer the running program, or has no symbol table, the agent refuses to patch instead of resolving symbols to wrong addresses.

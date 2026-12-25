@@ -74,6 +74,9 @@ func patchCmd(args []string) error {
 	t0 := time.Now()
 	patched, err := s.apply(c, d, fullNames(c.names(d)))
 	if err != nil {
+		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
+			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
+		}
 		return err
 	}
 	if err := s.save(); err != nil {
@@ -361,12 +364,19 @@ func kept(funcs []string) {
 	}
 }
 
+// request asks the agent to patch what d lists from c.
+func request(c *compiled, d *diff.Result) proto.Request {
+	return proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures, Init: c.init}
+}
+
 // apply patches what d lists from c into the process and records c as
 // running. patched is as in proto.Request. It returns the functions patched,
 // or if there are none, the packages whose init ran, as names does.
 func (s *session) apply(c *compiled, d *diff.Result, patched []string) ([]string, error) {
 	t0 := time.Now()
-	resp, err := s.send(proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures, Init: c.init, Patched: patched}, c.res.ImportCfg)
+	req := request(c, d)
+	req.Patched = patched
+	resp, err := s.send(req, c.res.ImportCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -416,8 +426,12 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 			}
 		}
 		switch {
+		case len(resp.Breakpoints) > 0:
+			return nil, &breakpointError{resp.Breakpoints}
 		case resp.OK:
-			*s.instance = resp.Instance
+			if !req.Check { // which leaves the program without a patch
+				*s.instance = resp.Instance
+			}
 			if len(req.Archives) > 0 {
 				var pkgs []string
 				for _, a := range req.Archives {
@@ -455,6 +469,15 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 type agentError struct{ msg string }
 
 func (e *agentError) Error() string { return "agent: " + e.msg }
+
+// breakpointError is a patch that was refused, or part of one, because a
+// debugger has breakpoints in these functions where the jump goes. Clearing
+// one later would put the old code back into the middle of the jump.
+type breakpointError struct{ funcs []string }
+
+func (e *breakpointError) Error() string {
+	return "not patched: a debugger has a breakpoint at the start of " + names(e.funcs)
+}
 
 func send(pid int, req proto.Request) (*proto.Response, error) {
 	// Only talk to an agent in a folder no one else can write to.
