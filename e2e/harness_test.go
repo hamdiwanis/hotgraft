@@ -371,24 +371,28 @@ func (s *Session) Save(rs []Replace, undo bool) {
 		}
 		files[p] = strings.Replace(src, old, new, 1)
 	}
-	writeTogether(s.t, order, files)
+	writeTogether(s.t, s.cmd.Process, order, files)
 }
 
 func writeAtomic(t *testing.T, path, data string) {
 	t.Helper()
-	writeTogether(t, []string{path}, map[string]string{path: data})
+	writeTogether(t, nil, []string{path}, map[string]string{path: data})
 }
 
-// writeTogether saves files, in this order, as close together as it can: hgo
-// takes a pause of 20ms for the end of a save, and a busy CI machine easily
-// makes one while a file is written.
-func writeTogether(t *testing.T, order []string, files map[string]string) {
+// writeTogether saves files, in this order, as one save. hgo takes a pause of
+// 20ms for the end of one, and a busy CI machine easily makes that: ext4 may
+// write a file to the disk before it replaces another, which took 300ms there.
+// So hgo, if there is more than one file, does not run until all are in place.
+func writeTogether(t *testing.T, hgo *os.Process, order []string, files map[string]string) {
 	t.Helper()
 	const tmp = ".e2e-tmp"
 	for _, path := range order {
 		if err := os.WriteFile(path+tmp, []byte(files[path]), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if len(order) > 1 {
+		defer pause(t, hgo)()
 	}
 	for _, path := range order {
 		err := os.Rename(path+tmp, path)

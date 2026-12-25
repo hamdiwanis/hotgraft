@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"testing"
 )
 
 const exe = ""
@@ -17,3 +18,11 @@ func interrupt(p *os.Process) error { return p.Signal(syscall.SIGINT) }
 
 // dumpGoroutines makes a Go program print its goroutines and exit.
 func dumpGoroutines(p *os.Process) { _ = p.Signal(syscall.SIGQUIT) }
+
+// pause stops p until resume is called.
+func pause(t *testing.T, p *os.Process) (resume func()) {
+	if err := p.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	return func() { _ = p.Signal(syscall.SIGCONT) }
+}

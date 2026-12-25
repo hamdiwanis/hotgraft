@@ -33,7 +33,7 @@ func save(t *testing.T, s *Session, files map[string]string) {
 		}
 		order, paths[p] = append(order, p), data
 	}
-	writeTogether(t, order, paths)
+	writeTogether(t, s.cmd.Process, order, paths)
 }
 
 // step saves files and checks hgo's verdict and the page.

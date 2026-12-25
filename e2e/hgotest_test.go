@@ -125,7 +125,7 @@ func (s *testSession) run(name string, files map[string]string, pass bool, wants
 		}
 		order, paths[file] = append(order, file), files[f]
 	}
-	writeTogether(s.t, order, paths)
+	writeTogether(s.t, s.cmd.Process, order, paths)
 	for _, file := range gone {
 		if err := os.Remove(file); err != nil {
 			s.t.Fatal(err)
