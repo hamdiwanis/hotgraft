@@ -65,6 +65,9 @@ type Request struct {
 	// Find asks which of these symbols the process has. Such a request
 	// patches nothing.
 	Find []string `json:"find,omitempty"`
+	// Still asks which of these functions, all patched, run on in an old
+	// version. Such a request patches nothing either.
+	Still []string `json:"still,omitempty"`
 	// Patched are the functions that the request patches, by full name (without
 	// a symbol's escapes). Once it is applied, the agent calls what the program
 	// registered with reload.OnPatch. PKG.init stands for a package of Init,
@@ -148,9 +151,12 @@ type Response struct {
 	// Found answers Request.Find. For a type ("type:*main.T") it has the names
 	// of the methods. Unexported ones follow the symbol prefix of their package
 	// ("example.com/app.run").
-	Found    map[string][]string `json:"found,omitempty"`
-	PoolUsed int64               `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
-	PoolSize int64               `json:"pool_size,omitempty"`
+	Found map[string][]string `json:"found,omitempty"`
+	// Still answers Request.Still, with functions that a goroutine is in an old
+	// version of, and none in the newest.
+	Still    []string `json:"still,omitempty"`
+	PoolUsed int64    `json:"pool_used,omitempty"` // bytes of the code pool in use after this patch
+	PoolSize int64    `json:"pool_size,omitempty"`
 	// Loaded answers Request.Debug, if the patch loaded anything.
 	Loaded *Loaded `json:"loaded,omitempty"`
 	// Debugged means that a request with View.Replace was refused.

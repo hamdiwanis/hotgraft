@@ -139,6 +139,10 @@ func runCmd(args []string) error {
 		case <-r.control.requests():
 			r.asked()
 			continue
+		case old := <-r.looked():
+			r.still = nil
+			stillOld(old)
+			continue
 		case <-time.After(r.watch.interval(*poll)):
 		}
 		if r.app != nil && r.why == nil && r.app.replaced() {
@@ -154,6 +158,7 @@ func runCmd(args []string) error {
 		if ended {
 			continue // that comes first: what the program wrote before is not a save
 		}
+		r.forgetLook()
 		if r.app == nil {
 			// The last build failed, or the program crashed: try again with
 			// this save.
@@ -360,6 +365,9 @@ func (r *runner) patch(dirs []string) {
 	kept(old)
 	emit("patched", patchedEvent{fullNames(patched), fullNames(vars), float64(took.Microseconds()) / 1000, fullNames(old)})
 	r.hook.live(change{pid: r.app.cmd.Process.Pid, funcs: patched, vars: vars})
+	if len(patched) > 0 {
+		r.lookLater(patched)
+	}
 }
 
 // refusedError is an error for runner.refused.
@@ -834,6 +842,7 @@ type runner struct {
 	sigs            chan os.Signal
 	hook            *hook // -on-patch; nil without it, and until the program first ran
 	control         *control
+	still           *stillLook // nil if there is none to come
 }
 
 // exited returns a channel that is closed when the program that runs has ended.
@@ -1034,6 +1043,7 @@ var errEnded = errors.New("the program exited")
 // start builds and starts the program, and does it again if a file is saved
 // while it does: patches are only right for a program built from known code.
 func (r *runner) start() error {
+	r.forgetLook()
 	for tries := 1; ; tries++ {
 		if err := r.startOnce(); err != errSaved {
 			return err

@@ -41,7 +41,9 @@ function next(s, e) {
       return { ...s, phase: 'watching', package: e.package ?? s.package, pid: e.pid, packages: e.packages, errors: [], ...lost(s),
         reasons: s.phase === 'restarting' ? s.reasons : [] };
     case 'patched':
-      return { ...s, phase: 'patched', functions: [...list(e.functions), ...list(e.variables)], ms: e.duration_ms ?? 0, kept: list(e.kept_closures), errors: [], reasons: [] };
+      return { ...s, phase: 'patched', functions: [...list(e.functions), ...list(e.variables)], ms: e.duration_ms ?? 0, kept: list(e.kept_closures), old: [], errors: [], reasons: [] };
+    case 'still_running': // a moment after patched
+      return s.phase === 'patched' ? { ...s, old: list(e.functions) } : s;
     case 'unchanged':
       return { ...s, phase: 'unchanged', errors: [], reasons: [] };
     case 'compile_error':
@@ -121,6 +123,7 @@ function status(s) {
     case 'watching':
       return why ? show('debug-restart', `restarted: ${why}`, 'warning') : show('eye', `watching ${s.package}`);
     case 'patched':
+      if (s.old.length > 0) return show('info', `patched, but the old code still runs: ${some(s.old.map(shortName), 2)}`);
       return show('check', `patched ${some(s.functions.map(shortName), 2)} · ${duration(s.ms)}`);
     case 'unchanged':
       return show('eye', 'saved, nothing to patch');
@@ -152,6 +155,7 @@ function tooltip(s) {
   }
   if (s.phase === 'patched') {
     lines.push('Patched:', ...listed(s.functions));
+    if (s.old.length > 0) lines.push('Still in a call of the old code, the next one is new:', ...listed(s.old));
     if (s.kept.length > 0) lines.push('Closures that exist already keep their old code:', ...listed(s.kept));
   }
   if (s.phase === 'unknown') lines.push('This hgo writes events that the extension does not know. Update the extension.');

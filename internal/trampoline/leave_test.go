@@ -3,6 +3,7 @@ package trampoline
 import (
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -139,6 +140,50 @@ func TestWaitLeftBusy(t *testing.T) {
 	close(stop)
 	wg.Wait()
 	t.Logf("%d rounds", n)
+}
+
+func TestIn(t *testing.T) {
+	in := []uintptr{funcAddr(target), funcAddr(holds), funcAddr(holdsDeep), funcAddr(leaf)}
+	check := func(when string, want ...uintptr) {
+		t.Helper()
+		got := In(in)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: in %#x, want %#x", when, got, want)
+		}
+	}
+	check("nothing runs")
+	a, b, c := make(chan bool), make(chan bool), make(chan bool)
+	go holds(a)
+	<-a
+	check("one", funcAddr(holds))
+	go holdsDeep(b)
+	<-b
+	go holds(c)
+	<-c
+	check("two", funcAddr(holds), funcAddr(holdsDeep))
+	defer func(n int) { maxFrames = n }(maxFrames)
+	maxFrames = 100
+	check("too much to look at")
+	a <- true
+	b <- true
+	c <- true
+}
+
+// TestInNotStarted: a goroutine that has not run yet is not in its function, but
+// about to call it, which WaitLeft makes no difference of.
+func TestInNotStarted(t *testing.T) {
+	wrapper := []uintptr{goStatement(t)}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	ch := make(chan bool, 1000)
+	for range 200 {
+		starts(new(state), ch)
+		if in := In(wrapper); len(in) > 0 {
+			t.Fatal("a goroutine is in a function that it has not begun")
+		}
+		<-ch
+	}
 }
 
 func TestEnd(t *testing.T) {

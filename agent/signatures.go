@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"iter"
 	"maps"
 	"slices"
 	"time"
@@ -25,7 +26,7 @@ var patience = 500 * time.Millisecond
 
 // copiesOf returns the entries of all versions of the functions in names, by
 // the names the running code has.
-func copiesOf(names map[string]string) map[uintptr]string {
+func copiesOf(names iter.Seq[string]) map[uintptr]string {
 	out := map[uintptr]string{}
 	for name := range names {
 		if addr, ok := hostSyms[name]; ok && !moved[name] {
@@ -45,3 +46,24 @@ func left(copies map[uintptr]string) string {
 }
 
 func entries(copies map[uintptr]string) []uintptr { return slices.Sorted(maps.Keys(copies)) }
+
+// still returns those of the functions that a goroutine is in an old version of,
+// and none in the newest. Nothing gets into an old version after a patch, so
+// such a goroutine has been in it since before, and nobody has come to call the
+// function since, or stayed in it.
+func still(names []string) []string {
+	copies := copiesOf(slices.Values(names))
+	var old, renewed []string
+	for _, addr := range trampoline.In(entries(copies)) {
+		name := copies[addr]
+		switch loaded := loadedFuncs[name]; {
+		case len(loaded) == 0: // never patched
+		case addr == loaded[len(loaded)-1]:
+			renewed = append(renewed, name)
+		default:
+			old = append(old, name)
+		}
+	}
+	slices.Sort(old)
+	return slices.DeleteFunc(slices.Compact(old), func(name string) bool { return slices.Contains(renewed, name) })
+}

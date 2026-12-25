@@ -67,6 +67,18 @@ test('colors and tooltips', () => {
   assert.equal(after(watching, restarting, building, error, waiting, building, watching).restarts.length, 1);
 });
 
+test('the old code runs on', () => {
+  const main = e('patched', { functions: ['main.loop', 'main.tick'], duration_ms: 31.2, kept_closures: [] });
+  const still = e('still_running', { functions: ['main.loop'] });
+  assert.deepEqual(texts(main, still, patched).slice(1), ['patched, but the old code still runs: main.loop', 'patched store.Name · 31 ms']);
+  const s = status(after(watching, main, still));
+  assert.equal(s.level, undefined);
+  assert.match(s.tooltip, /Patched:\n  main\.loop\n  main\.tick\nStill in a call of the old code, the next one is new:\n  main\.loop$/);
+  // About a patch that something else came after.
+  const failed = after(watching, main, compileError);
+  assert.equal(next(failed, still), failed);
+});
+
 test('the program crashes', () => {
   assert.deepEqual(texts(watching, ...crashed, waiting, building, compileError, waiting, building, watching), [
     'watching ./cmd/server', 'crashed: panic: boom', 'crashed: panic: boom', 'crashed: panic: boom',
@@ -97,8 +109,9 @@ test('an event that it does not know changes nothing', () => {
     assert.equal(next(s, e('from_the_future', { pid: 1, message: 'x', errors: [1] })), s);
   }
   // Nor does a field that is missing.
-  for (const name of ['building', 'watching', 'patched', 'unchanged', 'compile_error', 'error', 'waiting', 'warning', 'crashed', 'exited', 'restarting', 'waiting_for_debugger', 'refused']) {
+  for (const name of ['building', 'watching', 'patched', 'unchanged', 'compile_error', 'error', 'waiting', 'warning', 'crashed', 'exited', 'restarting', 'waiting_for_debugger', 'refused', 'still_running']) {
     status(next(started('.'), { version: 1, event: name }));
+    status(next(after(patched), { version: 1, event: name }));
   }
   const s = unknownVersion(after(watching, compileError));
   assert.deepEqual(s.errors, []);

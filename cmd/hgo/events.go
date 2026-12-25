@@ -51,6 +51,9 @@ type (
 		DurationMS float64  `json:"duration_ms"`
 		Kept       []string `json:"kept_closures"`
 	}
+	stillRunningEvent struct {
+		Functions []string `json:"functions"`
+	}
 	restartingEvent struct {
 		Reasons []string `json:"reasons"`
 	}

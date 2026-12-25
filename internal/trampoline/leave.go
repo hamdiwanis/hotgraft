@@ -93,6 +93,37 @@ func RedirectAllLeft(js []Jump, entries []uintptr, patience time.Duration, vs ..
 	})
 }
 
+// maxFrames is how many frames In looks at: those of 10,000 goroutines or so,
+// which takes about 20 ms.
+var maxFrames = 100_000
+
+// In returns those of the functions at entries that a goroutine is in, after
+// one look. Unlike for WaitLeft, a goroutine that is about to begin a function is
+// not in it: if the function is redirected, it gets to the new code. If there is
+// too much to look at, In returns none.
+func In(entries []uintptr) []uintptr {
+	if len(entries) == 0 {
+		return nil
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	setLeave(entries)
+	leave.all, leave.frames = make([]bool, len(leave.funcs)), 0
+	w := stopTheWorld(0)
+	forEachGRace(inG)
+	startTheWorld(w)
+	if leave.frames > maxFrames {
+		return nil
+	}
+	var in []uintptr
+	for i, f := range leave.funcs {
+		if leave.all[i] {
+			in = append(in, f.lo)
+		}
+	}
+	return in
+}
+
 // extent is where the code of a function is: [lo, hi).
 type extent struct{ lo, hi uintptr }
 
@@ -131,7 +162,26 @@ var leave struct {
 	funcs  []extent // sorted
 	bottom extent
 	in     uintptr // the entry of one that a goroutine is in
+	all    []bool  // for In: which of funcs goroutines are in
+	frames int     // and how many it looked at
 	u      unwinder
+}
+
+// at returns which of leave.funcs pc is in, or -1.
+func at(pc uintptr) int {
+	// The last function that starts at the PC or before it.
+	i, j := 0, len(leave.funcs)
+	for i < j {
+		if m := int(uint(i+j) >> 1); leave.funcs[m].lo <= pc {
+			i = m + 1
+		} else {
+			j = m
+		}
+	}
+	if i > 0 && pc < leave.funcs[i-1].hi {
+		return i - 1
+	}
+	return -1
 }
 
 // unwinder is a runtime.unwinder: what the garbage collector walks stacks with.
@@ -161,21 +211,24 @@ var leaveG = func(gp unsafe.Pointer) {
 	last := uintptr(0)
 	for unwinderInit(&leave.u, gp, unwindSilentErrors); leave.u.pc != 0; unwinderNext(&leave.u) {
 		last = leave.u.pc
-		// The last function that starts at the PC or before it.
-		i, j := 0, len(leave.funcs)
-		for i < j {
-			if m := int(uint(i+j) >> 1); leave.funcs[m].lo <= last {
-				i = m + 1
-			} else {
-				j = m
-			}
-		}
-		if i > 0 && last < leave.funcs[i-1].hi {
-			leave.in = leave.funcs[i-1].lo
+		if i := at(last); i >= 0 {
+			leave.in = leave.funcs[i].lo
 			return
 		}
 	}
 	if last < leave.bottom.lo || last >= leave.bottom.hi {
 		leave.in = leave.funcs[0].lo // there may be more, so it could be any
+	}
+}
+
+var inG = func(gp unsafe.Pointer) {
+	if leave.frames > maxFrames || !hasStack(gp) {
+		return
+	}
+	for unwinderInit(&leave.u, gp, unwindSilentErrors); leave.u.pc != 0 && leave.frames <= maxFrames; unwinderNext(&leave.u) {
+		leave.frames++
+		if i := at(leave.u.pc); i >= 0 && leave.u.pc != leave.funcs[i].lo {
+			leave.all[i] = true
+		}
 	}
 }

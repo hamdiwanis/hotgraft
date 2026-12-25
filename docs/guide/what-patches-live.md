@@ -66,6 +66,15 @@ for {
 
 Put the work of a long-running loop in a function, and edit that function.
 
+If you do edit such a function, hgo looks 2 seconds after the patch whether it runs on with its old code, and tells you:
+
+```console
+hgo ✓ patched main.loop · 31ms
+hgo ! main.loop still runs its old code; the new one is used the next time it is called
+```
+
+That is no error. A slow request handler can be named too, and its next request gets the new code. For a loop that never ends there is no next call: [`hgo restart`](cli.md#hgo-restart) starts the program with the new code. hgo says nothing if another call already runs the new code, if you save again within the 2 seconds, or if a debugger is attached.
+
 ## New imports
 
 A package that a save imports for the first time is loaded, and its `init` runs at that moment, while the program is running. What it registers is there from then on: the next `sql.Open` or `image.Decode` finds the driver or format. Code that has run already doesn't run again, so a list of plugins that `main` made at startup stays as it was.

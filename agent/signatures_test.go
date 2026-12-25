@@ -154,7 +154,7 @@ func TestReplaceNotStarted(t *testing.T) {
 	defer func(d time.Duration) { patience = d }(patience)
 	patience = 0
 	wrapper, res := progPkg+".Tell.gowrap1", make(chan int, 1)
-	copies := copiesOf(map[string]string{wrapper: price})
+	copies := copiesOf(slices.Values([]string{wrapper}))
 	if len(copies) != 1 {
 		t.Fatalf("%s is not there: %v", wrapper, slices.Collect(maps.Values(copies)))
 	}
@@ -179,6 +179,39 @@ func TestReplaceNotStarted(t *testing.T) {
 	if f := left(copies); f != "" {
 		t.Errorf("%s was not left", f)
 	}
+}
+
+// Which functions run on with their old code, and nowhere with the new one.
+func TestStill(t *testing.T) {
+	stay := progPkg + ".Stay"
+	begin := func() (end func()) {
+		in, on, res := make(chan bool), make(chan bool), make(chan int, 1)
+		go func() { res <- testprog.Stay(3, in, on) }()
+		<-in
+		return func() { on <- true; <-res }
+	}
+	check := func(when string, want ...string) {
+		t.Helper()
+		// This test is in Run, which was never patched.
+		resp := Apply(proto.Request{Still: []string{stay, "testing.(*T).Run", "main.gone"}})
+		if !resp.OK || !slices.Equal(resp.Still, want) {
+			t.Errorf("%s: %+v, want %q", when, resp, want)
+		}
+	}
+	version := func(add string) { apply(t, request(t, "Stay", "return a + price(n)", "return a + price(n)"+add)) }
+	t.Cleanup(func() { version("") })
+
+	first := begin()
+	version(" + 1")
+	check("patched under way", stay)
+	version(" + 2")
+	check("patched again", stay)
+	second := begin()
+	check("called again")
+	second()
+	check("the old one runs on", stay)
+	first()
+	check("no one is in it")
 }
 
 // Under load no call gets the arguments of the other version.

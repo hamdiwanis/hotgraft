@@ -181,9 +181,14 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return resp
 	}
 
+	if len(req.Still) > 0 {
+		resp.Still, resp.OK = still(req.Still), true
+		return resp
+	}
+
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
-	callers, out := copiesOf(req.Leave), copiesOf(req.Left)
+	callers, out := copiesOf(maps.Keys(req.Leave)), copiesOf(maps.Keys(req.Left))
 	stays := func(f string) proto.Response {
 		resp = fail(fmt.Errorf("%s is still running, and calls the version of %s from before the patch", f, req.Leave[f]))
 		resp.NeedsRestart, resp.Running = true, f

@@ -68,7 +68,7 @@ hgo ✗ compile error
 | `✓` | A save is live: the functions patched and the variables that got a new [initial value](what-patches-live.md#new-initial-values), and the time from save to live code. |
 | `·` | Nothing to do: the save changed nothing compiled (a comment, formatting) or left an embedded file as it was, the program exited cleanly, or hgo is waiting for the next save. |
 | `↻` | Restarting, with the reasons under it. |
-| `!` | A warning; hgo carries on. |
+| `!` | A warning, or something to know about the last save; hgo carries on. |
 | `✗` | An error. A compile error keeps the program running the last good code, and so does a debugger's breakpoint that is [in the way of a patch](debugging.md#save-while-debugging). |
 
 Colors are used only when standard error is a terminal. `NO_COLOR` (any value) or `TERM=dumb` turns them off; `FORCE_COLOR` turns them on.
@@ -205,6 +205,7 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 | `building` | `package`, `dir` | The program is being built, at the start or for a restart. The old one runs meanwhile. `package` is as in the messages, `dir` its folder. |
 | `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
 | `patched` | `functions`, `variables`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `variables` those that got a new initial value, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
+| `still_running` | `functions` | About 2 seconds after `patched`: these functions [run on with their old code](what-patches-live.md#when-does-new-code-run), such as a loop in `main`. The new code is used the next time they are called. It comes once for a patch, and not if something was saved meanwhile. |
 | `unchanged` | | A save changed no function and no embedded file. |
 | `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
 | `waiting_for_debugger` | | A save has to wait: a debugger holds the program, at a breakpoint for example. The save's result follows when the program goes on. |
