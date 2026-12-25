@@ -36,13 +36,13 @@ import (
 // A closure that is not in it is unknown, and never taken for another one.
 type Captures map[string]string
 
-// ClosureFlag makes the compiler report the variables closures capture, in
-// the order of the closure object's fields. It does not change the object, but
-// the compiler then generates code on one core only.
-const ClosureFlag = "-d=closure=1"
+// ReportFlags make the compiler report the variables closures capture, in the
+// order of the closure object's fields, and where parameters go. They do not
+// change the object, but the compiler then generates code on one core only.
+var ReportFlags = []string{"-m=2", "-d=closure=1,escapemutationscalls=1"}
 
 var (
-	closureReport = regexp.MustCompile(`^(.+?:\d+(?::\d+)?): (?:(heap|stack) closure, captured vars = \[(.*)\]|closure converted to global)$`)
+	closureReport = regexp.MustCompile(`^(.+?:\d+(?::\d+)?): (heap|stack) closure, captured vars = \[(.*)\]$`)
 	autotmp       = regexp.MustCompile(`\.autotmp_\d+`)
 )
 
@@ -52,51 +52,51 @@ type report struct {
 	vars []string
 }
 
-// ParseCaptures takes the compiler's closure reports out of its output and
-// returns them with the remaining output. The reports name the variables;
-// files, the sources by path as passed to the compiler, tell which variable
-// each name is.
-func ParseCaptures(output string, files map[string][]byte) (Captures, string) {
+// ParseReport reads the compiler's output with ReportFlags. The reports name
+// the variables; files, the sources by path as passed to the compiler, tell
+// which variable each name is.
+func ParseReport(output string, files map[string][]byte) (Captures, Leaks) {
 	reports := map[string]report{}
-	var rest []string
-	for _, l := range strings.Split(output, "\n") {
-		l = strings.TrimSuffix(l, "\r")
-		m := closureReport.FindStringSubmatch(l)
-		switch {
-		case m == nil:
-			rest = append(rest, l)
-		case m[2] != "":
-			// On Windows too the compiler prints paths with slashes.
-			reports[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
+	params := leakReports{map[string][]Leak{}, map[string]bool{}}
+	for l := range strings.Lines(output) {
+		l = strings.TrimRight(l, "\r\n")
+		if strings.Contains(l, " closure, captured vars = ") {
+			if m := closureReport.FindStringSubmatch(l); m != nil {
+				// On Windows too the compiler prints paths with slashes.
+				reports[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
+			}
+			continue
 		}
+		params.add(l)
 	}
-	caps := Captures{}
-	for f, src := range files {
-		caps.add(f, src, reports)
+	caps, leaks := Captures{}, Leaks{}
+	for path, src := range files {
+		fset := token.NewFileSet()
+		// The parser's own identifier resolution is enough for local variables,
+		// and works without the types of the packages the file imports.
+		f, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			continue
+		}
+		qualify(f)
+		s := &sourceFile{fset, f}
+		caps.add(path, s, reports)
+		leaks.add(s, params)
 	}
-	return caps, strings.Join(rest, "\n")
+	return caps, leaks
 }
 
 // add describes the closures in a source file. Literals that start on the
 // same line share an entry: if one of them changes, none of them is taken for
 // the same.
-func (c Captures) add(path string, src []byte, reports map[string]report) {
-	fset := token.NewFileSet()
-	// The parser's own identifier resolution is enough for local variables,
-	// and works without the types of the packages the file imports.
-	f, err := parser.ParseFile(fset, path, src, 0)
-	if err != nil {
-		return
-	}
-	qualify(f)
-	s := &sourceFile{fset, f}
+func (c Captures) add(path string, s *sourceFile, reports map[string]report) {
 	var fn ast.Node // the enclosing function declaration, if any
-	ast.Inspect(f, func(n ast.Node) bool {
+	ast.Inspect(s.file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncDecl:
 			fn = n
 		case *ast.FuncLit, *ast.RangeStmt:
-			p := fset.Position(n.Pos())
+			p := s.fset.Position(n.Pos())
 			if p.Filename != path {
 				return true // a //line directive: the position names another file
 			}
@@ -116,12 +116,16 @@ func (c Captures) add(path string, src []byte, reports map[string]report) {
 
 // of returns the description of the closure s; ok is false if it is unknown.
 func (c Captures) of(s *obj.ObjSymbol) (desc string, ok bool) {
-	if s == nil || s.Func == nil || len(s.Func.File) == 0 {
-		return "", false
-	}
-	file := filepath.ToSlash(strings.TrimPrefix(s.Func.File[0], constants.FileSymPrefix))
-	desc, ok = c[file+":"+strconv.Itoa(int(s.Func.StartLine))]
+	desc, ok = c[position(s)]
 	return desc, ok
+}
+
+// position returns where the function s starts, "" if that is unknown.
+func position(s *obj.ObjSymbol) string {
+	if s == nil || s.Func == nil || len(s.Func.File) == 0 {
+		return ""
+	}
+	return filepath.ToSlash(strings.TrimPrefix(s.Func.File[0], constants.FileSymPrefix)) + ":" + strconv.Itoa(int(s.Func.StartLine))
 }
 
 // lasting reports whether the closure s can outlive the call that made it:

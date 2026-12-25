@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
+	"github.com/hamdiwanis/hotgraft/internal/diff"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
@@ -264,11 +265,17 @@ func (r *runner) patch(dirs []string) {
 			return // keep r.pending: try again with the next save
 		}
 		overrides[c.res.ImportPath] = c.res.Object
+		c.same = !r.pending[d] && !stale[d]
 		if c.api != s.api || stale[d] {
 			// Importers compiled the old constants, types or generic code,
 			// and theirs did through them.
 			for _, dd := range r.importers(s.importPath) {
 				todo[dd], stale[dd] = true, true
+			}
+		} else if users := r.importers(s.importPath); len(users) > 0 && !s.added && weaker(s.base, c.res.Object) {
+			// They may pass on the addresses of variables on their stacks.
+			for _, dd := range users {
+				todo[dd] = true
 			}
 		}
 		all = append(all, c)
@@ -304,6 +311,15 @@ func (r *runner) patch(dirs []string) {
 		})
 		edits[i] = edit{c, d}
 	}
+	var remains []diff.Remains
+	for _, s := range r.sessions {
+		remains = append(remains, s.remains)
+	}
+	left, why := escapes(edits, remains)
+	if len(why) > 0 {
+		r.restartNow(why...)
+		return
+	}
 	for _, e := range edits {
 		r.methods.add(e.d.Methods)
 	}
@@ -315,7 +331,7 @@ func (r *runner) patch(dirs []string) {
 		r.refused(err)
 		return
 	}
-	patched, err := apply(edits, r.affected(all))
+	patched, err := apply(edits, r.affected(all), left)
 	if err != nil {
 		r.refused(err)
 		return

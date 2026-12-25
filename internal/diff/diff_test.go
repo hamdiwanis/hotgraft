@@ -181,17 +181,14 @@ func compilePkg(t *testing.T, dir, name, pkgPath, src string) Object {
 	}
 	out := filepath.Join(dir, name+".o")
 	gobin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	c := exec.Command(gobin, "tool", "compile", "-p", pkgPath, "-l", ClosureFlag, "-importcfg", importcfg(t), "-o", out, f)
+	c := exec.Command(gobin, append([]string{"tool", "compile", "-p", pkgPath, "-l", "-importcfg", importcfg(t), "-o", out}, append(ReportFlags, f)...)...)
 	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	b, err := c.CombinedOutput()
-	caps, msg := ParseCaptures(string(b), map[string][]byte{f: []byte(src)})
 	if err != nil {
-		t.Fatalf("compile: %v\n%s", err, msg)
+		t.Fatalf("compile: %v\n%s", err, b)
 	}
-	if msg = strings.TrimSpace(msg); msg != "" {
-		t.Fatalf("unexpected compiler output: %s", msg)
-	}
-	return Object{File: out, Captures: func() Captures { return caps }}
+	caps, leaks := ParseReport(string(b), map[string][]byte{f: []byte(src)})
+	return Object{File: out, Captures: func() Captures { return caps }, Leaks: func() Leaks { return leaks }}
 }
 
 func objects(t *testing.T, pkgPath, before, after string) *Result {

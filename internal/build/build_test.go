@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -369,9 +370,10 @@ func TestBuilder(t *testing.T) {
 func TestDebug(t *testing.T) {
 	const pkg = "example.com/app/lib"
 	dir := module(t, map[string]string{
-		"go.mod":     "module example.com/app\n\ngo 1.25\n",
-		"main.go":    "package main\n\nimport \"example.com/app/lib\"\n\nfunc main() { println(lib.F(1)()) }\n",
-		"lib/lib.go": "package lib\n\nfunc F(x int) func() int {\n\ty := x * 2\n\tz := y + 1\n\treturn func() int { return y * z }\n}\n",
+		"go.mod":  "module example.com/app\n\ngo 1.25\n",
+		"main.go": "package main\n\nimport \"example.com/app/lib\"\n\nfunc main() { println(lib.F(1)()) }\n",
+		"lib/lib.go": "package lib\n\nfunc F(x int) func() int {\n\ty := x * 2\n\tz := y + 1\n\treturn func() int { return y * z }\n}\n" +
+			"\nfunc G(s string) byte { return last([]byte(s)) }\n\nfunc last(b []byte) byte { return b[len(b)-1] }\n",
 	})
 	lib := filepath.Join(dir, "lib")
 	var objects []diff.Object
@@ -498,6 +500,10 @@ func TestCompileQuick(t *testing.T) {
 	}
 	if caps := quick.Captures(); len(caps) != 2 || !maps.Equal(caps, slow.Captures()) {
 		t.Errorf("captures = %q, want %q", caps, slow.Captures())
+	}
+	want := []diff.Leak{{Param: 0, Name: "a", To: "heap"}} // b is only printed
+	if leaks := quick.Leaks(); !slices.Equal(leaks["F"], want) || !reflect.DeepEqual(leaks, slow.Leaks()) {
+		t.Errorf("leaks = %v, want %v", leaks, slow.Leaks())
 	}
 	for at, desc := range quick.Captures() {
 		if !strings.HasPrefix(desc, "heap ") {

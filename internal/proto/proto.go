@@ -33,6 +33,10 @@ type Request struct {
 	// function, with that one. The patch is only good once no goroutine is in
 	// an old version of theirs. If one stays, Response.Running names it.
 	Leave map[string]string `json:"leave,omitempty"`
+	// Left are functions of the running code that no goroutine may be in, in any
+	// version, at the moment the patch takes effect. If one stays, the patch is
+	// not made, and Response.Error is what the map has for the function.
+	Left map[string]string `json:"left,omitempty"`
 	// Init lists packages that Object imports and the program may not have.
 	// Those that are new to it are loaded and initialized even if no function
 	// needs them: import _ "x" is there for what the init of x does.

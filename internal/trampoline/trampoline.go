@@ -89,6 +89,11 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 func RedirectAll(js []Jump) ([]*Patch, error) {
 	mu.Lock()
 	defer mu.Unlock()
+	return redirectAll(js, redirectCode)
+}
+
+// redirectAll makes the redirects with writeAll: redirectCode, or what uses it.
+func redirectAll(js []Jump, writeAll func(ws []*write) (string, error)) ([]*Patch, error) {
 	fail := func(from uintptr, err error) ([]*Patch, error) { return nil, &JumpError{from, err} }
 
 	for _, j := range js {
@@ -163,7 +168,10 @@ func RedirectAll(js []Jump) ([]*Patch, error) {
 			ws[i].g.slo, ws[i].g.shi = 0, 0
 		}
 	}
-	mode, err := redirectCode(append(frames, ws...))
+	mode, err := writeAll(append(frames, ws...))
+	if in := (*StillInError)(nil); errors.As(err, &in) {
+		return nil, err
+	}
 	if err != nil {
 		var written []*Patch
 		at := -1 // which was in the way

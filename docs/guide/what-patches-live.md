@@ -24,6 +24,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Functions deleted and put back, changed or not | <span class="chip live">live</span> |
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
 | The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface or has a value receiver | <span class="chip restart">restart</span> |
+| A function that now keeps a pointer it only looked at before, if [a loop that is running passes it a variable on its stack](#pointers-to-the-stack) | <span class="chip restart">restart</span> |
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
 | A method with a pointer receiver that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | New methods with a value receiver (they change the type's method set) | <span class="chip restart">restart</span> |
@@ -172,6 +173,25 @@ When a package's API changes (constants, types, the types of variables, signatur
 The program gets the new code of all packages in one step. All of it is loaded first, while the program runs on, and then every changed function is switched in the same moment, with all goroutines stopped. Once any new function has run, no call reaches an old one any more. If something goes wrong before that, the program goes on with the old code as if nothing had happened.
 
 What is under way at that moment finishes as described [above](#when-does-new-code-run): a request handler that is running stays on its old code, and what it calls from then on is new. So a request that the switch falls into can still see both, as with a patch of a single package. Requests that begin later can't.
+
+## Pointers to the stack
+
+Go keeps a variable on the stack of its function also if you pass on its address, as long as the compiler sees that nobody keeps that address:
+
+```go
+func handle(j *Job) int { return j.N } // an edit adds: queue = append(queue, j)
+
+func loop() {
+	for {
+		var j Job // on the stack of loop, since handle doesn't keep it
+		handle(&j)
+	}
+}
+```
+
+If an edit makes `handle` keep `j`, the new `loop` puts the variable on the heap, and hgo patches both, also if they are in different packages. But the old `loop` may be in the middle of its loop, and what it passes on would be overwritten as soon as it goes on. So the patch takes effect at a moment when no goroutine is in an old version of a function like `loop`. A request handler gets out of the way by itself. If one is still running after half a second, hgo restarts the program, and says which function keeps what: `main.handle now keeps j, which can be on the stack of main.loop, which is still running`.
+
+It also restarts if `main` is such a function, or one that was deleted, or a closure that [kept its old code](#closures). The same goes for a function that now returns what it gets, or passes it on to one that keeps it, for strings and slices made for a call, and for variables that closures share with the function around them. Keeping a copy (`c := *j; queue = append(queue, &c)`) always patches live, and so does an edit after which a function keeps less than before.
 
 ## Types inside functions
 

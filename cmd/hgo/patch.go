@@ -73,6 +73,17 @@ func patchCmd(args []string) error {
 		if d, err = s.check(c); err != nil {
 			return err
 		}
+		left, why := escapes([]edit{{c, d}}, []diff.Remains{s.remains})
+		for _, f := range slices.Sorted(maps.Keys(left)) {
+			// The program's agent may be older, and not look.
+			why = append(why, strings.Replace(left[f], stillThere, ", which may be running", 1))
+		}
+		if c.res.PkgPath != "main" && weaker(s.base, c.res.Object) {
+			why = append(why, "functions of "+shortName(c.res.PkgPath)+" now keep what callers in other packages, compiled before, may have on their stacks")
+		}
+		if len(why) > 0 {
+			return needsRestart(why...)
+		}
 		s.methods.add(d.Methods)
 		k := known{pid: s.pid, instance: *s.instance, archives: s.builder.Archives(), own: map[string]string{c.res.ImportPath: c.res.Object}}
 		k.linked = func(pkg string) bool { return !slices.Contains(c.init, pkg) } // those may be new
@@ -85,7 +96,7 @@ func patchCmd(args []string) error {
 		}
 	}
 	t0 := time.Now()
-	patched, err := apply([]edit{{c, d}}, []string{c.res.PkgPath})
+	patched, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil)
 	if err != nil {
 		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
 			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
@@ -120,6 +131,8 @@ type session struct {
 	gone       diff.Gone                 // what else it has that the running code no longer declares
 	api        string                    // diff.API of the running code
 	captures   func() diff.Captures      // what the closures of the running code capture; nil if unknown
+	leaks      func() diff.Leaks         // where the parameters of its functions go; nil if unknown
+	remains    diff.Remains              // what code older than the running code calls
 	asm        string                    // build.Result.Asm of the running code
 	added      bool                      // new to the program: there is no running code yet
 	blank      []string                  // packages the running code imports as _ for what their init does
@@ -148,6 +161,8 @@ type saved struct {
 	Instance string
 	Blank    []string
 	Methods  map[string]methodSet
+	Leaks    diff.Leaks
+	Remains  diff.Remains
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -156,7 +171,11 @@ func (s *session) save() error {
 	if s.captures != nil {
 		caps = s.captures()
 	}
-	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types})
+	var leaks diff.Leaks
+	if s.leaks != nil {
+		leaks = s.leaks()
+	}
+	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains})
 	if err != nil {
 		return err
 	}
@@ -178,6 +197,7 @@ func (s *session) load() {
 		*s.instance = v.Instance
 		s.sigs, s.locals, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Locals, v.Gone, v.Asm, v.Blank, v.Methods
 		s.captures = func() diff.Captures { return v.Captures }
+		s.leaks, s.remains = func() diff.Leaks { return v.Leaks }, v.Remains
 	}
 }
 
@@ -196,6 +216,9 @@ type compiled struct {
 	blank []string
 	// replaced is what the save replaces, over all packages; nil for hgo patch.
 	replaced *diff.Replaced
+	// same means that the source is as it was. It was compiled for what the
+	// functions it calls now do with what it passes them.
+	same bool
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
@@ -272,7 +295,8 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	if err := copyFile(c.res.Object, s.base); err != nil {
 		return err
 	}
-	s.importPath, s.pkgPath, s.imports, s.api, s.captures = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api, c.res.Captures
+	s.importPath, s.pkgPath, s.imports, s.api = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api
+	s.captures, s.leaks = c.res.Captures, c.res.Leaks
 	s.asm, s.added, s.blank = c.res.Asm, false, c.blank
 	if s.sigs == nil {
 		s.sigs = map[string]string{}
@@ -283,7 +307,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	}
 	maps.Copy(s.locals, c.locals) // and types
 	if d.Gone != nil {
-		s.gone = d.Gone
+		s.gone, s.remains = d.Gone, d.Remains
 	}
 	return nil
 }
@@ -358,7 +382,8 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		}
 		why = append(why, "types declared inside functions got other numbers: "+names(types))
 	}
-	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Gone: s.gone}, diff.Object{File: c.res.Object, Captures: c.res.Captures, Replaced: c.replaced}, c.res.PkgPath)
+	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Leaks: s.leaks, Gone: s.gone, Remains: s.remains},
+		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Replaced: c.replaced}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
@@ -372,6 +397,9 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	}
 	why = append(why, refusals(refused)...)
 	for _, w := range d.Warnings {
+		if c.same && strings.HasPrefix(w, "initialization changed") {
+			continue // it did the same at startup: only a variable is elsewhere
+		}
 		// The refusal says more.
 		if w := reason(w); !slices.ContainsFunc(why, func(s string) bool { return strings.HasPrefix(s, w+", ") }) {
 			why = append(why, w)
@@ -407,15 +435,15 @@ func (e edit) quiet() bool {
 }
 
 // apply patches the edits into the process, all at once or, if it returns an
-// error, not at all. Then it records them as running. affected is as in
-// proto.Request. It returns the functions patched, and for a package without
+// error, not at all. Then it records them as running. affected and left are as
+// in proto.Request. It returns the functions patched, and for a package without
 // any, the packages whose init ran, as names does.
-func apply(edits []edit, affected []string) ([]string, error) {
+func apply(edits []edit, affected []string, left map[string]string) ([]string, error) {
 	t0 := time.Now()
 	resp := &proto.Response{}
 	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
 	if !quiet {
-		req := proto.Request{Affected: affected}
+		req := proto.Request{Affected: affected, Left: left}
 		var cfgs []string
 		for _, e := range edits {
 			res := e.c.res
@@ -430,6 +458,7 @@ func apply(edits []edit, affected []string) ([]string, error) {
 			}
 		}
 		replace(edits, &req)
+		leave(&req, edits[0].c.replaced)
 		req.Patched = fullNames(sortedOnce(req.Patched))
 		// The agent looks for them in all of the packages.
 		req.Linked = edits[0].c.s.builder.Flags.LinkVars

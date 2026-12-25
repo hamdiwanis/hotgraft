@@ -189,13 +189,6 @@ func TestClosuresLineDirective(t *testing.T) {
 	}
 }
 
-func TestParseCaptures(t *testing.T) {
-	caps, rest := ParseCaptures("x.go:1:2: undefined: y\nnowhere.go:3:4: heap closure, captured vars = [a b]\nnowhere.go:9: closure converted to global\n", nil)
-	if len(caps) != 0 || rest != "x.go:1:2: undefined: y\n" {
-		t.Errorf("captures = %v, rest = %q", caps, rest)
-	}
-}
-
 const generic = `package main
 
 import "fmt"

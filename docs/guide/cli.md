@@ -210,9 +210,9 @@ hgo patch -pid PID [-funcs FUNCS] [-go CMD] [-debug] [-v] PKG
 
 Patches a running program once. The program must import `github.com/hamdiwanis/hotgraft/agent` and be built with `-gcflags=all=-l -ldflags=-checklinkname=0`, by the same toolchain. `PKG` is the directory of the package to compile.
 
-A patch can't be the first code to use a large global map in a program built this way: the linker dropped the map, and hgo patch says so. `hgo run` builds its programs so that they keep such maps.
+A patch can't be the first code to use a large global map in a program built this way: the linker dropped the map, and hgo patch says so. `hgo run` builds its programs so that they keep such maps. It also adds `-d=zerocopy=0` to the `-gcflags`: without that, a function that a patch makes write to a `[]byte` can get the bytes of a string.
 
-Unless `PKG` is the main package, hgo patch doesn't know what else is in the program. It refuses to add or remove an exported method of a type whose [methods can be looked for](what-patches-live.md#methods-and-interfaces).
+Unless `PKG` is the main package, hgo patch doesn't know what else is in the program. It refuses to add or remove an exported method of a type whose [methods can be looked for](what-patches-live.md#methods-and-interfaces), and a function that now [keeps a pointer](what-patches-live.md#pointers-to-the-stack) it only looked at before, since the callers would have to be patched with it. With `-funcs` it checks neither.
 
 | Flag | Meaning |
 |---|---|

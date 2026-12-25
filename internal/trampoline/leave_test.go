@@ -1,9 +1,11 @@
 package trampoline
 
 import (
+	"errors"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -145,5 +147,87 @@ func TestEnd(t *testing.T) {
 		if !inFunc(f, e-1) || inFunc(f, e) {
 			t.Errorf("%s: end %#x is not that of %#x", runtime.FuncForPC(f).Name(), e, f)
 		}
+	}
+}
+
+//go:noinline
+func version() int { return 1 }
+
+//go:noinline
+func version2() int { return 2 }
+
+//go:noinline
+func version3() int { return 3 }
+
+// asks returns whether both of its calls got to the same version.
+//
+//go:noinline
+func asks() bool {
+	a := version()
+	time.Sleep(200 * time.Microsecond)
+	return a == version()
+}
+
+// TestRedirectAllLeft redirects a function that others call twice: none of them
+// may get to the old one first and then to the new one.
+func TestRedirectAllLeft(t *testing.T) {
+	const short = 20 * time.Millisecond
+	js := []Jump{{funcAddr(version), funcAddr(version2)}}
+
+	// Someone stays in a function.
+	ch := make(chan bool)
+	go holds(ch)
+	<-ch
+	in := (*StillInError)(nil)
+	if ps, err := RedirectAllLeft(js, []uintptr{funcAddr(asks), funcAddr(holds)}, short); !errors.As(err, &in) || in.Entry != funcAddr(holds) || ps != nil {
+		t.Errorf("with a goroutine in holds: %v, %v", ps, err)
+	}
+	if n := version(); n != 1 {
+		t.Errorf("after the failure: version %d, want 1", n)
+	}
+	time.AfterFunc(short, func() { ch <- true })
+	ps, err := RedirectAllLeft(js, []uintptr{funcAddr(asks), funcAddr(holds)}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := version(); n != 2 {
+		t.Errorf("version %d, want 2", n)
+	}
+	if err := ps[0].Undo(); err != nil {
+		t.Fatal(err)
+	}
+
+	mixed := func(entries ...uintptr) int32 {
+		var stop atomic.Bool
+		var mixed atomic.Int32
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for !stop.Load() {
+					if !asks() {
+						mixed.Add(1)
+					}
+					time.Sleep(200 * time.Microsecond)
+				}
+			}()
+		}
+		for i := range 100 {
+			to := []uintptr{funcAddr(version2), funcAddr(version3)}[i%2]
+			if _, err := RedirectAllLeft([]Jump{{funcAddr(version), to}}, entries, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		stop.Store(true)
+		wg.Wait()
+		return mixed.Load()
+	}
+	if n := mixed(funcAddr(asks)); n > 0 {
+		t.Errorf("%d calls of asks got to both versions", n)
+	}
+	if n := mixed(); n == 0 {
+		t.Error("no call of asks got to both versions without waiting: this test shows nothing")
 	}
 }

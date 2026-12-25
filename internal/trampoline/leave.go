@@ -2,6 +2,8 @@ package trampoline
 
 import (
 	"cmp"
+	"errors"
+	"fmt"
 	"runtime"
 	"slices"
 	"sync"
@@ -24,12 +26,21 @@ func WaitLeft(entries []uintptr, patience time.Duration) uintptr {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	setLeave(entries)
+	return waitLeft(patience)
+}
+
+// setLeave says which functions leaveG looks for.
+func setLeave(entries []uintptr) {
 	leave.funcs = leave.funcs[:0]
 	for _, e := range entries {
 		leave.funcs = append(leave.funcs, extent{e, end(e)})
 	}
 	slices.SortFunc(leave.funcs, func(a, b extent) int { return cmp.Compare(a.lo, b.lo) })
 	leave.bottom = bottom()
+}
+
+func waitLeft(patience time.Duration) uintptr {
 	t0 := time.Now()
 	for wait := time.Millisecond; ; wait = min(2*wait, 50*time.Millisecond) {
 		leave.in = 0
@@ -41,6 +52,44 @@ func WaitLeft(entries []uintptr, patience time.Duration) uintptr {
 		}
 		time.Sleep(wait)
 	}
+}
+
+// StillInError means that nothing was redirected, because a goroutine stayed in
+// the function at Entry.
+type StillInError struct{ Entry uintptr }
+
+func (e *StillInError) Error() string {
+	return fmt.Sprintf("trampoline: a goroutine is still in the function at %#x", e.Entry)
+}
+
+// RedirectAllLeft is RedirectAll at a moment at which no goroutine is in one of
+// the functions at entries, as WaitLeft has it: the look at the stacks and the
+// redirects are in the same stop of the world. If there is no such moment until
+// the time is up, it changes nothing and returns a StillInError.
+//
+// Unlike with WaitLeft, goroutines can get into the functions while it waits.
+func RedirectAllLeft(js []Jump, entries []uintptr, patience time.Duration) ([]*Patch, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(entries) == 0 {
+		return redirectAll(js, redirectCode)
+	}
+	return redirectAll(js, func(ws []*write) (string, error) {
+		setLeave(entries)
+		for _, w := range ws {
+			w.left = true
+		}
+		for t0 := time.Now(); ; {
+			// Most of the waiting is here, where it takes few stops.
+			if f := waitLeft(patience - time.Since(t0)); f != 0 {
+				return "", &StillInError{f}
+			}
+			mode, err := redirectCode(ws)
+			if in := (*StillInError)(nil); !errors.As(err, &in) || time.Since(t0) > patience {
+				return mode, err
+			}
+		}
+	})
 }
 
 // extent is where the code of a function is: [lo, hi).

@@ -220,7 +220,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
-	callers := copiesOf(req.Leave)
+	callers, out := copiesOf(req.Leave), copiesOf(req.Left)
 	loaded, away := renumber(closures)
 	live := func() proto.Response {
 		loadedFuncs, moved = loaded, away
@@ -416,7 +416,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	// All of them or none, and in one moment.
-	patches, err := trampoline.RedirectAll(jumps)
+	patches, err := trampoline.RedirectAllLeft(jumps, entries(out), patience)
+	if in := (*trampoline.StillInError)(nil); errors.As(err, &in) {
+		resp = fail(errors.New(req.Left[out[in.Entry]]))
+		resp.NeedsRestart = true
+		return resp
+	}
 	if err != nil {
 		resp = fail(err)
 		// Some things can't be taken back: what the init of a new package did,

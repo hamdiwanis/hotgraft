@@ -78,7 +78,7 @@ func TestApplySave(t *testing.T) {
 	same, more, added := pkg("app/same", diff.Result{}), pkg("app/more", diff.Result{Added: []string{"app/more.F"}}), pkg("app/new", diff.Result{})
 	added.c.s.added = true
 	edits := []edit{added, same, more, a, b}
-	_, err := apply(edits, []string{"app/a", "app/b", "main"})
+	_, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
 	var bp *breakpointError
 	if !errors.As(err, &bp) || !slices.Equal(bp.funcs, answer.Breakpoints) || errors.Is(err, errNeedsRestart) {
 		t.Errorf("got %v", err)
@@ -101,7 +101,7 @@ func TestApplySave(t *testing.T) {
 	}
 
 	answer = proto.Response{OK: true, Instance: "x", Inited: []string{"driver"}}
-	patched, err := apply(edits, []string{"app/a", "app/b", "main"})
+	patched, err := apply(edits, []string{"app/a", "app/b", "main"}, nil)
 	if want := []string{"app/a.F", "app/b.Broken", "gen.G[int]"}; err != nil || !slices.Equal(patched, want) {
 		t.Errorf("patched %q, %v, want %q", patched, err, want)
 	}
@@ -131,10 +131,10 @@ func TestApplySave(t *testing.T) {
 	got = nil
 	b.c.init = []string{"driver", "known"}
 	only := pkg("app/only", diff.Result{}, "driver", "known")
-	if patched, err := apply([]edit{same, only}, nil); err != nil || !slices.Equal(patched, []string{"driver.init"}) {
+	if patched, err := apply([]edit{same, only}, nil, nil); err != nil || !slices.Equal(patched, []string{"driver.init"}) {
 		t.Errorf("patched %q, %v", patched, err)
 	}
-	if patched, err := apply([]edit{same, more}, nil); err != nil || patched != nil {
+	if patched, err := apply([]edit{same, more}, nil, nil); err != nil || patched != nil {
 		t.Errorf("without a change: patched %q, %v", patched, err)
 	}
 	if want := (proto.Request{Object: obj(only), PkgPath: "app/only", Init: []string{"driver", "known"}, Patched: []string{"driver.init", "known.init"}, Linked: builder.Flags.LinkVars, Instance: "x"}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {

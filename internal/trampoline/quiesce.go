@@ -48,6 +48,7 @@ type write struct {
 	want []byte
 	g    guard
 	all  bool // to be written in the same stop as the others that have it set
+	left bool // and in one at which no goroutine is in a function of leave.funcs
 	busy bool // a goroutine would resume at a PC that g lists, or that of one with all set
 	done bool
 }
@@ -158,16 +159,26 @@ var scanG = func(gp unsafe.Pointer) {
 // would resume, and those that have to wait with them. It does so again until
 // all are done, or apply fails. Before each time it looks at the bytes to
 // replace, also at those of the writes that have to wait, and gives up if any
-// are not what they should be. Nothing in apply may allocate or enter the
-// scheduler.
+// are not what they should be. It also gives up, with a StillInError, if a
+// goroutine is where write.left does not allow it: RedirectAllLeft waits for
+// that. Nothing in apply may allocate or enter the scheduler.
 func whenQuiet(ws []*write, apply func() verdict) error {
 	scan.spans = spansOf(ws)
 	defer func() { scan.spans = nil }()
-	v := fine
+	v, in := fine, uintptr(0)
+	left := slices.ContainsFunc(ws, func(w *write) bool { return w.left && !w.done })
 	err := retry(func() bool {
 		stop := stopTheWorld(0)
 		for _, w := range ws {
 			w.busy = false
+		}
+		if left {
+			leave.in = 0
+			forEachGRace(leaveG)
+			if in = leave.in; in != 0 {
+				startTheWorld(stop)
+				return true
+			}
 		}
 		if len(scan.spans) > 0 {
 			forEachGRace(scanG)
@@ -176,11 +187,11 @@ func whenQuiet(ws []*write, apply func() verdict) error {
 		for _, w := range ws {
 			wait = wait || w.all && w.busy
 		}
-		ready, left := false, false
+		ready, more := false, false
 		for _, w := range ws {
 			w.busy = w.busy || w.all && wait
 			ready = ready || w.ready()
-			left = left || w.busy && !w.done
+			more = more || w.busy && !w.done
 			if !w.done && v == fine {
 				v = look(w.addr, w.want)
 			}
@@ -189,10 +200,13 @@ func whenQuiet(ws []*write, apply func() verdict) error {
 			v = apply()
 		}
 		startTheWorld(stop)
-		return v != fine || !left
+		return v != fine || !more
 	})
 	if err != nil {
 		return err
+	}
+	if in != 0 {
+		return &StillInError{in}
 	}
 	return v.err()
 }

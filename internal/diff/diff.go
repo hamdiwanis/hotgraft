@@ -28,8 +28,17 @@ type Object struct {
 	// Captures returns what its closures capture (ParseCaptures), nil if
 	// that is unknown. It is called only if closures may have changed.
 	Captures func() Captures
-	Gone     Gone      // for the old object: what the process has besides it
-	Replaced *Replaced // for the new one: what Replace returned, if signatures changed
+	Leaks    func() Leaks // where its parameters go (ParseReport), nil if that is unknown
+	Gone     Gone         // for the old object: what the process has besides it
+	Remains  Remains      // for the old object: what code older than it calls
+	Replaced *Replaced    // for the new one: what Replace returned, if signatures changed
+}
+
+func (o Object) leaks() Leaks {
+	if o.Leaks == nil {
+		return nil
+	}
+	return o.Leaks()
 }
 
 // Gone describes, by symbol, what earlier compilations declared and later ones
@@ -112,8 +121,10 @@ type Result struct {
 	// Kept are the functions with such closures that can outlive the call
 	// that made them: those keep their old code.
 	Kept []string
-	// Gone is for the next comparison, when the new object is the old one.
-	Gone Gone
+	// Gone and Remains are for the next comparison, when the new object is the
+	// old one.
+	Gone    Gone
+	Remains Remains
 	// Past is what the replaced code refers to, for later calls of Replace.
 	Past *Past
 	// Leave are the functions of the old code that call one that is replaced
@@ -122,6 +133,12 @@ type Result struct {
 	// be enough.
 	Leave   map[string]string
 	Refused []Refusal
+
+	prefix             string // of the package's symbols
+	old, new           *side
+	oldLeaks, newLeaks func() Leaks
+	pairs              map[string]string // all of matchClosures
+	replaced           Remains           // the old code that the patch replaces
 }
 
 // Objects compares two objects of package pkgPath ("main" for a main package).
@@ -155,7 +172,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	}
 
 	changed := map[string]bool{}
-	res := &Result{Closures: map[string]string{}, Gone: Gone{}}
+	res := &Result{Closures: map[string]string{}, Gone: Gone{}, prefix: prefix, old: o, new: n, oldLeaks: oldObj.leaks, newLeaks: newObj.leaks}
 	for name, d := range oldObj.Gone {
 		if _, ok := newSyms[name]; !ok {
 			if replaced.has(name) {
@@ -314,6 +331,9 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	}
 	slices.Sort(res.Warnings)
 	res.Warnings = slices.Compact(res.Warnings)
+	res.pairs = pairs
+	res.replaced = res.replaces()
+	res.Remains = res.remains(oldObj.Remains, replaced)
 	return res, nil
 }
 

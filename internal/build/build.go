@@ -48,7 +48,8 @@ type Result struct {
 	// Captures returns what the package's closures capture. It may have to
 	// wait for the compiler, which uses files in outDir until then.
 	Captures func() diff.Captures
-	Asm      string // a hash of the package's assembly files; "" without any
+	Leaks    func() diff.Leaks // the same for where the parameters go
+	Asm      string            // a hash of the package's assembly files; "" without any
 }
 
 // pkgInfo is what go list tells us about a package. It stays valid while
@@ -85,15 +86,22 @@ func (e *DepsChanged) Error() string {
 }
 
 // DevGCFlags are the compiler flags hgo run builds a program with, for all
-// packages. The setting keeps the initial values of large maps in the
+// packages. wrapglobalmapctl keeps the initial values of large maps in the
 // package's init function. The compiler gives each a function of its own
 // otherwise, which the linker drops if nothing uses the map: a patch that is
-// the first to use it would find it empty.
+// the first to use it would find it empty. zerocopy=0 makes []byte(s) a copy
+// even where nothing writes to it: a patch may make a function write to what it
+// gets, while its callers still pass the string itself.
 //
-// Patches are compiled without the setting. They take the map from the
+// Patches are compiled without wrapglobalmapctl. They take the map from the
 // program, so it makes no difference to them, and before Go 1.27 the compiler
 // uses one core only with it.
-const DevGCFlags = "-l -d=wrapglobalmapctl=1"
+const DevGCFlags = "-l " + noZeroCopy + " " + keepMaps
+
+const (
+	noZeroCopy = "-d=zerocopy=0"
+	keepMaps   = "-d=wrapglobalmapctl=1"
+)
 
 // Builder compiles packages with one toolchain, for one running program. What
 // go list reports is kept in memory only: from one run to the next the Go
@@ -126,12 +134,13 @@ type Builder struct {
 }
 
 // patchFlags are the compiler flags for a patch: those of the program's dev
-// build but for DevGCFlags' setting. -l: with inlining on, a changed function
+// build but for wrapglobalmapctl. -l: with inlining on, a changed function
 // would be copied into its callers and they would look changed too. -N, if a
 // debugger is to find the variables: functions compiled with and without it can
 // call each other, but each would look changed.
 func (b *Builder) patchFlags() []string {
-	return slices.DeleteFunc(strings.Fields(cmp.Or(b.GCFlags, "-l")), func(f string) bool { return strings.HasPrefix(f, "-d=") })
+	flags := slices.DeleteFunc(strings.Fields(cmp.Or(b.GCFlags, "-l")), func(f string) bool { return f == noZeroCopy || f == keepMaps })
+	return append(flags, noZeroCopy)
 }
 
 // Load asks the go command about the program in dir, which was just built,
@@ -240,10 +249,10 @@ func HasInit(file, pkg string) (bool, error) {
 // for them: the latest compilation of the program's own packages, whose
 // export data (exported API, constants) may have changed since.
 //
-// The compiler uses one core only when it reports what closures capture. If
-// quick is set, the object is compiled without that and the report comes from
-// a second compilation at the same time, so Result.Captures may have to wait
-// for it.
+// The compiler uses one core only when it reports what closures capture and
+// where parameters go. If quick is set, the object is compiled without that and
+// the report comes from a second compilation at the same time, so
+// Result.Captures and Result.Leaks may have to wait for it.
 func (b *Builder) Compile(dir, outDir string, overrides map[string]string, quick bool) (*Result, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -366,19 +375,23 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 		return string(msgs), err
 	}
 	t0 := time.Now()
+	object := append(names.flags(), "-o", res.Object, fmt.Sprintf("-c=%d", min(runtime.GOMAXPROCS(0), b.Flags.Jobs(), 8)))
 	var msg string
+	var reported func() (diff.Captures, diff.Leaks)
 	if quick && b.Flags.P != 1 {
-		captures := report(run, names, sources, out)
-		if msg, err = run(res.Files, append(names.flags(), "-o", res.Object, fmt.Sprintf("-c=%d", min(runtime.GOMAXPROCS(0), b.Flags.Jobs(), 8)))...); err != nil {
-			captures()
+		reported = report(run, names, sources, out)
+		if msg, err = run(res.Files, object...); err != nil {
+			reported()
 		}
-		res.Captures = captures
 	} else {
-		var caps diff.Captures
-		msg, err = run(res.Files, append(names.flags(), "-o", res.Object, diff.ClosureFlag)...)
-		caps, msg = diff.ParseCaptures(msg, names.named(sources))
-		res.Captures = func() diff.Captures { return caps }
+		if msg, err = run(res.Files, slices.Concat(names.flags(), []string{"-o", res.Object}, diff.ReportFlags)...); err != nil {
+			msg, err = run(res.Files, object...) // for the errors alone
+		}
+		caps, leaks := diff.ParseReport(msg, names.named(sources))
+		reported = func() (diff.Captures, diff.Leaks) { return caps, leaks }
 	}
+	res.Captures = func() diff.Captures { caps, _ := reported(); return caps }
+	res.Leaks = func() diff.Leaks { _, leaks := reported(); return leaks }
 	if err != nil {
 		// Show the compiler's messages, as go build would, not the command.
 		msg = strings.TrimSpace(names.located(msg))
@@ -392,10 +405,14 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 }
 
 // report starts a compilation of sources only for what the compiler says about
-// closures, and returns a function that waits for it. It works on copies in
-// out, since the files may change again before it is done.
-func report(run func(files []string, flags ...string) (string, error), src sourceNames, sources map[string][]byte, out string) func() diff.Captures {
-	done := make(chan diff.Captures, 1)
+// closures and parameters, and returns a function that waits for it. It works
+// on copies in out, since the files may change again before it is done.
+func report(run func(files []string, flags ...string) (string, error), src sourceNames, sources map[string][]byte, out string) func() (diff.Captures, diff.Leaks) {
+	type reports struct {
+		caps  diff.Captures
+		leaks diff.Leaks
+	}
+	done := make(chan reports, 1)
 	go func() {
 		copies := filepath.Join(out, "src")
 		var files []string
@@ -408,19 +425,22 @@ func report(run func(files []string, flags ...string) (string, error), src sourc
 			}
 		}
 		if err != nil {
-			done <- nil
+			done <- reports{}
 			return
 		}
 		slices.Sort(files)
-		msgs, err := run(files, "-o", filepath.Join(out, "report.o"), diff.ClosureFlag, "-trimpath", copies+"=>"+src.dir)
+		msgs, err := run(files, slices.Concat([]string{"-o", filepath.Join(out, "report.o")}, diff.ReportFlags, []string{"-trimpath", copies + "=>" + src.dir})...)
 		if err != nil {
-			done <- nil // unknown: closures keep their code
+			done <- reports{} // unknown: closures keep their code
 			return
 		}
-		caps, _ := diff.ParseCaptures(msgs, src.named(sources))
-		done <- caps
+		caps, leaks := diff.ParseReport(msgs, src.named(sources))
+		done <- reports{caps, leaks}
 	}()
-	return sync.OnceValue(func() diff.Captures { return <-done })
+	return sync.OnceValues(func() (diff.Captures, diff.Leaks) {
+		r := <-done
+		return r.caps, r.leaks
+	})
 }
 
 // info returns what go list says about the package in dir, asking again if

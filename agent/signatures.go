@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -13,7 +14,8 @@ import (
 // is right. The part that only the process can tell is here: that no goroutine
 // is left in the old code that calls the old function.
 
-// patience is how long the callers of a replaced function have to return.
+// patience is how long the callers of a replaced function have to return, and
+// the functions in Request.Left.
 var patience = 500 * time.Millisecond
 
 // copiesOf returns the entries of all versions of the functions in names, by
@@ -34,10 +36,7 @@ func copiesOf(names map[string]string) map[uintptr]string {
 // left waits until no goroutine is in one of the functions at the entries that
 // copies has. If one stays, it returns its name.
 func left(copies map[uintptr]string) string {
-	var entries []uintptr
-	for addr := range copies {
-		entries = append(entries, addr)
-	}
-	slices.Sort(entries)
-	return copies[trampoline.WaitLeft(entries, patience)]
+	return copies[trampoline.WaitLeft(entries(copies), patience)]
 }
+
+func entries(copies map[uintptr]string) []uintptr { return slices.Sorted(maps.Keys(copies)) }
