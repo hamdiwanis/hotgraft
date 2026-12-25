@@ -24,10 +24,12 @@ import (
 // can't be changed (stub.go, reroute.go), and out of the whole function if a
 // loop in it leads back to the bytes the jump replaces (findLoop).
 //
-// Jumps written together share the stop and one walk of the stacks. Each is
-// still checked by itself: those that a goroutine is in the way of are left for
-// the next stop, and don't hold up the others. A breakpoint in any of them does:
-// it stays until someone clears it (original.go).
+// Jumps written together share the stop and one walk of the stacks. The
+// redirects of a patch are written in one and the same stop, or a goroutine
+// would run some of its new functions together with old ones: if a goroutine is
+// in the way of one, all wait for the next stop. Changes of stubs (reroute.go)
+// are each checked by themselves and don't hold up the others. A breakpoint in
+// any of them does: it stays until someone clears it (original.go).
 
 // Like stopTheWorld (stw.go), these need -ldflags=-checklinkname=0, which
 // every hotgraft dev build uses.
@@ -45,7 +47,8 @@ type write struct {
 	b    []byte
 	want []byte
 	g    guard
-	busy bool // a goroutine would resume at a PC that g lists
+	all  bool // to be written in the same stop as the others that have it set
+	busy bool // a goroutine would resume at a PC that g lists, or that of one with all set
 	done bool
 }
 
@@ -145,10 +148,11 @@ var scanG = func(gp unsafe.Pointer) {
 
 // whenQuiet stops the world, and calls apply to write those of ws that are
 // ready: all but the ones whose guard lists a PC at which a stopped goroutine
-// would resume. It does so again until all are done, or apply fails. Before
-// each time it looks at the bytes to replace, also at those of the writes that
-// have to wait, and gives up if any are not what they should be. Nothing in
-// apply may allocate or enter the scheduler.
+// would resume, and those that have to wait with them. It does so again until
+// all are done, or apply fails. Before each time it looks at the bytes to
+// replace, also at those of the writes that have to wait, and gives up if any
+// are not what they should be. Nothing in apply may allocate or enter the
+// scheduler.
 func whenQuiet(ws []*write, apply func() verdict) error {
 	scan.spans = spansOf(ws)
 	defer func() { scan.spans = nil }()
@@ -161,8 +165,13 @@ func whenQuiet(ws []*write, apply func() verdict) error {
 		if len(scan.spans) > 0 {
 			forEachGRace(scanG)
 		}
+		wait := false
+		for _, w := range ws {
+			wait = wait || w.all && w.busy
+		}
 		ready, left := false, false
 		for _, w := range ws {
+			w.busy = w.busy || w.all && wait
 			ready = ready || w.ready()
 			left = left || w.busy && !w.done
 			if !w.done && v == fine {

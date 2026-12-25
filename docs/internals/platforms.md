@@ -6,7 +6,7 @@ hotgraft runs on six platforms, each tested in CI with Go 1.25, 1.26 and 1.27. F
 |---|---|
 | **Linux amd64** | Stop the world; `mprotect` read+write+execute, one atomic compare-and-swap, `membarrier(SYNC_CORE)`, back to read+execute. Loaded code is mapped read+write+execute and needs no `mprotect`. |
 | **Linux arm64** | As amd64, with a 4-byte `B`, which arm64 allows changing under a running core. |
-| **macOS arm64** (Apple silicon) | Copy the page, patch the copy, `mach_vm_remap` it over the original: pages are never writable and executable at once. The far jump (new code more than 128 MiB away) is swapped in the same way, with the world stopped and goroutines checked. |
+| **macOS arm64** (Apple silicon) | Copy the page, patch the copy, `mach_vm_remap` it over the original: pages are never writable and executable at once. The far jump (new code more than 128 MiB away) is swapped in the same way, with the world stopped and goroutines checked. So are several jumps that have to appear at once. |
 | **macOS amd64** (Intel) | Stop the world; `mach_vm_protect` with `VM_PROT_COPY` (the code segment's maximum protection is read+execute), one atomic compare-and-swap, back to read+execute. |
 | **Windows amd64** | `VirtualProtect` to read+write+execute; stop the world for the store; restore; `FlushInstructionCache`. |
 | **Windows arm64** | As Windows amd64, with a 4-byte `B`. |
@@ -19,7 +19,7 @@ In a function without a stack check that has a frame, the jump goes behind the i
 
 So when the jump covers more than one instruction (the first instruction is shorter than 5 bytes and isn't the stack check), the agent walks every goroutine's stack while the world is stopped (`runtime.forEachGRace` and `runtime.gcallers`) and writes only if none would resume inside the jump. If one would, it starts the world again and retries a millisecond later, for at least a second. arm64's far jump, five instructions, is checked the same way. These runtime functions are reached with `go:linkname`, which is why every platform needs `-ldflags=-checklinkname=0`.
 
-All jumps of a patch are written in the same stop, those in the copies that earlier patches loaded included, so a patch doesn't take longer the more came before it. One walk of the stacks checks them all, each by itself: a jump that a goroutine is in the way of is left for the next stop, while the others are written. If one can't be written in the end, the others are undone.
+All jumps of a patch are written in the same stop, those in the copies that earlier patches loaded included, so a patch doesn't take longer the more came before it. One walk of the stacks checks them all. If a goroutine is in the way of one, none is written, and all wait for the next stop: a goroutine must not find one function of a patch redirected and another not yet. The changes of the old functions' stubs that come before ([Redirect](how-it-works.md#_5-redirect)) don't show, so they are written one by one as they become possible.
 
 Resuming goes through the kernel, which serializes each core before it runs the new bytes (Intel's rule for cross-modifying code).
 

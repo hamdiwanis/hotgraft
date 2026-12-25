@@ -4,12 +4,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/reloctype"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/symkind"
 )
+
+// ranTask stands for the init tasks of packages that were initialized.
+var ranTask = initTask{state: 2}
 
 // ReadObjFuncs is a hotgraft addition. It reads one compiled package object
 // but adds only the named functions, plus whatever they reference that the
@@ -27,11 +31,16 @@ import (
 // host never ran: their globals would be uninitialized, so the caller must
 // not load the result.
 //
-// inited lists packages earlier patches loaded and initialized. When
-// runInit is true, the init tasks of the needInit packages are loaded too,
-// and Load runs them (dependencies first), as the program would have at
-// startup; the patched package's own init never runs. The packages in imports
-// count as needed even if no code was loaded from them.
+// inited lists the packages whose init must not run: the patched ones, and
+// those that earlier patches loaded and initialized. When runInit is true, the
+// init tasks of the needInit packages are loaded too, and Load runs them
+// (dependencies first), as the program would have at startup. The packages in
+// imports count as needed even if no code was loaded from them. For Load,
+// symPtr gets the init tasks that don't run again.
+//
+// To patch several packages at once, pass the others' objects at the end of
+// extra. If several packages define a symbol, the last one's counts, and that
+// of file before all.
 func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool) (linker *Linker, needInit []string, err error) {
 	linker = initLinker()
 	if err := linker.readObj(file, pkgPath); err != nil {
@@ -68,21 +77,28 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	// A package linked into the host was initialized at startup (the host
 	// may still lack its ..inittask symbol, which the linker drops when
 	// nothing in it needs to run).
+	known := map[string]bool{}
 	uninitialized := func(pkg string) bool {
-		_, has := linker.ObjSymbolMap[obj.PathToPrefix(pkg)+"..inittask"]
-		return has && !inited[pkg] && !hostHasPackage(symPtr, pkg)
+		if _, has := linker.ObjSymbolMap[getInitFuncName(pkg)]; !has || inited[pkg] {
+			return false
+		}
+		host, ok := known[pkg]
+		if !ok {
+			host = hostHasPackage(symPtr, pkg)
+			known[pkg] = host
+		}
+		return !host
 	}
 	for _, pkg := range imports {
 		if inited[pkg] || slices.Contains(needInit, pkg) || hostHasPackage(symPtr, pkg) {
 			continue
 		}
-		if uninitialized(pkg) || !slices.ContainsFunc(extra, func(e [2]string) bool { return e[1] == pkg }) {
+		if uninitialized(pkg) || linker.Packages[pkg] == nil {
 			// Without its archive, the init task is reported as missing.
 			needInit = append(needInit, pkg)
 		}
 	}
-	for _, e := range extra {
-		pkg := e[1]
+	for _, pkg := range linker.order {
 		if !uninitialized(pkg) || slices.Contains(needInit, pkg) {
 			continue
 		}
@@ -94,7 +110,15 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 			}
 		}
 	}
-	if runInit {
+	if runInit && len(needInit) > 0 {
+		// The init task of one of these leads to those of the packages it
+		// imports (R_INITORDER). Where that is one that ran, but has no
+		// symbol to say so, it would be loaded and run again.
+		for pkg := range linker.Packages {
+			if _, ok := symPtr[getInitFuncName(pkg)]; !ok && !slices.Contains(needInit, pkg) && !uninitialized(pkg) {
+				symPtr[getInitFuncName(pkg)] = uintptr(unsafe.Pointer(&ranTask))
+			}
+		}
 		for _, pkg := range needInit {
 			task := obj.PathToPrefix(pkg) + "..inittask"
 			if _, ok := linker.ObjSymbolMap[task]; !ok {
@@ -107,8 +131,7 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 		}
 		// An init task pulls in the init tasks of the packages it depends on
 		// (R_INITORDER); those run too, so record them as initialized.
-		for _, e := range extra {
-			pkg := e[1]
+		for _, pkg := range linker.order {
 			if _, added := linker.SymMap[obj.PathToPrefix(pkg)+"..inittask"]; added && uninitialized(pkg) && !slices.Contains(needInit, pkg) {
 				needInit = append(needInit, pkg)
 			}
@@ -160,6 +183,32 @@ func (linker *Linker) leftOutMaps(inited []string) []string {
 		}
 	}
 	slices.Sort(out)
+	return out
+}
+
+// HostUses returns the names of the host's symbols that the init of the
+// packages pkgs refers to, directly or in the code that the linker has for it.
+func (linker *Linker) HostUses(pkgs []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	var visit func(name string)
+	visit = func(name string) {
+		sym := linker.SymMap[name]
+		if seen[name] || sym == nil {
+			return
+		}
+		seen[name] = true
+		if sym.Offset == constants.InvalidOffset {
+			out = append(out, name)
+			return
+		}
+		for _, r := range sym.Reloc {
+			visit(r.SymName)
+		}
+	}
+	for _, pkg := range pkgs {
+		visit(getInitFuncName(pkg))
+	}
 	return out
 }
 

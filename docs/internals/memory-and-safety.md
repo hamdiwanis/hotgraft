@@ -26,7 +26,7 @@ The Go garbage collector doesn't track memory outside its heap, so proving all t
 - A goroutine stopped just before it enters an old function finishes that call in the old version if the new one uses arguments the old one ignored ([how](how-it-works.md#_5-redirect)).
 - Nothing is written over a debugger's breakpoint. The agent compares the bytes a jump replaces with the program's file, or with the jump it wrote there itself, and refuses the patch if they differ ([why](how-it-works.md#breakpoints)).
 - A closure that exists already runs new code only if that captures the same variables in the same places.
-- A patch is applied whole or not at all: every redirect is checked first, and the ones written are undone if a later one fails.
+- A patch is applied whole or not at all, with all packages of the save: everything is loaded first, every redirect is checked, and then all are written in the same stop of the world ([how](how-it-works.md#_4-load-into-the-process)). If the system refuses one of the writes, those before it are undone.
 - If the program file on disk is no longer the running program, or has no symbol table, the agent refuses to patch instead of resolving symbols to wrong addresses.
 - Patched code is registered with the runtime before any jump points to it, so the GC and stack unwinder know about it before it can run.
 

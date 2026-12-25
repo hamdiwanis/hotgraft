@@ -421,7 +421,7 @@ func TestRedirectAll(t *testing.T) {
 
 // Redirects written in one stop are each checked: here goroutines call a leaf,
 // which they can be stopped at the start of, and functions whose stub drops an
-// argument.
+// argument. None may find one redirected and then another not yet.
 func TestRedirectAllBusy(t *testing.T) {
 	st, c := &state{n: 41}, &counter{n: 1}
 	js := []Jump{
@@ -430,20 +430,28 @@ func TestRedirectAllBusy(t *testing.T) {
 		{funcAddr(first), funcAddr(both)},
 	}
 	var stop atomic.Bool
-	var bad atomic.Int64
+	var bad, mixed atomic.Int64
+	var phase atomic.Int64 // odd from before the redirect until before the undo
 	var wg sync.WaitGroup
 	for range max(1, min(runtime.GOMAXPROCS(0)-1, 4)) {
 		wg.Go(func() {
 			for !stop.Load() {
 				for range 1000 {
-					if r := c.value(); r != 1 && r != 2 {
-						bad.Store(int64(r))
+					in := phase.Load()
+					r1 := c.value()
+					if r1 != 1 && r1 != 2 {
+						bad.Store(int64(r1))
 					}
-					if r := ignoresArg(st); r != 2 && r != 42 {
-						bad.Store(int64(r))
+					r2 := ignoresArg(st)
+					if r2 != 2 && r2 != 42 {
+						bad.Store(int64(r2))
 					}
-					if r := first(st, 9); r != 2 && r != 51 {
-						bad.Store(int64(r))
+					r3 := first(st, 9)
+					if r3 != 2 && r3 != 51 {
+						bad.Store(int64(r3))
+					}
+					if in%2 == 1 && (r1 == 2 && r2 == 2 || r2 == 42 && r3 == 2) && phase.Load() == in {
+						mixed.Add(1)
 					}
 				}
 			}
@@ -451,6 +459,7 @@ func TestRedirectAllBusy(t *testing.T) {
 	}
 	defer func() { stop.Store(true); wg.Wait() }()
 	for i := range 300 {
+		phase.Add(1)
 		ps, err := RedirectAll(js)
 		if err != nil {
 			t.Fatalf("cycle %d: %v", i, err)
@@ -458,6 +467,7 @@ func TestRedirectAllBusy(t *testing.T) {
 		if a, b, d := c.value(), ignoresArg(st), first(st, 9); a != 2 || b != 42 || d != 51 {
 			t.Fatalf("cycle %d: got %d, %d and %d, want 2, 42 and 51", i, a, b, d)
 		}
+		phase.Add(1)
 		for _, p := range ps {
 			if err := p.Undo(); err != nil {
 				t.Fatalf("cycle %d: undo: %v", i, err)
@@ -466,6 +476,39 @@ func TestRedirectAllBusy(t *testing.T) {
 		if r := bad.Load(); r != 0 {
 			t.Fatalf("cycle %d: a call returned %d", i, r)
 		}
+	}
+	if n := mixed.Load(); n > 0 {
+		t.Errorf("goroutines ran old code after new %d times", n)
+	}
+}
+
+// Writes that belong together wait for each other, others don't.
+func TestWhenQuiet(t *testing.T) {
+	c := make(chan bool)
+	go park(c)
+	waitUntilIn("park")
+	in := funcAddr(park)
+	free, busy, alone := &write{all: true}, &write{all: true, g: guard{slo: in, shi: funcEnd(in) - 1}}, &write{}
+	ws := []*write{free, busy, alone}
+	var rounds [2][3]bool
+	var n atomic.Int32
+	go func() {
+		for n.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		c <- true
+	}()
+	err := whenQuiet(ws, func() verdict {
+		for i, w := range ws {
+			if w.ready() {
+				rounds[n.Load()][i], w.done = true, true
+			}
+		}
+		n.Add(1)
+		return fine
+	})
+	if want := [2][3]bool{{false, false, true}, {true, true, false}}; err != nil || rounds != want {
+		t.Errorf("written: %v, %v, want %v", rounds, err, want)
 	}
 }
 

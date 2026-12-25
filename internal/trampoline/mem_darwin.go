@@ -112,14 +112,15 @@ func asmcgocall(fn, arg unsafe.Pointer) int32
 // be paused inside it: the world is stopped (as on Linux), the code checked
 // (quiesce.go) and written in place. arm64 stops the world only when there is
 // something to check (the far jump, which covers five instructions, or the old
-// function's stub) and swaps the page.
+// function's stub), or if several writes have to appear at once, and swaps the
+// page.
 func writeCode(ws []*write) (string, error) {
 	if runtime.GOARCH == "amd64" {
 		return writeInPlace(ws)
 	}
 	var quiet []*write
 	for _, w := range ws {
-		if w.g.any() {
+		if w.g.any() || w.all && len(ws) > 1 {
 			quiet = append(quiet, w)
 			continue
 		}

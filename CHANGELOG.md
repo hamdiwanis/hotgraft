@@ -16,6 +16,9 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - A page about [debugging](https://hamdiwanis.github.io/hotgraft/guide/debugging): how to attach, what a debugger sees of a patched program, and what it doesn't.
 
 ### Fixed
+- A save that changes several packages takes effect in one moment. hgo compiled all of them first, but then patched one after another. A constant that many packages use was new in some and old in others for as long as that took: 2 seconds in a large program, whose handlers panicked over it. Now the program gets all new code in one request, loads it, and redirects every function in one stop. If anything fails before that, the old code runs on untouched.
+- A function of one package that uses a new one of another package gets that function's own constants and strings. If both had literals that the compiler keeps outside the code, the new function could print another function's.
+- The `init` of a package that a patch brought in no longer runs a second time when a later patch brings in another package that imports it.
 - Writing `interface{}` as `any` in a signature, `uint8` as `byte` or `int32` as `rune`, patches live. It restarted, although the types are the same.
 - `hgo run ./cmd/server` works in a folder that the shell reached by a symbolic link. The program ran without its agent, and hgo waited for it for good.
 - Programs whose `go.mod` requires hotgraft's module build under `hgo run` if they have a `vendor` folder, or a `go.work` that uses or replaces it.

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -134,5 +135,21 @@ func TestSweep(t *testing.T) {
 	}
 	if want := []string{"2.sock", "3.sock", "5.failed", "notes.txt", "x.sock"}; !slices.Equal(left, want) {
 		t.Errorf("left %v, want %v", left, want)
+	}
+}
+
+// A request for one package has it in the fields that older agents know.
+func TestRequestAll(t *testing.T) {
+	a, b := Package{Object: "a.o", PkgPath: "a", Funcs: []string{"a.F"}, Closures: map[string]string{"a.F.func1": "a.F.func2"}, Init: []string{"x"}}, Package{Object: "b.o", PkgPath: "b"}
+	flat := Request{Object: a.Object, PkgPath: a.PkgPath, Funcs: a.Funcs, Closures: a.Closures, Init: a.Init}
+	both := flat
+	both.Packages = []Package{b}
+	for _, tc := range []struct {
+		req  Request
+		want []Package
+	}{{Request{}, nil}, {flat, []Package{a}}, {Request{Packages: []Package{a, b}}, []Package{a, b}}, {both, []Package{a, b}}} {
+		if got := tc.req.All(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("got %+v, want %+v", got, tc.want)
+		}
 	}
 }

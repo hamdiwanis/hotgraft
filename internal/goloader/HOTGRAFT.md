@@ -137,6 +137,14 @@ Go 1.28 release candidate.
 - `link/hotgraft.go` `ReadObjFuncs` takes the packages that the patched one
   imports: those new to the host are loaded and initialized even if no code
   refers to them (`import _ "x"`).
+- `ReadObjFuncs` can patch several packages at once: symbols are resolved in
+  the order the packages were read, the first one last, so the patched ones'
+  definitions win over an archive's (`link/readobj.go`; it was random). An
+  init task that ran but has no symbol in the host, because an earlier patch
+  brought the package, is replaced by one that says so: upstream ran it again
+  with the init of the next new package that imports it.
+- `link/hotgraft.go` `HostUses` lists what init code of new packages refers to
+  in the host.
 - `link/hotgraft.go` `MethodNames` lists the methods in a type descriptor of
   the process, and `obj/dynamic.go` reads what a compiled package can find
   methods by at run time (interface types, lookups by name): hgo restarts if

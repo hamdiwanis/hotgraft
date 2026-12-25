@@ -68,6 +68,9 @@ type CodeModule struct {
 	// (see isTypelink).
 	Types     map[string]uintptr
 	typeOffs  map[uintptr]typeOff // see offsetOf (a hotgraft addition)
+	// Filled is a hotgraft addition: types of the program have methods in
+	// this module now (see methods.go).
+	Filled bool
 	module    *moduledata
 }
 
@@ -93,6 +96,7 @@ type Linker struct {
 	Filetab            []uint32
 	Funcs              []*_func
 	Packages           map[string]*obj.Pkg
+	order              []string // hotgraft: the keys of Packages as they were read
 	Arch               *sys.Arch
 	ExtraData          int
 	CUOffset           int32
@@ -666,6 +670,7 @@ func Load(linker *Linker, symPtr map[string]uintptr) (codeModule *CodeModule, er
 		if err = linker.relocate(codeModule, symbolMap, symPtr); err == nil {
 			if err = linker.buildModule(codeModule, symbolMap, symPtr); err == nil {
 				MakeThreadJITCodeExecutable(uintptr(codeModule.codeBase), codeSeg.maxLen)
+				codeModule.Filled = len(linker.fills) > 0
 				if err = linker.fillMethods(symbolMap, symPtr); err != nil {
 					return nil, err
 				}

@@ -49,11 +49,8 @@ func TestApplyBreakpoint(t *testing.T) {
 	for _, addr := range []uintptr{hostSyms[greet], copies[len(copies)-1]} {
 		clear := breakAt(t, addr)
 		n, counts := len(modules), len(loadedFuncs[count])
-		for _, check := range []bool{false, true} {
-			req.Check = check
-			if resp := Apply(req); resp.OK || resp.NeedsRestart || !slices.Equal(resp.Breakpoints, []string{greet}) {
-				t.Errorf("with a breakpoint in Greet: %+v", resp)
-			}
+		if resp := Apply(req); resp.OK || resp.NeedsRestart || !slices.Equal(resp.Breakpoints, []string{greet}) {
+			t.Errorf("with a breakpoint in Greet: %+v", resp)
 		}
 		if len(modules) != n || len(loadedFuncs[count]) != counts {
 			t.Error("a refused patch was loaded")
@@ -63,11 +60,6 @@ func TestApplyBreakpoint(t *testing.T) {
 			t.Fatalf("after the refused patch: %q", got)
 		}
 	}
-	n := len(modules)
-	if resp := Apply(req); !resp.OK || len(modules) != n { // Check is still set
-		t.Errorf("only checking: %+v", resp)
-	}
-	req.Check = false
 	apply(t, req)
 	t.Cleanup(func() { apply(t, request(t, "Count Greet")) })
 	if got := testprog.Greet("x"); got != "goodbye x" {

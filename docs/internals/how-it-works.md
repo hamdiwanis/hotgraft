@@ -55,33 +55,35 @@ Those need a restart, and `hgo run` does it.
 
 ## 4. Load into the process
 
-The agent links the changed functions into the running process with a modified copy of [goloader](https://github.com/pkujhd/goloader):
+A save is one request, however many packages it changes. For each package it names the object, the functions to patch and the closures' new names. The agent links the changed functions of all of them into the running process, as one module, with a modified copy of [goloader](https://github.com/pkujhd/goloader):
 
 - **The program's symbols come from its file.** The agent reads the symbol table once, at the first patch (on Linux from `/proc/self/exe`, the running image itself). It first checks a sample of functions against the running image: a file rebuilt since the program started, or one without a symbol table, is refused with a request to restart.
 - **Symbols resolve to the program's own copies.** A patched function that reads a global, calls a helper or allocates a type uses exactly the program's global, helper and type, so state is shared.
 - **Types are found by hash.** The linker leaves type names out of the symbol table, and the name that `reflect` gives a type is not unique. The compiler puts a hash of the full name in every type descriptor, so the agent looks for that.
 - **Methods the linker left out are put back.** The linker drops methods that nothing can call, such as the `String` of a type that is never printed. When a patch converts such a type to an interface, or uses an interface method that nothing used, the agent loads these methods and enters them in the program's own type descriptors, by the rules by which the linker keeps them.
 - **What's missing is loaded too.** A new function, a closure, or a std package the program never linked is loaded from its compiled archive. Packages with `init` code are initialized once, dependencies first, as they would have been at startup.
+- **The packages of a save see each other's new code.** They are linked together, so a changed function can call what is new in another package of the save, whichever comes first, and what several of them bring (a type, an instance of a generic function, a new package) is there once. What the compiler numbers in a package, such as `store..stmp_3` for a literal, always comes from the object that the code comes from: another compilation gives the number to something else.
 - **New code is registered with the runtime** as an extra module, with its function table, stack maps and GC data. Stack traces, panics and `recover`, profilers and the garbage collector all work in patched code.
 - **What a patch adds is remembered.** A global, type descriptor or itab created by a patch keeps one copy; later patches link to it instead of creating it again, so state carries on and a type stays one type to the runtime. A function a patch added can be patched again, and later patches of other packages can call it.
-- **All or nothing.** Every redirect is checked before any is written, and the ones written are undone if a later one fails. A loader panic is caught and reported, and the agent asks for a restart.
+- **All or nothing.** Until the redirect, nothing that runs knows of the new code, and the agent keeps no record of it. Whatever fails before, in any of the packages, leaves the program as it was. A loader panic is caught and reported, and the agent asks for a restart.
+- **One thing does run before the redirect:** the `init` of packages that are new to the program. Its calls into the patched functions get the new ones, since they are linked together. But a function that isn't patched itself runs in its only copy, which calls the old ones until the redirect. So the agent follows the references from the `init` code. If it gets to a function of the program in a package that the save changes, or in one that imports such a package, or to a type with a patched method, it asks for a restart instead. If the redirect fails after an `init` ran, it does so too.
 
 Code goes into a **code pool**, a 48 MiB region reserved inside the program's own binary, so it's always within direct-call range of the program's code. See [Memory and safety](memory-and-safety.md).
 
 ## 5. Redirect
 
-The first instruction of each old function is overwritten with a jump to the new one: a 4-byte `B` on arm64, a 5-byte `JMP` on amd64 (for some functions it goes [a little further in](#breakpoints)). Callers keep calling the old address and land in the new code. Copies of the function that earlier patches loaded are redirected too, all in one stop of the world.
+The first instruction of each old function is overwritten with a jump to the new one: a 4-byte `B` on arm64, a 5-byte `JMP` on amd64 (for some functions it goes [a little further in](#breakpoints)). Callers keep calling the old address and land in the new code. Copies of the function that earlier patches loaded are redirected too. All jumps of a save are written in one stop of the world, so no goroutine finds one new function and then an old one.
 
 How the jump is written safely, while other goroutines may be running the old function, depends on the CPU and OS:
 
 | Platform | Method |
 |---|---|
 | arm64 (Linux) | Stop the world, write the instruction with one atomic compare-and-swap, flush the instruction cache. arm64 allows changing one `B` under a running core. |
-| arm64 (macOS) | Copy the page, patch the copy, and swap it over the original in one `mach_vm_remap`: on Apple silicon a page is never writable and executable at once. The far jump is swapped in the same way with the world stopped. |
+| arm64 (macOS) | Copy the page, patch the copy, and swap it over the original in one `mach_vm_remap`: on Apple silicon a page is never writable and executable at once. The far jump, and several jumps at once, are swapped in the same way with the world stopped. |
 | amd64 | Stop the world, check that no goroutine is paused inside the 5 bytes; write; then serialize every core before it runs again (`membarrier` on Linux, the return from the kernel on macOS and Windows). |
 | Windows (both) | Make the page writable with `VirtualProtect`, stop the world only for the store, restore the protection and flush the instruction cache. |
 
-Stopping the world parks every goroutine, but that alone doesn't keep them out of the bytes being replaced: the runtime can preempt a goroutine asynchronously at almost any instruction of a small leaf function, which has no stack-check prologue. So when a jump covers more than one old instruction (on amd64, unless the first instruction is at least 5 bytes long or is the stack check, whose following branch is never a preemption point; on arm64, the 20-byte far jump used when the new code is more than 128 MiB away), the agent walks every goroutine's stack with the world stopped and writes only if none would resume inside the jump. Otherwise it starts the world again and retries that jump a millisecond later, for at least a second.
+Stopping the world parks every goroutine, but that alone doesn't keep them out of the bytes being replaced: the runtime can preempt a goroutine asynchronously at almost any instruction of a small leaf function, which has no stack-check prologue. So when a jump covers more than one old instruction (on amd64, unless the first instruction is at least 5 bytes long or is the stack check, whose following branch is never a preemption point; on arm64, the 20-byte far jump used when the new code is more than 128 MiB away), the agent walks every goroutine's stack with the world stopped and writes only if none would resume inside any of the jumps. Otherwise it starts the world again and retries all of them a millisecond later, for at least a second.
 
 A goroutine can also come back to those bytes later. A small function without a stack check may begin with a loop (`for l.next != nil { l = l.next }`), whose first instruction is the function's second. If a branch in the old function leads into the bytes being replaced, the agent waits in the same way until no goroutine is in the function at all.
 
@@ -89,13 +91,13 @@ A goroutine that is about to enter the old function needs care as well. Function
 
 Goroutines already **inside** the old function finish on the old code, which stays in memory.
 
-When the last package of a save is redirected, the agent calls the functions the program registered with [`reload.OnPatch`](../guide/what-patches-live.md#what-was-made-at-startup), in a goroutine of their own. `reload` and the agent only share a list of functions (`internal/onpatch`), so the package brings nothing of the loader into a normal build.
+After the redirect, the agent calls the functions the program registered with [`reload.OnPatch`](../guide/what-patches-live.md#what-was-made-at-startup), in a goroutine of their own. `reload` and the agent only share a list of functions (`internal/onpatch`), so the package brings nothing of the loader into a normal build.
 
 ### Breakpoints
 
 A debugger sets a breakpoint by writing an instruction over the program's code (`INT3`, one byte, on amd64; `BRK`, four bytes, on arm64). When the breakpoint is cleared, or the debugger detaches, it writes the old bytes back. If a jump was written there meanwhile, the old byte ends up in the middle of it and the next call goes anywhere.
 
-So the agent knows what the bytes it replaces must be: those in the program's file, or the jump it wrote there itself. For code that a patch loaded, it notes them right after loading. It compares them for every function of a patch, and every copy of it that an earlier patch loaded, before it loads the patch, and again with the world stopped before it writes the first jump. If a breakpoint is there, the whole patch is refused and nothing changes; with a save of several packages, `hgo` has the agent look at all of them before it patches the first. `hgo` then asks for the breakpoint to be cleared instead of restarting the program, since someone is debugging it. If the bytes differ in another way, something else patches the program, and `hgo` restarts it.
+So the agent knows what the bytes it replaces must be: those in the program's file, or the jump it wrote there itself. For code that a patch loaded, it notes them right after loading. It compares them for every function of a patch, and every copy of it that an earlier patch loaded, before it loads the patch, and again with the world stopped before it writes the first jump. If a breakpoint is there, the whole patch is refused, with all packages of the save, and nothing changes. `hgo` then asks for the breakpoint to be cleared instead of restarting the program, since someone is debugging it. If the bytes differ in another way, something else patches the program, and `hgo` restarts it.
 
 Stopping the world does not stop a debugger, which is another process. So the write itself is a compare-and-swap: a breakpoint that is set after the last look is seen by the instruction that would overwrite it. The jumps written until then are taken back. On macOS on arm64, where a whole page is swapped, that is not possible: a breakpoint that is set in the few microseconds between the last look and the swap is lost.
 

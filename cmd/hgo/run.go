@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/build"
-	"github.com/hamdiwanis/hotgraft/internal/diff"
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
@@ -226,9 +225,10 @@ func packageDir(goBin, arg, tags string) (string, error) {
 
 // patch patches the packages in dirs, recompiling the packages that import
 // one whose API changed, or restarts the program if a change cannot be
-// patched. So does a change of an embedded file. Nothing is patched, and the
-// program keeps running, unless every package compiles; packages that did not
-// compile are tried again with the next save.
+// patched. So does a change of an embedded file. The packages are patched all
+// at once. Nothing is patched, and the program keeps running, unless every
+// package compiles; packages that did not compile are tried again with the next
+// save.
 func (r *runner) patch(dirs []string) {
 	t0 := time.Now()
 	for _, d := range dirs {
@@ -299,7 +299,7 @@ func (r *runner) patch(dirs []string) {
 		return
 	}
 
-	changes := make([]*diff.Result, len(all))
+	edits := make([]edit, len(all))
 	renamed := map[string]bool{}
 	for i, c := range all {
 		d, err := c.s.check(c)
@@ -318,49 +318,26 @@ func (r *runner) patch(dirs []string) {
 			renamed[old] = true
 			return again
 		})
-		changes[i] = d
+		edits[i] = edit{c, d}
 	}
-	for _, d := range changes {
-		r.methods.add(d.Methods)
+	for _, e := range edits {
+		r.methods.add(e.d.Methods)
 	}
 	if err := r.methods.check(known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: overrides, linked: r.builder.Linked, all: true, interrupts: r.sigs}); err != nil {
 		r.refused(err)
 		return
 	}
-	if err := r.checkBreakpoints(all, changes); err != nil {
+	patched, err := apply(edits, r.affected(all))
+	if err != nil {
 		r.refused(err)
 		return
 	}
-	var patched, old []string
-	last := -1 // of the packages to patch
-	for i, d := range changes {
-		if len(d.Changed) > 0 || len(d.Closures) > 0 || len(all[i].init) > 0 {
-			last = i
-		}
-	}
-	for i, c := range all {
-		d := changes[i]
-		if len(d.Changed) == 0 && len(d.Closures) == 0 && len(c.init) == 0 {
-			if err := c.s.accept(c, d); err != nil {
-				failed(err)
-				return
-			}
-			continue
-		}
-		var save []string
-		if i == last {
-			// Now all of the save is live.
-			save = fullNames(slices.Concat(patched, c.names(d)))
-		}
-		funcs, err := c.s.apply(c, d, save)
-		if err != nil {
-			r.refused(err)
-			return
-		}
-		patched, old = append(patched, funcs...), append(old, d.Kept...)
+	var old []string
+	for _, e := range edits {
+		old = append(old, e.d.Kept...)
 	}
 	// An instance of a generic function is in every package using it.
-	patched, old = sortedOnce(patched), sortedOnce(old)
+	old = sortedOnce(old)
 	clear(r.pending)
 	for _, c := range all {
 		r.embeds.patched(c.s.dir, r.builder.Embeds(c.s.dir), t0)
@@ -398,42 +375,8 @@ func (r *runner) refused(err error) {
 		if why == nil {
 			why = []string{err.Error()}
 		}
-		// Earlier packages of this save may be patched already: a fresh
-		// start is the only consistent state.
 		r.restartNow(why...)
 	}
-}
-
-// checkBreakpoints returns an error if a debugger is in the way of any of the
-// changes, so that a save of several packages is patched whole or not at all.
-// The agent makes sure of that for one.
-func (r *runner) checkBreakpoints(all []*compiled, changes []*diff.Result) error {
-	var reqs []proto.Request
-	for i, c := range all {
-		if len(changes[i].Changed) > 0 {
-			req := request(c, changes[i])
-			req.Check = true
-			reqs = append(reqs, req)
-		}
-	}
-	if len(reqs) < 2 {
-		return nil
-	}
-	set := &breakpointError{}
-	for _, req := range reqs {
-		var bp *breakpointError
-		if _, err := all[0].s.send(req, ""); errors.As(err, &bp) {
-			set.funcs = append(set.funcs, bp.funcs...)
-		} else if err != nil {
-			return err
-		}
-	}
-	if len(set.funcs) == 0 {
-		return nil
-	}
-	slices.Sort(set.funcs)
-	set.funcs = slices.Compact(set.funcs)
-	return set
 }
 
 // discover finds the packages of the program's own that the pending ones
@@ -599,6 +542,26 @@ func (r *runner) importers(pkg string) []string {
 		}
 	}
 	return out
+}
+
+// affected returns the import paths of the packages in cs, and of those that
+// import one, directly or not.
+func (r *runner) affected(cs []*compiled) []string {
+	seen := map[string]bool{}
+	var add func(pkg string)
+	add = func(pkg string) {
+		if pkg == "" || seen[pkg] {
+			return
+		}
+		seen[pkg] = true
+		for _, d := range r.importers(pkg) {
+			add(r.sessions[d].importPath)
+		}
+	}
+	for _, c := range cs {
+		add(c.res.ImportPath)
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // runner owns the program being developed: it builds, starts and restarts it.

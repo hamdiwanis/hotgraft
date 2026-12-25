@@ -72,11 +72,10 @@ func RedirectAddr(from, to uintptr) (*Patch, error) {
 }
 
 // RedirectAll patches the code at every From to jump to To, or changes
-// nothing. All are checked before any is written. They are written with the
-// world stopped once, however many there are: a function that was patched often
-// has as many copies to redirect. Only those that a goroutine is in the way of
-// take another stop (quiesce.go), and if one can't be written the others are
-// taken back.
+// nothing. All are checked before any is written. They are written in one stop
+// of the world, however many there are, so no goroutine sees some of them
+// without the others. If one is in the way of any, all wait for another stop
+// (quiesce.go).
 //
 // A debugger's breakpoint in any of them is an ErrBreakpoint, and nothing is
 // written. It is compared once more by the instruction that writes: one that
@@ -138,7 +137,7 @@ func RedirectAll(js []Jump) ([]*Patch, error) {
 			return fail(j.From, errors.New("trampoline: the new version is too far away for a second redirect"))
 		}
 		now := o.head[o.at:][:len(jmp)]
-		w := &write{addr: at, b: jmp, want: now, g: o.guard(j.From, len(jmp))}
+		w := &write{addr: at, b: jmp, want: now, g: o.guard(j.From, len(jmp)), all: true}
 		// A second redirect needs this too: a goroutine may be in the stub
 		// since before the first.
 		if o.moved == 0 && o.hasStub && needsMore(o.stub, j.To) {
@@ -193,7 +192,7 @@ func undo(ps []*Patch) error {
 	}
 	ws := make([]*write, len(ps))
 	for i, p := range ps {
-		ws[i] = &write{addr: p.at, b: p.orig, want: originalOf(p.from).head[p.at-p.from:][:len(p.orig)]}
+		ws[i] = &write{addr: p.at, b: p.orig, want: originalOf(p.from).head[p.at-p.from:][:len(p.orig)], all: true}
 		// Only arm64's far jump spans instructions a goroutine can stop
 		// between. One in from's stub does no harm: it goes back to the code
 		// it came from.

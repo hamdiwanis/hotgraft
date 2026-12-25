@@ -20,6 +20,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -123,20 +124,47 @@ func serve(ln net.Listener) {
 }
 
 // Apply loads the requested functions and redirects the host's copies to
-// them. Loaded code is never unloaded: a goroutine may still be running it, or
-// a closure, method value or string may still point into it, and nothing short
-// of scanning the whole heap could prove otherwise. Each patch takes one pool
-// page (16 KiB), so the 48 MiB pool holds about 3,000 patches; when it is full
-// the agent asks for a restart, which hgo run does on its own.
+// them, all at once: until then the program runs the old code alone, and if
+// anything fails before that, it goes on with it. The code of all packages is
+// one module, so they can use what is new in each other, whichever way, and
+// what several of them bring (an instance of a generic function, a type) is
+// there once.
+//
+// Loaded code is never unloaded: a goroutine may still be running it, or a
+// closure, method value or string may still point into it, and nothing short of
+// scanning the whole heap could prove otherwise. Each patch takes one pool page
+// (16 KiB) or a few, so the 48 MiB pool holds about 3,000 patches; when it is
+// full the agent asks for a restart, which hgo run does on its own.
 func Apply(req proto.Request) (resp proto.Response) {
 	t0 := time.Now()
+	// What the packages of the patch ask for, together.
+	var funcs, init []string
+	closures := map[string]string{}
+	news := fresh{funcs: map[string]bool{}, pkgs: map[string]string{}, archives: map[string]bool{}}
+	pkgs := req.All()
+	for _, p := range pkgs {
+		news.pkgs[goloader.PathToPrefix(p.PkgPath)] = p.PkgPath
+		for _, f := range p.Funcs {
+			// Each package that uses an instance of a generic function has it.
+			if !news.funcs[f] {
+				news.funcs[f] = true
+				funcs = append(funcs, f)
+			}
+		}
+		for old, name := range p.Closures {
+			if _, again := closures[old]; !again {
+				closures[old] = name
+			}
+		}
+		init = append(init, p.Init...)
+	}
 	defer func() {
 		resp.Micros, resp.Instance = time.Since(t0).Microseconds(), instance
 		if resp.OK {
 			patched(slices.DeleteFunc(req.Patched, func(f string) bool {
 				// hgo can't tell whether an earlier patch had the package.
 				pkg, ok := strings.CutSuffix(f, ".init")
-				return ok && slices.Contains(req.Init, pkg) && !slices.Contains(resp.Inited, pkg)
+				return ok && slices.Contains(init, pkg) && !slices.Contains(resp.Inited, pkg)
 			}))
 		}
 	}()
@@ -191,33 +219,56 @@ func Apply(req proto.Request) (resp proto.Response) {
 
 	// Recorded only once the patch is in: one that fails leaves the old code
 	// running, under the old names.
-	funcs, away := renumber(req.Closures)
+	loaded, away := renumber(closures)
 	// Where a function runs now: its entry in the binary, if it has one, and
 	// every copy an earlier patch loaded.
-	places := func(f string) []uintptr {
+	targets := map[string][]uintptr{}
+	for _, f := range funcs {
 		if addr, ok := hostSyms[f]; ok && !away[f] {
-			return append([]uintptr{addr}, funcs[f]...)
+			targets[f] = append(targets[f], addr)
 		}
-		return funcs[f]
+		targets[f] = append(targets[f], loaded[f]...)
 	}
 	// Before loading anything, so that a refused patch costs nothing.
-	for _, f := range req.Funcs {
-		if slices.ContainsFunc(places(f), trampoline.Breakpoint) {
+	for _, f := range funcs {
+		if slices.ContainsFunc(targets[f], trampoline.Breakpoint) {
 			resp.Breakpoints = append(resp.Breakpoints, f)
 		}
 	}
 	if len(resp.Breakpoints) > 0 {
+		slices.Sort(resp.Breakpoints)
 		resp.Error = trampoline.ErrBreakpoint.Error()
 		return resp
 	}
-	if req.Check {
+	if len(funcs) == 0 && len(init) == 0 {
+		loadedFuncs, moved = loaded, away
 		resp.OK = true
 		return resp
 	}
-	if len(req.Funcs) == 0 && len(req.Init) == 0 {
-		loadedFuncs, moved = funcs, away
+
+	// Nothing calls the others: the linker left them out, or no patch used
+	// them yet. Code that does brings them as they are then.
+	if n := len(funcs); n > 0 {
+		funcs = slices.DeleteFunc(funcs, func(f string) bool { return len(targets[f]) == 0 })
+		if len(funcs) < n {
+			step("%d functions are not in the program", n-len(funcs))
+		}
+	}
+	if len(funcs) == 0 && len(init) == 0 {
+		loadedFuncs, moved = loaded, away
 		resp.OK = true
 		return resp
+	}
+
+	var extra [][2]string // the other objects to take code from
+	for _, a := range req.Archives {
+		if prefix := goloader.PathToPrefix(a.PkgPath); news.pkgs[prefix] == "" {
+			news.archives[prefix] = true
+			extra = append(extra, [2]string{a.Path, a.PkgPath})
+		}
+	}
+	for _, p := range pkgs[1:] {
+		extra = append(extra, [2]string{p.Object, p.PkgPath})
 	}
 
 	symPtr := maps.Clone(hostSyms)
@@ -225,41 +276,22 @@ func Apply(req proto.Request) (resp proto.Response) {
 	// Functions earlier patches added (the binary has no copy): a patch of
 	// another package may call them. Any copy will do, since patching one
 	// redirects them all.
-	for name, addrs := range funcs {
+	for name, addrs := range loaded {
 		if _, ok := symPtr[name]; !ok {
 			symPtr[name] = addrs[len(addrs)-1]
 		}
 	}
-	prefix := goloader.PathToPrefix(req.PkgPath)
+	ran := maps.Clone(initedPkgs)
 	for name := range symPtr {
-		if mustLoadFresh(name, prefix, req.Funcs) {
+		if pkg := news.owner(name); pkg != "" && !ran[pkg] {
+			ran[pkg] = true // it is in the program
+		}
+		if news.has(name) {
 			delete(symPtr, name)
 		}
 	}
 
-	targets := map[string][]uintptr{} // before the copies this patch loads
-	n := 0
-	for _, f := range req.Funcs {
-		targets[f] = places(f)
-		n += len(targets[f])
-	}
-	if n == 0 {
-		// Nothing calls any of them: the linker left them out, or no patch
-		// used them yet. One that does will load them as they are then.
-		step("not in the program: %v", req.Funcs)
-		if len(req.Init) == 0 {
-			loadedFuncs, moved = funcs, away
-			resp.OK = true
-			return resp
-		}
-		req.Funcs = nil
-	}
-
-	var extra [][2]string
-	for _, a := range req.Archives {
-		extra = append(extra, [2]string{a.Path, a.PkgPath})
-	}
-	linker, needInit, err := goloader.ReadObjFuncs(req.Object, req.PkgPath, req.Funcs, symPtr, extra, initedPkgs, req.Init, os.Getenv("HOTGRAFT_NO_INIT") == "")
+	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, funcs, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "")
 	if maps := (*goloader.LeftOutMaps)(nil); errors.As(err, &maps) {
 		resp = fail(err)
 		resp.NeedsRestart = true
@@ -283,9 +315,16 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
-	step("read object and %d archive(s)", len(extra))
-	if len(req.Funcs) == 0 && len(needInit) == 0 {
-		loadedFuncs, moved = funcs, away
+	if len(needInit) > 0 && len(funcs) > 0 {
+		if old := oldCode(goloader.HostUses(linker, needInit), req.Affected, funcs, symPtr); len(old) > 0 {
+			resp = fail(fmt.Errorf("a new package starts with code that this save changes: %s", strings.Join(old, ", ")))
+			resp.NeedsRestart = true
+			return resp
+		}
+	}
+	step("read %d object(s) and %d archive(s)", len(pkgs), len(req.Archives))
+	if len(funcs) == 0 && len(needInit) == 0 {
+		loadedFuncs, moved = loaded, away
 		resp.OK = true
 		return resp
 	}
@@ -298,6 +337,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			}
 		}
 	}
+	// Runs the init of the packages in needInit.
 	mod, err := goloader.Load(linker, symPtr)
 	if errors.Is(err, goloader.ErrCodePoolFull) {
 		resp = fail(fmt.Errorf("load: %w; a restart starts with an empty pool", err))
@@ -313,22 +353,6 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return fail(fmt.Errorf("load: %w", err))
 	}
 	modules = append(modules, mod)
-	for _, m := range []map[string]uintptr{mod.Globals, mod.Types} {
-		for name, addr := range m {
-			if _, ok := shared[name]; !ok {
-				shared[name] = addr
-			}
-		}
-	}
-	for name, addr := range mod.Syms {
-		trampoline.Remember(addr)
-		funcs[name] = append(funcs[name], addr)
-		// Code of other packages stays whatever happens to the patch: its
-		// package may just have been initialized.
-		if !strings.HasPrefix(name, prefix+".") && !mustLoadFresh(name, prefix, req.Funcs) {
-			loadedFuncs[name] = append(loadedFuncs[name], addr)
-		}
-	}
 	for _, pkg := range needInit {
 		initedPkgs[pkg] = true
 		step("initialized %s (new to this process)", pkg)
@@ -338,25 +362,50 @@ func Apply(req proto.Request) (resp proto.Response) {
 	resp.PoolUsed, resp.PoolSize = int64(used), int64(size)
 	step("loaded and registered (code pool %d KiB of %d MiB)", used>>10, size>>20)
 
+	// What the patch leaves for later ones to use, recorded at once if its
+	// packages were initialized: they may have handed out anything by now.
+	// Otherwise nothing knows the new code before the redirect.
+	record := func(symbols map[string]uintptr) {
+		for name, addr := range symbols {
+			if _, ok := shared[name]; !ok {
+				shared[name] = addr
+			}
+		}
+	}
+	if len(needInit) > 0 {
+		record(mod.Globals)
+		record(mod.Types)
+	}
+	for name, addr := range mod.Syms {
+		trampoline.Remember(addr)
+		loaded[name] = append(loaded[name], addr)
+		if len(needInit) > 0 && news.owner(name) == "" && !news.has(name) {
+			loadedFuncs[name] = append(loadedFuncs[name], addr)
+		}
+	}
+
 	var jumps []trampoline.Jump
-	for _, f := range req.Funcs {
+	for _, f := range funcs {
 		to := mod.Syms[f]
 		if to == 0 {
-			return fail(fmt.Errorf("%s: missing from loaded module", f))
+			resp = fail(fmt.Errorf("%s: missing from loaded module", f))
+			resp.NeedsRestart = len(needInit) > 0
+			return resp
 		}
 		for _, from := range targets[f] {
 			jumps = append(jumps, trampoline.Jump{From: from, To: to})
 		}
 	}
-	// All of them or none.
+	// All of them or none, and in one moment.
 	patches, err := trampoline.RedirectAll(jumps)
 	if err != nil {
 		resp = fail(err)
+		// Some things can't be taken back: what the init of a new package did,
+		// and methods that types of the program got. They would go on with
+		// the code of this patch whatever comes later.
+		resp.NeedsRestart = errors.Is(err, trampoline.ErrNotUndone) || len(needInit) > 0 || mod.Filled
 		var je *trampoline.JumpError
-		switch {
-		case errors.Is(err, trampoline.ErrNotUndone):
-			resp.NeedsRestart = true
-		case errors.Is(err, trampoline.ErrBreakpoint) && errors.As(err, &je):
+		if !resp.NeedsRestart && errors.Is(err, trampoline.ErrBreakpoint) && errors.As(err, &je) {
 			// Set since the first look, or further into the function than a
 			// jump goes that is near.
 			for f, from := range targets {
@@ -365,17 +414,59 @@ func Apply(req proto.Request) (resp proto.Response) {
 				}
 			}
 		}
+		// The runtime knows the module's types from now on, and reflect may
+		// hand them out: there must not be another map[string]int. Those that
+		// have to do with the patched packages can still change.
+		maps.DeleteFunc(mod.Types, func(name string, _ uintptr) bool { return news.in(name) })
+		record(mod.Types)
 		return resp
 	}
-	for _, f := range req.Funcs {
-		if n := len(targets[f]); n > 0 {
-			step("%s: %s (first of %d)", f, patches[0].Info(), n)
-			patches = patches[n:]
-		}
+	record(mod.Globals)
+	record(mod.Types)
+	loadedFuncs, moved = loaded, away
+	for _, f := range funcs {
+		n := len(targets[f])
+		step("%s: %s (first of %d)", f, patches[0].Info(), n)
+		patches = patches[n:]
 	}
-	loadedFuncs, moved = funcs, away
 	resp.OK = true
 	return resp
+}
+
+// oldCode returns which of the symbols, all of the running program's, are
+// functions that can come to run what a patch of funcs changes: those in the
+// packages affected (proto.Request.Affected). Values of a type are another way
+// to get there, if the patch has methods of the type.
+func oldCode(symbols, affected, funcs []string, addrs map[string]uintptr) []string {
+	pkgs := fresh{pkgs: map[string]string{}}
+	for _, p := range affected {
+		pkgs.pkgs[goloader.PathToPrefix(p)] = p
+	}
+	receivers := map[string]bool{}
+	for _, f := range funcs {
+		if i := strings.LastIndexByte(f, '.'); i > 0 { // pkg.(*T).M, pkg.T.M
+			receivers[strings.NewReplacer("(*", "", ")", "").Replace(f[:i])] = true
+		}
+	}
+	var out []string
+	for _, name := range symbols {
+		typ, isType := strings.CutPrefix(name, "type:")
+		if itab, ok := strings.CutPrefix(name, "go:itab."); ok {
+			typ, _, _ = strings.Cut(itab, ",")
+			isType = true
+		}
+		if isType {
+			if typ = strings.TrimPrefix(typ, "*"); receivers[typ] {
+				out = append(out, typ)
+			}
+			continue
+		}
+		if f := runtime.FuncForPC(addrs[name]); f != nil && f.Entry() == addrs[name] && pkgs.owner(name) != "" {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // renumber returns loadedFuncs and moved as they are once the closures of the
@@ -400,22 +491,60 @@ func renumber(closures map[string]string) (funcs map[string][]uintptr, away map[
 	return funcs, away
 }
 
-// mustLoadFresh reports whether a symbol has to come from the new object even
-// though the host (or an earlier patch) has a symbol of the same name: the
-// patched functions themselves, their closures, wrappers and range-over-func
-// bodies (F.func1, F.deferwrap1, F-range1, ...), and the package's
-// compiler-generated symbols (pkg..stmp_0, pkg..dict, ...). Those names are
-// assigned per compilation, so an existing symbol of the same name can hold
-// something else entirely. prefix is the package's symbol prefix
-// (goloader.PathToPrefix).
-func mustLoadFresh(name, prefix string, funcs []string) bool {
-	if strings.HasPrefix(name, prefix+"..") {
+// fresh tells which symbols a patch has to take from its own objects even
+// though the host (or an earlier patch) has a symbol of the same name.
+type fresh struct {
+	funcs    map[string]bool   // the patched functions
+	pkgs     map[string]string // the import paths of the patched packages, by symbol prefix (goloader.PathToPrefix)
+	archives map[string]bool   // the packages in the request's archives, by prefix
+}
+
+// has reports whether name is such a symbol: the patched functions themselves,
+// their closures, wrappers and range-over-func bodies (F.func1, F.deferwrap1,
+// F-range1, ...), and the compiler-generated symbols of all packages it can
+// take code from (pkg..stmp_0, pkg..dict, ...). Those names are assigned per
+// compilation, so an existing symbol of the same name can hold something else
+// entirely. A package's init task is not one: it says that its init ran.
+func (f fresh) has(name string) bool {
+	if f.funcs[name] {
 		return true
 	}
-	for _, f := range funcs {
-		if name == f || strings.HasPrefix(name, f+".") || strings.HasPrefix(name, f+"-range") {
+	for i := 1; i < len(name); i++ {
+		switch name[i] {
+		case '.':
+			if f.funcs[name[:i]] {
+				return true
+			}
+			if strings.HasPrefix(name[i:], "..") && (f.pkgs[name[:i]] != "" || f.archives[name[:i]]) && name[i:] != "..inittask" {
+				return true
+			}
+		case '-':
+			if strings.HasPrefix(name[i:], "-range") && f.funcs[name[:i]] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// in reports whether the name of a type has that of a patched package in it.
+func (f fresh) in(name string) bool {
+	for prefix := range f.pkgs {
+		if strings.Contains(name, prefix+".") {
 			return true
 		}
 	}
 	return false
+}
+
+// owner returns which of the patched packages has the symbol name, if one has.
+func (f fresh) owner(name string) string {
+	for i := 1; i < len(name); i++ {
+		if name[i] == '.' {
+			if pkg := f.pkgs[name[:i]]; pkg != "" {
+				return pkg
+			}
+		}
+	}
+	return ""
 }

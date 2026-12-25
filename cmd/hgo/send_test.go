@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -52,56 +55,87 @@ func listen(t *testing.T, pid int, answer func(proto.Request) proto.Response) {
 	}()
 }
 
-// A breakpoint in one package of a save is found before any of them is
-// patched, and is no reason to restart.
-func TestBreakpointRefused(t *testing.T) {
-	var applied []string
-	pid := answerAs(t, func(req proto.Request) (resp proto.Response) {
-		for _, f := range req.Funcs {
-			if f == "app/b.Broken" {
-				return proto.Response{Error: "refused", Breakpoints: []string{f}}
-			}
-		}
-		if !req.Check {
-			applied = append(applied, req.PkgPath)
-		}
-		return proto.Response{OK: true, Instance: "x"}
+// All packages of a save go to the agent in one request. If it refuses that
+// for a breakpoint, nothing is patched, which is no reason to restart.
+func TestApplySave(t *testing.T) {
+	var got []proto.Request
+	answer := proto.Response{Error: "refused", Breakpoints: []string{"app/b.Broken"}}
+	pid := answerAs(t, func(req proto.Request) proto.Response {
+		got = append(got, req)
+		return answer
 	})
-	s := &session{pid: pid, instance: new(string)}
-	pkg := func(name, f string) (*compiled, *diff.Result) {
-		return &compiled{s: s, res: &build.Result{PkgPath: name}}, &diff.Result{Changed: []string{name + "." + f}}
+	dir, instance := t.TempDir(), ""
+	pkg := func(name string, d diff.Result, init ...string) edit {
+		obj := filepath.Join(dir, path.Base(name)+".o")
+		if err := os.WriteFile(obj, []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := &session{pid: pid, instance: &instance, base: obj + ".base"}
+		return edit{&compiled{s: s, res: &build.Result{PkgPath: name, ImportPath: name, Object: obj}, init: init}, &d}
 	}
-	a, da := pkg("app/a", "F")
-	b, db := pkg("app/b", "Broken")
-	r := &runner{}
-	err := r.checkBreakpoints([]*compiled{a, b}, []*diff.Result{da, db})
+	a, b := pkg("app/a", diff.Result{Changed: []string{"app/a.F", "gen.G[int]"}}), pkg("app/b", diff.Result{Changed: []string{"app/b.Broken", "gen.G[int]"}}, "driver", "known")
+	same, more, added := pkg("app/same", diff.Result{}), pkg("app/more", diff.Result{Added: []string{"app/more.F"}}), pkg("app/new", diff.Result{})
+	added.c.s.added = true
+	edits := []edit{added, same, more, a, b}
+	_, err := apply(edits, []string{"app/a", "app/b", "main"})
 	var bp *breakpointError
-	if !errors.As(err, &bp) || !slices.Equal(bp.funcs, db.Changed) || errors.Is(err, errNeedsRestart) {
+	if !errors.As(err, &bp) || !slices.Equal(bp.funcs, answer.Breakpoints) || errors.Is(err, errNeedsRestart) {
 		t.Errorf("got %v", err)
 	}
-	if len(applied) > 0 {
-		t.Errorf("the check patched %v", applied)
-	}
-	if err := r.checkBreakpoints([]*compiled{a, a}, []*diff.Result{da, da}); err != nil {
-		t.Errorf("without a breakpoint: %v", err)
-	}
-	if *s.instance != "" {
-		t.Error("the check counts as a patch")
-	}
-	if _, err = s.send(request(b, db), ""); !errors.As(err, &bp) {
-		t.Errorf("a refused patch: got %v", err)
+	if a.c.s.importPath != "" || b.c.s.importPath != "" || instance != "" {
+		t.Error("the refused save counts as running")
 	}
 
 	// The program goes on, and nothing is live that -on-patch has to know.
 	var written bytes.Buffer
 	events = &eventLog{w: &written}
 	defer func() { events = nil }()
-	r.hook, r.pending = newHook("exit 0"), map[string]bool{"b": true}
+	r := &runner{hook: newHook("exit 0"), pending: map[string]bool{"b": true}}
 	r.refused(err)
 	if out := written.String(); strings.Count(out, "\n") != 1 || !strings.Contains(out, `"event":"refused","functions":["app/b.Broken"]`) {
 		t.Errorf("events: %q", out)
 	}
 	if r.hook.running != nil || !r.pending["b"] {
 		t.Error("the refused save counts as live")
+	}
+
+	answer = proto.Response{OK: true, Instance: "x", Inited: []string{"driver"}}
+	patched, err := apply(edits, []string{"app/a", "app/b", "main"})
+	if want := []string{"app/a.F", "app/b.Broken", "gen.G[int]"}; err != nil || !slices.Equal(patched, want) {
+		t.Errorf("patched %q, %v, want %q", patched, err, want)
+	}
+	obj := func(e edit) string { return e.c.res.Object }
+	want := proto.Request{
+		Packages: []proto.Package{
+			{Object: obj(more), PkgPath: "app/more"},
+			{Object: obj(a), PkgPath: "app/a", Funcs: a.d.Changed},
+			{Object: obj(b), PkgPath: "app/b", Funcs: b.d.Changed, Init: []string{"driver", "known"}},
+		},
+		Archives: []proto.Archive{{Path: obj(added), PkgPath: "app/new"}},
+		Affected: []string{"app/a", "app/b", "main"},
+		Patched:  []string{"app/a.F", "app/b.Broken", "gen.G[int]"},
+	}
+	if len(got) != 2 || !reflect.DeepEqual(got[0], want) || !reflect.DeepEqual(got[1], want) {
+		t.Errorf("requests:\n%+v\nwant twice\n%+v", got, want)
+	}
+	for _, e := range edits {
+		if data, _ := os.ReadFile(e.c.s.base); string(data) != e.c.res.PkgPath {
+			t.Errorf("%s: its object is not what counts as running", e.c.res.PkgPath)
+		}
+	}
+
+	// One package goes in the fields that older agents know, and a save that
+	// changes nothing is not sent at all.
+	got = nil
+	b.c.init = []string{"driver", "known"}
+	only := pkg("app/only", diff.Result{}, "driver", "known")
+	if patched, err := apply([]edit{same, only}, nil); err != nil || !slices.Equal(patched, []string{"driver.init"}) {
+		t.Errorf("patched %q, %v", patched, err)
+	}
+	if patched, err := apply([]edit{same, more}, nil); err != nil || patched != nil {
+		t.Errorf("without a change: patched %q, %v", patched, err)
+	}
+	if want := (proto.Request{Object: obj(only), PkgPath: "app/only", Init: []string{"driver", "known"}, Patched: []string{"driver.init", "known.init"}, Instance: "x"}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+		t.Errorf("requests:\n%+v\nwant\n%+v", got, want)
 	}
 }

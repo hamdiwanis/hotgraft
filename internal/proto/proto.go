@@ -13,9 +13,12 @@ import (
 	"time"
 )
 
-// Request asks the agent to load Funcs from the object file Object, compiled
-// for package PkgPath ("main" for a main package), and redirect the host's
-// functions of the same names to them.
+// Request asks the agent to patch the program: all of it, or nothing.
+//
+// A patch of one package has it in Object, PkgPath, Funcs, Closures and Init.
+// One of several has them in Packages (see Request.All). The agent loads all of
+// their code first, so that one can use what is new in another, and then
+// redirects all functions at once.
 type Request struct {
 	Object  string   `json:"object"`
 	PkgPath string   `json:"pkg_path"`
@@ -29,6 +32,16 @@ type Request struct {
 	// Those that are new to it are loaded and initialized even if no function
 	// needs them: import _ "x" is there for what the init of x does.
 	Init []string `json:"init,omitempty"`
+	// Packages are the packages of a patch that has more than one. An agent
+	// older than this field would take no notice of it, so hgo patch, which
+	// can meet one, never sets it.
+	Packages []Package `json:"packages,omitempty"`
+	// Affected are the import paths of the program's packages whose code can
+	// come to run what this request patches: the patched packages, and those
+	// that import one, directly or not. If the init of a package that is new to
+	// the program calls into one, it would do so before the redirect and could
+	// keep what the old code returned, so the agent asks for a restart.
+	Affected []string `json:"affected,omitempty"`
 	// Archives are compiled packages to take code from when the patch uses
 	// something the running program never linked (a std function it never
 	// called, a package it never imported).
@@ -36,17 +49,34 @@ type Request struct {
 	// Find asks which of these symbols the process has. Such a request
 	// patches nothing.
 	Find []string `json:"find,omitempty"`
-	// Patched is set in the last request of a save: the functions that all of
-	// its requests patch, by full name (without a symbol's escapes). Once this
-	// one is applied, the agent calls what the program registered with
-	// reload.OnPatch. PKG.init stands for a package of Init, and counts only
-	// if this request initializes it.
+	// Patched are the functions that the request patches, by full name (without
+	// a symbol's escapes). Once it is applied, the agent calls what the program
+	// registered with reload.OnPatch. PKG.init stands for a package of Init,
+	// and counts only if this request initializes it.
 	Patched []string `json:"patched,omitempty"`
 	// Instance is Response.Instance of the earlier patches, if there were
 	// any. A program that is another one by now refuses the request.
 	Instance string `json:"instance,omitempty"`
-	// Check asks only for Response.Breakpoints: nothing is loaded.
-	Check bool `json:"check,omitempty"`
+}
+
+// Package is what a patch changes in one package: Funcs, from the object file
+// Object, which was compiled for the package PkgPath ("main" for a main
+// package), take over from the host's functions of the same names. The fields
+// are those of Request.
+type Package struct {
+	Object   string            `json:"object"`
+	PkgPath  string            `json:"pkg_path"`
+	Funcs    []string          `json:"funcs"`
+	Closures map[string]string `json:"closures,omitempty"`
+	Init     []string          `json:"init,omitempty"`
+}
+
+// All returns the packages that the request patches.
+func (r Request) All() []Package {
+	if r.PkgPath == "" {
+		return r.Packages
+	}
+	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Init}}, r.Packages...)
 }
 
 // Archive is a compiled package archive (a build-cache .a file).

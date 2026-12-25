@@ -6,7 +6,9 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader"
 )
@@ -208,8 +210,8 @@ func TestRedirectAllBreakpoint(t *testing.T) {
 	}
 }
 
-// A breakpoint that is set while a goroutine is still in the way of the last
-// redirect, when the others are made already: they are taken back.
+// A breakpoint that is set while a goroutine is in the way of one redirect. The
+// others wait with it, so nothing was written yet.
 func TestRedirectAllBreakpointLate(t *testing.T) {
 	mem, err := os.OpenFile("/proc/self/mem", os.O_RDWR, 0)
 	if err != nil {
@@ -230,9 +232,12 @@ func TestRedirectAllBreakpointLate(t *testing.T) {
 	bp := b + uintptr(o.at)
 	old := bytes.Clone(code(bp, len(trap())))
 	set := make(chan error)
+	var early atomic.Bool
 	go func() {
-		for broken(1) != 201 { // the first redirect
-			runtime.Gosched()
+		for t0 := time.Now(); time.Since(t0) < 50*time.Millisecond; runtime.Gosched() {
+			if broken(1) != 4 {
+				early.Store(true)
+			}
 		}
 		_, err := mem.WriteAt(trap(), int64(bp))
 		set <- err
@@ -245,8 +250,8 @@ func TestRedirectAllBreakpointLate(t *testing.T) {
 	if ps != nil || !errors.Is(err, ErrBreakpoint) || errors.Is(err, ErrNotUndone) || !errors.As(err, &je) || je.From != b {
 		t.Errorf("got %v, %v, want ErrBreakpoint in broken3", ps, err)
 	}
-	if r := broken(1); r != 4 {
-		t.Errorf("the first redirect is still there: got %d, want 4", r)
+	if r := broken(1); r != 4 || early.Load() {
+		t.Errorf("the first redirect was made: got %d, want 4", r)
 	}
 	if !bytes.Equal(code(bp, len(trap())), trap()) {
 		t.Error("the breakpoint was overwritten")

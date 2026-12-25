@@ -6,7 +6,7 @@
 
 hgo watches every package of your module that the program imports, not just `main`. Each saved package is compiled on its own and patched under its import path, against the code the program is running now for its other packages.
 
-A save that touches several packages is applied all together or not at all: each changed package is compiled first, dependencies before the packages that import them, and nothing is patched unless all of them compile. When a package's API changes (a constant, a type, a signature, a generic function), the packages that import it are recompiled and patched too, so changing an exported constant updates every user of it.
+A save that touches several packages is applied all together or not at all: each changed package is compiled first, dependencies before the packages that import them, and nothing is patched unless all of them compile. Then all of them switch to the new code [in one moment](what-patches-live.md#signatures-and-packages). When a package's API changes (a constant, a type, a signature, a generic function), the packages that import it are recompiled and patched too, so changing an exported constant updates every user of it.
 
 A package that a patch imports for the first time is watched from then on, like the ones the program started with.
 

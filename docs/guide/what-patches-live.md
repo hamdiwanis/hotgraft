@@ -67,6 +67,8 @@ Put the work of a long-running loop in a function, and edit that function.
 
 A package that a save imports for the first time is loaded, and its `init` runs at that moment, while the program is running. What it registers is there from then on: the next `sql.Open` or `image.Decode` finds the driver or format. Code that has run already doesn't run again, so a list of plugins that `main` made at startup stays as it was.
 
+The `init` runs just before the save's other changes take effect. If it calls code of your program that the same save changes, it could keep what the old code says, so hgo restarts: `a new package starts with code that this save changes: config.Get`. hgo finds such calls through functions and methods, but not those through an interface or a function value.
+
 The `init` of a package doesn't run backwards. Removing `import _ "x"` restarts the program. Removing a named import doesn't, although a package can register something as well: restart by hand if that matters.
 
 ## Globals and state
@@ -146,6 +148,10 @@ A method that none of this applies to is live, and so is any method of a type wh
 Code compiled against one signature can't call a body built for another, so changing a function's or method's parameter, result or receiver types restarts the program, even when the same save updates every caller. If a caller isn't updated, it is a compile error, and the program keeps running.
 
 When a package's API changes (constants, types, the types of variables, signatures, the bodies of generic functions), hgo recompiles the program's packages that import it and patches them too. A save that touches several packages is applied all together or not at all: every changed package compiles first. If one doesn't compile, nothing is patched, and the packages of that save are tried again with the next one.
+
+The program gets the new code of all packages in one step. All of it is loaded first, while the program runs on, and then every changed function is switched in the same moment, with all goroutines stopped. Once any new function has run, no call reaches an old one any more. If something goes wrong before that, the program goes on with the old code as if nothing had happened.
+
+What is under way at that moment finishes as described [above](#when-does-new-code-run): a request handler that is running stays on its old code, and what it calls from then on is new. So a request that the switch falls into can still see both, as with a patch of a single package. Requests that begin later can't.
 
 ## Types inside functions
 

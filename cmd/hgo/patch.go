@@ -76,7 +76,7 @@ func patchCmd(args []string) error {
 		}
 	}
 	t0 := time.Now()
-	patched, err := s.apply(c, d, fullNames(c.names(d)))
+	patched, err := apply([]edit{{c, d}}, []string{c.res.PkgPath})
 	if err != nil {
 		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
 			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
@@ -369,34 +369,80 @@ func kept(funcs []string) {
 	}
 }
 
-// request asks the agent to patch what d lists from c.
-func request(c *compiled, d *diff.Result) proto.Request {
-	return proto.Request{Object: c.res.Object, PkgPath: c.res.PkgPath, Funcs: d.Changed, Closures: d.Closures, Init: c.init}
+// edit is what a save changes in a package: its new code, compared in d with
+// the running code.
+type edit struct {
+	c *compiled
+	d *diff.Result
 }
 
-// apply patches what d lists from c into the process and records c as
-// running. patched is as in proto.Request. It returns the functions patched,
-// or if there are none, the packages whose init ran, as names does.
-func (s *session) apply(c *compiled, d *diff.Result, patched []string) ([]string, error) {
+// quiet reports whether the program does not need to know: nothing it runs
+// changes.
+func (e edit) quiet() bool {
+	return len(e.d.Changed) == 0 && len(e.d.Closures) == 0 && len(e.c.init) == 0
+}
+
+// apply patches the edits into the process, all at once or, if it returns an
+// error, not at all. Then it records them as running. affected is as in
+// proto.Request. It returns the functions patched, and for a package without
+// any, the packages whose init ran, as names does.
+func apply(edits []edit, affected []string) ([]string, error) {
 	t0 := time.Now()
-	req := request(c, d)
-	req.Patched = patched
-	resp, err := s.send(req, c.res.ImportCfg)
-	if err != nil {
-		return nil, err
+	resp := &proto.Response{}
+	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
+	if !quiet {
+		req := proto.Request{Affected: affected}
+		var cfgs []string
+		for _, e := range edits {
+			res := e.c.res
+			cfgs = append(cfgs, res.ImportCfg)
+			switch {
+			case e.c.s.added:
+				// The others may use its code, which is all new.
+				req.Archives = append(req.Archives, proto.Archive{Path: res.Object, PkgPath: res.PkgPath})
+			case !e.quiet() || len(e.d.Added) > 0:
+				req.Packages = append(req.Packages, proto.Package{Object: res.Object, PkgPath: res.PkgPath, Funcs: e.d.Changed, Closures: e.d.Closures, Init: e.c.init})
+				req.Patched = append(req.Patched, e.c.names(e.d)...)
+			}
+		}
+		req.Patched = fullNames(sortedOnce(req.Patched))
+		if len(req.Packages) == 1 { // the form that older agents know (hgo patch)
+			p := req.Packages[0]
+			req.Object, req.PkgPath, req.Funcs, req.Closures, req.Init = p.Object, p.PkgPath, p.Funcs, p.Closures, p.Init
+			req.Packages = nil
+		}
+		var err error
+		if resp, err = edits[0].c.s.send(req, cfgs); err != nil {
+			return nil, err
+		}
 	}
-	if err := s.accept(c, d); err != nil {
-		return nil, err
+	var patched []string
+	for _, e := range edits {
+		if err := e.c.s.accept(e.c, e.d); err != nil {
+			return nil, err
+		}
+		// Another patch may have initialized some of them before.
+		e.c.init = slices.DeleteFunc(e.c.init, func(pkg string) bool { return !slices.Contains(resp.Inited, pkg) })
+		patched = append(patched, e.c.names(e.d)...)
 	}
-	listed := ""
-	if c.res.Listed > 0 {
-		listed = " (after go list " + ms(c.res.Listed) + ")"
+	if quiet {
+		return nil, nil
 	}
-	details("%s: compile %s%s, apply %s, total %s, code pool %d KiB", path.Base(c.res.PkgPath), ms(c.res.Compile), listed,
-		ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
-	// Another patch may have initialized some of them before.
-	c.init = slices.DeleteFunc(c.init, func(pkg string) bool { return !slices.Contains(resp.Inited, pkg) })
-	return c.names(d), nil
+	took := fmt.Sprintf("apply %s, total %s, code pool %d KiB", ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
+	for _, e := range edits {
+		line := path.Base(e.c.res.PkgPath) + ": compile " + ms(e.c.res.Compile)
+		if e.c.res.Listed > 0 {
+			line += " (after go list " + ms(e.c.res.Listed) + ")"
+		}
+		if len(edits) == 1 {
+			line += ", " + took
+		}
+		details("%s", line)
+	}
+	if len(edits) > 1 {
+		details("%d packages: %s", len(edits), took)
+	}
+	return sortedOnce(patched), nil
 }
 
 // names returns the functions that d patches. If there are none, but the new
@@ -414,9 +460,9 @@ func (c *compiled) names(d *diff.Result) []string {
 
 // send sends req to the agent. When the patch uses code the program never
 // linked, the agent names the missing symbols; send then adds the archives
-// of their packages (from the build's importcfg) and tries again, since those
-// packages can need more packages in turn.
-func (s *session) send(req proto.Request, importcfg string) (*proto.Response, error) {
+// of their packages (from the importcfg files of the patched packages) and
+// tries again, since those packages can need more packages in turn.
+func (s *session) send(req proto.Request, importcfgs []string) (*proto.Response, error) {
 	var files map[string]string
 	added := map[string]bool{}
 	req.Instance = *s.instance
@@ -434,9 +480,7 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 		case len(resp.Breakpoints) > 0:
 			return nil, &breakpointError{resp.Breakpoints}
 		case resp.OK:
-			if !req.Check { // which leaves the program without a patch
-				*s.instance = resp.Instance
-			}
+			*s.instance = resp.Instance
 			if len(req.Archives) > 0 {
 				var pkgs []string
 				for _, a := range req.Archives {
@@ -451,8 +495,13 @@ func (s *session) send(req proto.Request, importcfg string) (*proto.Response, er
 			return nil, &agentError{resp.Error}
 		}
 		if files == nil {
-			if files, err = build.PackageFiles(importcfg); err != nil {
-				return nil, err
+			files = map[string]string{}
+			for _, cfg := range importcfgs {
+				of, err := build.PackageFiles(cfg)
+				if err != nil {
+					return nil, err
+				}
+				maps.Copy(files, of)
 			}
 		}
 		more := 0
@@ -475,9 +524,9 @@ type agentError struct{ msg string }
 
 func (e *agentError) Error() string { return "agent: " + e.msg }
 
-// breakpointError is a patch that was refused, or part of one, because a
-// debugger has breakpoints in these functions where the jump goes. Clearing
-// one later would put the old code back into the middle of the jump.
+// breakpointError is a patch that was refused because a debugger has
+// breakpoints in these functions where the jump goes. Clearing one later would
+// put the old code back into the middle of the jump.
 type breakpointError struct{ funcs []string }
 
 func (e *breakpointError) Error() string {
