@@ -88,6 +88,7 @@ func (c Captures) add(path string, src []byte, reports map[string]report) {
 	if err != nil {
 		return
 	}
+	qualify(f)
 	s := &sourceFile{fset, f}
 	var fn ast.Node // the enclosing function declaration, if any
 	ast.Inspect(f, func(n ast.Node) bool {

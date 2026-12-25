@@ -541,7 +541,8 @@ func readSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
 // Signatures returns the signature of every function and method declared in
 // the Go files, keyed by name ("F", "T.M"), without parameter names. Code
 // compiled against one signature cannot call a body built for another, so
-// hgo restarts when one changes.
+// hgo restarts when one changes. It also returns what each type alias stands
+// for ("type A"): wherever A is written, that is what is meant.
 func Signatures(files []string) (map[string]string, error) {
 	fset := token.NewFileSet()
 	out := map[string]string{}
@@ -572,10 +573,11 @@ func Signatures(files []string) (map[string]string, error) {
 	var parsed []*ast.File
 	declared := map[string]bool{} // by the package itself
 	for _, file := range files {
-		af, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		af, err := parser.ParseFile(fset, file, nil, 0)
 		if err != nil {
 			return nil, err
 		}
+		qualify(af)
 		parsed = append(parsed, af)
 		for _, d := range af.Decls {
 			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
@@ -587,6 +589,23 @@ func Signatures(files []string) (map[string]string, error) {
 	}
 	for _, af := range parsed {
 		for _, d := range af.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
+				for _, sp := range gd.Specs {
+					ts := sp.(*ast.TypeSpec)
+					if !ts.Assign.IsValid() {
+						continue
+					}
+					own = maps.Clone(declared)
+					if ts.TypeParams != nil {
+						for _, f := range ts.TypeParams.List {
+							for _, n := range f.Names {
+								own[n.Name] = true
+							}
+						}
+					}
+					out["type "+ts.Name.Name] = fields(ts.TypeParams) + " = " + expr(ts.Type)
+				}
+			}
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Name.Name == "init" || fd.Name.Name == "_" {
 				continue
@@ -668,7 +687,8 @@ func typeParams(fd *ast.FuncDecl) []string {
 }
 
 // SignatureChanges lists the functions whose signature differs between two
-// results of Signatures. Added and removed functions are not listed.
+// results of Signatures, and the type aliases ("type A"). Added and removed
+// ones are not listed.
 func SignatureChanges(old, new map[string]string) []string {
 	var out []string
 	for name, sig := range new {
@@ -694,10 +714,11 @@ func API(files []string) (string, error) {
 		h.Write([]byte{0})
 	}
 	for _, file := range files {
-		af, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+		af, err := parser.ParseFile(fset, file, nil, 0)
 		if err != nil {
 			return "", err
 		}
+		qualify(af)
 		for _, d := range af.Decls {
 			switch d := d.(type) {
 			case *ast.GenDecl:

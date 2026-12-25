@@ -31,6 +31,8 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - Changing the size of an array parameter through a constant, or a parameter's type through an alias, restarts. Callers that were running passed the old arguments to the new body, which read garbage.
 - The command the docs give for containers works for a module in a git repository: it failed on Linux with `error obtaining VCS status`. CI runs it now.
 - hgo works with programs of a newer Go version than it was built with itself. After an upgrade of Go it could stop with `index out of range` at a patch until it was installed again.
+- Importing another package under the name of the old one (`example.com/api/v1` and then `v2`, both as `api`), or changing what a type alias stands for, restarts if a signature has a type of it. It patched, since the signature reads the same, and the new code took the old values for the new type: a wrong result or a crash. Closures that hold such a value keep their old code.
+- Changing an import that a generic function calls patches the packages that use the function as well.
 
 ## v0.5.0 — 2026-12-23
 

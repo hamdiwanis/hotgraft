@@ -41,7 +41,7 @@ The compiler reports captures with `-d=closure=1`, but then generates code on on
 
 The diff also decides when **not** to patch:
 
-- a changed function or method signature, compared on the source, since code compiled for the old one can't call the new body;
+- a changed function or method signature, compared on the source, with the names of packages replaced by their import paths, since code compiled for the old one can't call the new body; also a type alias that stands for something else now;
 - a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts;
 - a global whose type or initial value changed, or a new global set by init code;
 - a name that was a function and is now a variable, or the reverse;

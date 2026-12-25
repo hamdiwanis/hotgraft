@@ -310,6 +310,10 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		why = append(why, "assembly changed: "+shortName(c.res.PkgPath))
 	}
 	for _, f := range diff.SignatureChanges(s.sigs, c.sigs) {
+		if alias, ok := strings.CutPrefix(f, "type "); ok {
+			why = append(why, "type changed: "+shortName(c.res.PkgPath+"."+alias))
+			continue
+		}
 		why = append(why, "signature changed: "+shortName(c.res.PkgPath+"."+f))
 	}
 	for _, pkg := range s.blank {

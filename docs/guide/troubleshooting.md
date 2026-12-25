@@ -48,8 +48,8 @@ Versions up to 0.4.1 kept compiled packages in a cache of their own, which could
 
 Look at the lines under `restarting (state is lost)`; they say why. Common causes:
 
-- `signature changed`: a parameter, result or receiver type changed. Code compiled against the old signature can't call the new body, so this restarts even when every caller was updated. Changing a constant or alias that the signature uses, as in `func sum(a [n]int)`, counts too.
-- `type changed`: a struct's fields changed, including their order, or a type gained a method with a value receiver.
+- `signature changed`: a parameter, result or receiver type changed. Code compiled against the old signature can't call the new body, so this restarts even when every caller was updated. Changing a constant that the signature uses, as in `func sum(a [n]int)`, counts too, and so does importing another package under the same name.
+- `type changed`: a struct's fields changed, including their order, a type gained a method with a value receiver, or an alias (`type A = B`) stands for another type.
 - `initial value changed` or `initialization changed`: a global's initial value, an `init` function or other initialization code changed. It only runs at startup. A closure created in `init` (a handler it registers) still patches live.
 - `global changed type`: a package-level variable has a new type.
 - `function became a variable`, `variable became a function`: code in the program still uses the old one.
