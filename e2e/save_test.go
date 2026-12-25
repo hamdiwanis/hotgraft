@@ -173,6 +173,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -214,7 +215,8 @@ func main() {
 	if !strings.HasPrefix(args, "tool compile ") || !there("hold") {
 		os.Exit(run())
 	}
-	check(os.WriteFile(filepath.Join(dir, "begun"), nil, 0o600))
+	// Its own file: Windows does not write one that the test is removing.
+	check(os.WriteFile(filepath.Join(dir, "begun"+strconv.Itoa(os.Getpid())), nil, 0o600))
 	for there("hold") {
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -300,11 +302,17 @@ func TestSaveWhileCompiling(t *testing.T) {
 		if tc.between != "" {
 			set(between, tc.between)
 		}
-		begun := filepath.Join(dir, "begun")
-		os.Remove(begun) // of a second compiler
+		begun := func() (some bool) {
+			files, _ := filepath.Glob(filepath.Join(dir, "begun*"))
+			for _, f := range files {
+				some = os.Remove(f) == nil || some
+			}
+			return some
+		}
+		begun() // the second compiler of the save before
 		set(hold, "")
 		save(t, s, tc.first)
-		for t0 := time.Now(); os.Remove(begun) != nil; time.Sleep(5 * time.Millisecond) {
+		for t0 := time.Now(); !begun(); time.Sleep(5 * time.Millisecond) {
 			if time.Since(t0) > time.Minute {
 				t.Fatalf("%s: hgo compiles nothing:\n%s", tc.name, s.Log())
 			}
