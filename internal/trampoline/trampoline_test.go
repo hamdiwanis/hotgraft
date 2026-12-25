@@ -291,7 +291,7 @@ func second(a *state, b int) int { return work() + 2 }
 func both(a *state, b int) int { return work() + a.n + b }
 
 //go:noinline
-func park(ch chan bool) { <-ch }
+func park(ch chan bool) { ch <- true; <-ch }
 
 // All redirects of a call are made, or none: here a goroutine never gets out
 // of the way of the second one.
@@ -313,6 +313,7 @@ func TestRedirectAll(t *testing.T) {
 	mu.Unlock()
 	ch := make(chan bool)
 	go park(ch)
+	<-ch // it is in park now, not only about to start
 	ps, err := RedirectAll(js)
 	close(ch)
 	if !errors.Is(err, errBusy) || ps != nil {
