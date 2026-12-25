@@ -89,13 +89,13 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 		}
 		host, ok := known[pkg]
 		if !ok {
-			host = hostHasPackage(symPtr, pkg)
+			host = linker.hostHasPackage(symPtr, pkg)
 			known[pkg] = host
 		}
 		return !host
 	}
 	for _, pkg := range imports {
-		if inited[pkg] || slices.Contains(needInit, pkg) || hostHasPackage(symPtr, pkg) {
+		if inited[pkg] || slices.Contains(needInit, pkg) || symPtr[getInitFuncName(pkg)] != 0 {
 			continue
 		}
 		if uninitialized(pkg) || linker.Packages[pkg] == nil {
@@ -363,11 +363,23 @@ func isZero(kind int) bool {
 	return kind == symkind.SBSS || kind == symkind.SNOPTRBSS || kind == symkind.STLSBSS
 }
 
-// hostHasPackage reports whether the host binary contains any symbol of pkg.
-func hostHasPackage(symPtr map[string]uintptr, pkg string) bool {
+// hostHasPackage reports whether the host was linked with pkg, so that its init
+// is over. A symbol with the name of the package does not say that: the runtime
+// defines functions for others with go:linkname, and the host can have
+// os/signal.signal_ignored without os/signal. But if init has something to do,
+// the host has the function that does it, or a patch brought it.
+func (linker *Linker) hostHasPackage(symPtr map[string]uintptr, pkg string) bool {
 	prefix := obj.PathToPrefix(pkg) + "."
 	if _, ok := symPtr[prefix+".inittask"]; ok {
 		return true
+	}
+	if task := linker.ObjSymbolMap[prefix+".inittask"]; task != nil {
+		for _, r := range task.Reloc {
+			if fn := linker.ObjSymbolMap[r.SymName]; fn != nil && symkind.IsText(fn.Kind) {
+				_, ok := symPtr[r.SymName]
+				return ok
+			}
+		}
 	}
 	for name := range symPtr {
 		if strings.HasPrefix(name, prefix) {

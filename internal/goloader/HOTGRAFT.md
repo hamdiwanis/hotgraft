@@ -148,6 +148,10 @@ Go 1.28 release candidate.
   init task that ran but has no symbol in the host, because an earlier patch
   brought the package, is replaced by one that says so: upstream ran it again
   with the init of the next new package that imports it.
+- `link/hotgraft.go` `hostHasPackage`: whether the init of a package ran is
+  told by the functions that its init task calls. Symbols with the package's
+  name can come from the runtime (`go:linkname`), which has some for
+  `os/signal` and `runtime/trace` in every program.
 - `link/hotgraft.go` `HostUses` lists what init code of new packages refers to
   in the host.
 - `link/hotgraft.go` `MethodNames` lists the methods in a type descriptor of

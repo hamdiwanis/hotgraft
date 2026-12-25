@@ -57,6 +57,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestGenerics` | A generic function used by another package patches there; one that needs to know more about its type parameters restarts. |
 | `TestLargeMap` | A change in a large map literal restarts. |
 | `TestLeftOutVar` | The first use of a variable that the linker left out patches, and restarts if startup code computes a part of what it points to. |
+| `TestLinkname`, `TestLinknameInit` | The first use of functions that the runtime has under the name of another package, such as `signal.Notify`, and that the `init` of such a package runs. |
 | `TestComeBack` | Functions, variables and types that are deleted by one save and come back changed with a later one. |
 | `TestEscape`, `TestEscapePackages` | A function that begins to keep a pointer restarts if a loop that runs its old code, of the last version or an earlier one, would go on passing it a variable on its stack. It patches live if the callers return, also those in another package and one that is running most of the time, and so does keeping a copy. What was kept is checked after each step. |
 | `TestStringBytes` | A function that begins to write to a `[]byte` made of a constant string patches live, and the string stays as it was. |
