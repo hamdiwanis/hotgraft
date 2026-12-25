@@ -2,7 +2,7 @@
 
 ## The code pool
 
-Loaded code must sit within direct-call range of the program's code: ±128 MiB for an arm64 `BL`, ±2 GiB for an amd64 `CALL`. Far calls would need extra instructions, and those break Go's assumptions about preemption and stack growth. If a call of loaded code, or the jump to it, would still be out of range, the patch fails and the agent asks for a restart; it never falls back to a stub. On arm64 that happens in programs with about 80 MiB or more of code, embedded files and large variables ([why](platforms.md#why-arm64-has-no-far-jump)).
+Loaded code must sit within direct-call range of the program's code: ±128 MiB for an arm64 `BL`, ±2 GiB for an amd64 `CALL`. Far calls would need extra instructions, and those break Go's assumptions about preemption and stack growth. If a call of loaded code, or the jump to it, would still be out of range, the patch fails and the agent asks for a restart; it never falls back to a stub, except in assembly on arm64. On arm64 that happens in programs with about 80 MiB or more of code, embedded files and large variables ([why](platforms.md#why-arm64-has-no-far-jump)).
 
 So the agent reserves a **48 MiB array in the program's own BSS**. It costs no file size and no memory until used, and the linker places it after the code, the read-only data and most variables. On first use its pages are replaced with memory that can be made executable. The pool is carved in units of the system page size, at least 16 KiB (64 KiB on Linux arm64 systems with 64 KiB pages). A typical patch takes one 16 KiB page, which gives **about 3,000 patches per run**.
 

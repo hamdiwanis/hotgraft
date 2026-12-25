@@ -28,7 +28,7 @@ Go 1.28 release candidate.
   format, which `go vet` rejects.
 - `mmap/`: loaded code always comes from a code pool reserved in the
   program's own BSS (`pool.go`, 48 MiB), so it is within direct branch range of
-  the host and goloader never generates far-call stubs. Those stubs were unsafe:
+  the host and Go code never needs a far-call stub. Those stubs were unsafe:
   on arm64 `LDR X27, [PC+8]; BR X27` breaks when a goroutine is async-preempted
   between the two instructions (the runtime does not save X27), which hung a
   worker after a few hundred patches; on amd64 the rewritten morestack call
@@ -94,7 +94,9 @@ Go 1.28 release candidate.
   range makes the program restart (`TooFar`). Upstream switched to an
   `LDR X27; BR X27` stub past 32 MiB, which is unsafe: a goroutine
   async-preempted on the `BR` resumes with X27 clobbered and branches to
-  itself forever.
+  itself forever. Assembly, which is never preempted, has such a stub, with
+  X16 like the Go linker's: on macOS it calls libc, 2 GiB away. `expandFunc`
+  makes room for it in assembly only.
 - `link/ld.go`: `CodeModule.Types` records the type descriptors and itabs a
   module placed (like `Globals` for variables), so later patches link to
   them instead of loading a second copy, which the runtime would treat as a

@@ -31,6 +31,8 @@ Rosetta note: under Rosetta, the page-remap method used on Apple silicon isn't s
 
 An arm64 `B` reaches 128 MiB. A jump that leads further takes five instructions and a register, and Go has no place for either: a goroutine can be preempted between any two of them, where the runtime takes the stack frame for one the function hasn't set up, and a loop near the start of the old function comes back to the middle of them. So the agent never writes one. If a new version is out of reach, the program restarts with that reason (`the program is too large to patch on arm64`), as it does when patched code calls something out of reach.
 
+Assembly is the exception, since the runtime never preempts it. A call in new assembly that leads too far goes through a register, `R16`, as in a program that Go's linker made. macOS needs that: programs call the system through its libraries, which are 2 GiB away, and all of these calls are in assembly.
+
 Between the code and the 48 MiB code pool, the linker puts the read-only data (embedded files, for example) and most variables. From about 80 MiB for all of that and the code, the end of the pool is out of reach, so a restart comes before the pool is full. With 128 MiB or more nothing is in reach, and every patch restarts.
 
 ## Memory for loaded code
