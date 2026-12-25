@@ -62,7 +62,9 @@ while :; do
 	esac
 done
 go=$(go env GOROOT)/bin
+# The machine's build cache has a list of the files of each module version. The
+# test gives every checkout the same version: goindex=0 leaves the list out.
 # $env is split: no value the test uses has a space.
 # shellcheck disable=SC2086
-exec chroot "$root" /usr/bin/env -i HOME=/root GOPATH=/go GOTOOLCHAIN=local PATH="/go/bin:$go:/usr/sbin:/usr/bin:/sbin:/bin" $env \
+exec chroot "$root" /usr/bin/env -i HOME=/root GOPATH=/go GOTOOLCHAIN=local GODEBUG=goindex=0 PATH="/go/bin:$go:/usr/sbin:/usr/bin:/sbin:/bin" $env \
 	sh -c 'cd "$0" && exec "$@"' "$dir" "$@"
