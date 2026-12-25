@@ -738,7 +738,9 @@ func (r *runner) build() error {
 		b.WaitDelay = time.Second // a killed go command leaves compilers that hold the pipe
 	}
 	// In a folder of our own: a build that a signal ends leaves its files.
-	b.Env = append(append(os.Environ(), r.dev.Env...), "GOTMPDIR="+r.tmp, "TMPDIR="+r.tmp, "TMP="+r.tmp, "TEMP="+r.tmp)
+	// Environ has PWD=r.dir, without which the go command would not know a
+	// folder with a symbolic link in its path by the name hgo has for it.
+	b.Env = append(append(b.Environ(), r.dev.Env...), "GOTMPDIR="+r.tmp, "TMPDIR="+r.tmp, "TMP="+r.tmp, "TEMP="+r.tmp)
 	if err := b.Start(); err != nil {
 		return &buildError{err: err}
 	}

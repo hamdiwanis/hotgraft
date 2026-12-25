@@ -16,6 +16,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 
 ### Fixed
 - Writing `interface{}` as `any` in a signature, `uint8` as `byte` or `int32` as `rune`, patches live. It restarted, although the types are the same.
+- `hgo run ./cmd/server` works in a folder that the shell reached by a symbolic link. The program ran without its agent, and hgo waited for it for good.
 - Programs whose `go.mod` requires hotgraft's module build under `hgo run` if they have a `vendor` folder, or a `go.work` that uses or replaces it.
 - Backup and swap files that an editor leaves in an embedded folder no longer turn the next patch of that package into a restart.
 - On amd64, about one function in ten could not be patched at once while goroutines called it without a pause, and could take a restart.

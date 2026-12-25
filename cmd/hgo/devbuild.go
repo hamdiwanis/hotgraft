@@ -409,7 +409,7 @@ func goOutput(goBin, dir string, env []string, args ...string) (string, error) {
 	c := exec.Command(goBin, args...)
 	c.Dir = dir
 	if env != nil {
-		c.Env = append(os.Environ(), env...)
+		c.Env = append(c.Environ(), env...)
 	}
 	var stderr strings.Builder
 	c.Stderr = &stderr

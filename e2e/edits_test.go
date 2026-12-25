@@ -155,6 +155,31 @@ func TestNewPackage(t *testing.T) {
 	step(t, s, "fix it", map[string]string{"sub/sub.go": "package sub\n\nconst Name = \"+sub\"\n"}, Patched, "v2+sub")
 }
 
+// TestLinkedFolder runs a program from a folder that is known by a symbolic
+// link, as a shell does after cd link.
+func TestLinkedFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Skip(err) // Windows wants a privilege for it
+	}
+	files := func(name string) map[string]string {
+		return map[string]string{
+			"go.mod":             "module example.com/app\n\ngo 1.25\n",
+			"cmd/server/main.go": serve("\t\"example.com/app/store\"", "store.Name()", ""),
+			"store/store.go":     "package store\n\nfunc Name() string { return " + name + " }\n",
+		}
+	}
+	writeFiles(t, dir, files(`"one"`))
+	t.Setenv("PWD", dir)
+	addr := freeAddr(t)
+	s := Start(t, dir, "cmd/server", addr, addr)
+	s.dir = dir
+	mustPatch(t, s, files(`"two"`))
+	if got := s.Body("/"); got != "two\n" {
+		t.Errorf("after the patch: %q", got)
+	}
+}
+
 // TestSlowStart: a program whose packages take long to initialize is waited
 // for, and a save meanwhile is not lost.
 func TestSlowStart(t *testing.T) {

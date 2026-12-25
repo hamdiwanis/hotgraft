@@ -357,7 +357,7 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	run := func(files []string, flags ...string) (string, error) {
 		c := exec.Command(b.Go, slices.Concat(args, flags, files)...)
 		c.Dir = abs
-		c.Env = append(os.Environ(), b.Env...)
+		c.Env = append(c.Environ(), b.Env...)
 		msgs, err := c.CombinedOutput()
 		return string(msgs), err
 	}
@@ -836,7 +836,7 @@ func runEnv(dir string, env []string, name string, args ...string) (string, erro
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
 	if env != nil {
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = append(cmd.Environ(), env...) // with PWD=dir
 	}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb

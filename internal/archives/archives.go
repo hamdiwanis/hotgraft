@@ -161,7 +161,7 @@ func importcfg(msgs string) map[string]string {
 func (g Go) run(dir, cmd string, args ...string) (string, error) {
 	c := exec.Command(g.Cmd, append([]string{cmd}, args...)...)
 	c.Dir = dir
-	c.Env = append(os.Environ(), g.Env...)
+	c.Env = append(c.Environ(), g.Env...)
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	if err := c.Run(); err != nil {

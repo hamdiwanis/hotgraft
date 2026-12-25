@@ -39,6 +39,7 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestComeBack` | Functions, variables and types that are deleted by one save and come back changed with a later one. |
 | `TestNewPackage` | A package first imported by a patch is watched, also if it did not compile at first. |
 | `TestSlowStart` | A program that takes 7 seconds to initialize is waited for, and a save meanwhile isn't lost. |
+| `TestLinkedFolder` | A program in a folder known by a symbolic link. |
 | `TestVendor` | A program with a `vendor` folder, whose dependency exists nowhere else. |
 | `TestDependency` | A dependency edited in place is never mixed into a patch. |
 | `TestEmbed` | Embedded files of two packages, among 3,000 others: changed, added and removed files restart with the file's name, also when Go code is saved with them; the same contents, files that aren't embedded and temporary files don't; a restart that would not build doesn't happen. |
@@ -53,7 +54,7 @@ Two packages patch the test binary itself. `agent` compiles edited copies of `in
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |
-| `TestJSON`, `TestJSONEmbed` | The events of `-json`, while the program prints lines like them, and for embedded files. hgo stops when nobody reads them. |
+| `TestJSON`, `TestJSONEmbed` | The events of `-json`, while the program prints lines like them, and for embedded files. hgo stops as soon as nobody reads them. |
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
 | `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |
