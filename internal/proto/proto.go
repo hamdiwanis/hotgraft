@@ -4,12 +4,15 @@
 package proto
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -140,6 +143,13 @@ func FailurePath(pid int) string {
 	return filepath.Join(socketDir(), fmt.Sprintf("%d.failed", pid))
 }
 
+// CrashPath is where a program that hgo run with the process id pid started
+// writes what the runtime prints when it crashes. hgo makes the file, and removes
+// it when the program has ended.
+func CrashPath(pid int) string {
+	return filepath.Join(socketDir(), fmt.Sprintf("%d.crash", pid))
+}
+
 // Sweep removes what processes that were killed left in the socket folder:
 // sockets nobody listens on any more. hgo removes the socket of a program it
 // ran; a program started without hgo run, or an hgo that was killed itself,
@@ -151,8 +161,9 @@ func Sweep() {
 		return
 	}
 	for _, e := range ents {
-		pid, kind, _ := strings.Cut(e.Name(), ".")
-		if _, err := strconv.Atoi(pid); err != nil || kind != "sock" && kind != "failed" {
+		id, kind, _ := strings.Cut(e.Name(), ".")
+		pid, err := strconv.Atoi(id)
+		if err != nil || kind != "sock" && kind != "failed" && kind != "crash" {
 			continue
 		}
 		// A process that is just starting has a socket before it listens.
@@ -160,6 +171,9 @@ func Sweep() {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
+		if kind == "crash" && running(pid) {
+			continue
+		}
 		if kind == "sock" {
 			c, err := net.DialTimeout("unix", path, time.Second)
 			if err == nil {
@@ -175,6 +189,16 @@ func Sweep() {
 }
 
 var now = time.Now // tests replace it
+
+// running reports whether there is a process with that id.
+func running(pid int) bool {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false // Windows
+	}
+	defer p.Release()
+	return runtime.GOOS == "windows" || !errors.Is(p.Signal(syscall.Signal(0)), os.ErrProcessDone)
+}
 
 // socketDir is $XDG_RUNTIME_DIR/hotgraft when there is such a folder (Linux
 // sessions have one, private to the user), otherwise hotgraft-<uid> in the

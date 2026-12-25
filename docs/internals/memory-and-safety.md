@@ -41,7 +41,7 @@ Anyone who can connect to the agent can load code into your program. The socket 
 - `$XDG_RUNTIME_DIR/hotgraft` when that's set to an existing folder of yours (Linux desktop and SSH sessions set it, private to you), otherwise
 - `hotgraft-<uid>` in the temp directory, or `%TEMP%\hotgraft` on Windows, where the temp directory is already inside your profile.
 
-On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting, and removes the socket when the program exits. Sockets that killed programs left behind are removed by the next `hgo run`.
+On Linux and macOS the agent creates the folder with mode `0700` and refuses to listen if it already exists with the wrong owner, as a symlink, or open to other users. The socket itself is mode `0600`. `hgo` makes the same check before connecting, and removes the socket when the program exits. Sockets that killed programs left behind are removed by the next `hgo run`. The file that a crash is written to is in the same folder, mode `0600`, and removed in the same way.
 
 ## Development only
 

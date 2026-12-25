@@ -56,6 +56,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestSlowStart` | A program that takes 7 seconds to initialize is waited for, and a save meanwhile isn't lost. |
 | `TestRestartBuild` | The old program answers, from its own file, while the next one is built, and goes on if that fails, without getting patches. What was saved since is all in the next one. If it exits by itself meanwhile, hgo does too. Also with `-o`. |
 | `TestRestartSaving` | A program that keeps writing to a folder it embeds doesn't keep hgo building for good. |
+| `TestCrash`, `TestCrashWriting`, `TestCrashUnknown` | After a panic or a nil dereference hgo waits, and the next save starts the program, also after an `exec`. What the program wrote to a file it embeds before it crashed starts nothing, however soon it crashes; Go code saved just before does. A crash during the build for a restart doesn't stop that. `os.Exit(2)`, a crash output of the program's own, and a crash without `-json` and a terminal end hgo. |
 | `TestLinkedFolder` | A program in a folder known by a symbolic link. |
 | `TestVendor` | A program with a `vendor` folder, whose dependency exists nowhere else. |
 | `TestDependency` | A dependency edited in place is never mixed into a patch. |

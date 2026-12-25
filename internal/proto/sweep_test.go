@@ -47,13 +47,17 @@ func TestSweep(t *testing.T) {
 	socket("1.sock", false) // left by a killed program
 	socket("3.sock", true)  // in use
 	file("4.failed")
-	file("notes.txt") // not ours
+	mine := filepath.Base(CrashPath(os.Getpid())) // of an hgo that runs for long
+	file(mine)
+	file("99999999.crash") // of one that was killed
+	file("notes.txt")      // not ours
 	socket("x.sock", false)
 	time.Sleep(50 * time.Millisecond) // file times can be a little behind
 	old := time.Now()
 	time.Sleep(50 * time.Millisecond)
 	socket("2.sock", false) // may be about to listen
 	file("5.failed")
+	file("99999998.crash")
 
 	// Windows can't change the time of a socket, so the clock goes on instead.
 	now = func() time.Time { return old.Add(time.Minute) }
@@ -67,7 +71,9 @@ func TestSweep(t *testing.T) {
 	for _, e := range ents {
 		left = append(left, e.Name())
 	}
-	if want := []string{"2.sock", "3.sock", "5.failed", "notes.txt", "x.sock"}; !slices.Equal(left, want) {
+	want := []string{"2.sock", "3.sock", "5.failed", "99999998.crash", mine, "notes.txt", "x.sock"}
+	slices.Sort(want)
+	if !slices.Equal(left, want) {
 		t.Errorf("left %v, want %v", left, want)
 	}
 }

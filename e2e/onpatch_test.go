@@ -217,6 +217,7 @@ type event struct {
 	KeptClosures []string `json:"kept_closures"`
 	Reasons      []string
 	Message      string
+	Signal       string
 	Code         *int
 	Errors       []struct {
 		File         string
@@ -232,6 +233,25 @@ func parseEvent(t *testing.T, line string) event {
 		t.Fatalf("not an event of hgo (%v): %s", err, line)
 	}
 	return e
+}
+
+// nextEvent reads the next event, which has to be want.
+func nextEvent(t *testing.T, s *Session, want string) event {
+	t.Helper()
+	select {
+	case l, ok := <-s.events:
+		if !ok {
+			t.Fatalf("no more events, want %s:\n%s", want, s.Log())
+		}
+		e := parseEvent(t, l)
+		if e.Event != want {
+			t.Fatalf("want %s, got %s", want, l)
+		}
+		return e
+	case <-time.After(time.Minute):
+		t.Fatalf("no event, want %s:\n%s", want, s.Log())
+	}
+	panic("unreachable")
 }
 
 // TestJSON reads the events of a program that prints things like them, and
@@ -261,20 +281,7 @@ var made = func() []func() string {
 		s := start(t)
 		next := func(want string) event {
 			t.Helper()
-			select {
-			case l, ok := <-s.events:
-				if !ok {
-					t.Fatalf("no more events, want %s", want)
-				}
-				e := parseEvent(t, l)
-				if e.Event != want {
-					t.Fatalf("want %s, got %s", want, l)
-				}
-				return e
-			case <-time.After(time.Minute):
-				t.Fatalf("no event, want %s", want)
-			}
-			panic("unreachable")
+			return nextEvent(t, s, want)
 		}
 		same := func(a, b string) bool { // links and short names of the temp folder aside
 			fa, errA := os.Stat(a)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
 // The build of a restart ends as the program does: hgo has to say that it
@@ -34,6 +36,7 @@ func TestRestartEnded(t *testing.T) {
 		{"the program ends just after it", "(sleep 0.05; kill -KILL $APP) >/dev/null 2>&1 & exit 1", nil, 20 * time.Second, "build failed", "goes on", "building error"},
 		{"the program ends", "kill -KILL $APP; exec sleep 60", nil, time.Millisecond, "building", "goes on", "building"},
 		{"Ctrl-C", "exit 1", os.Interrupt, 20 * time.Second, "building", "failed", "building"},
+		{"the program crashes", "kill -SEGV $APP; sleep 0.5; exit 1", nil, time.Millisecond, "program crashed: signal: segmentation fault", "goes on", "building crashed exited error waiting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			short(t, &moment, tc.moment)
@@ -43,7 +46,11 @@ func TestRestartEnded(t *testing.T) {
 			if err := os.WriteFile(script, []byte("#!/bin/sh\n"+tc.goCmd+"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			app, err := startProcess("sleep", []string{"60"})
+			t.Setenv("XDG_RUNTIME_DIR", dir)
+			if _, err := proto.SocketDir(); err != nil {
+				t.Fatal(err)
+			}
+			app, err := startProcess("sleep", []string{"60"}, true)
 			if err != nil {
 				t.Fatal(err)
 			}

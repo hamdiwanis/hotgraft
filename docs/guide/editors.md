@@ -39,10 +39,11 @@ For a plugin:
   | `patched` | The save is live: `functions` and `duration_ms`. |
   | `restarting` | Show the `reasons`, since the program's state is lost. |
   | `compile_error`, `error` | Failed. The program still runs, unless `waiting` follows. |
+  | `crashed` | Show the `message`. No program runs until something is saved. |
   | `waiting_for_debugger`, `refused` | A debugger holds the program, or has a breakpoint in the way. |
 
 - **Keep the list of compile errors** from the last `compile_error`. They are fixed with the next `patched`, `unchanged` or `watching`. `column` counts bytes; many editors count characters or UTF-16 units.
 - **Stop it** on Linux and macOS with `SIGTERM` to hgo, which stops the program too and kills it after 5 seconds, or on a second signal. Don't kill hgo there: the program would keep running. On Windows end the hgo process; the system ends the program with it.
 - **If the editor crashes**, hgo notices that nobody reads the events, and stops the program (on Windows with the next event).
 
-The first build can fail, and then hgo exits: start it again when something is saved, or let the user do it. If the build for a restart fails, hgo keeps the old program and tries again with the next save itself.
+The first build can fail, and then hgo exits: start it again when something is saved, or let the user do it. If the build for a restart fails, hgo keeps the old program and tries again with the next save itself. After a crash it stays too, and starts the program again with the next save.

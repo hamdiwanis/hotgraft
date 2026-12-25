@@ -316,7 +316,7 @@ func TestStop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			mark := filepath.Join(t.TempDir(), "ready")
-			p, err := startProcess("sh", []string{"-c", strings.Replace(tc.script, "echo", "echo > '"+mark+"'", 1)})
+			p, err := startProcess("sh", []string{"-c", strings.Replace(tc.script, "echo", "echo > '"+mark+"'", 1)}, false)
 			if err != nil {
 				t.Fatal(err)
 			}

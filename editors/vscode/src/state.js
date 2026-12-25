@@ -9,6 +9,7 @@
 //   package   what hgo runs, as in its messages: ./cmd/server
 //   pid       the program's process id; undefined while none runs
 //   errors    the compile errors that are not fixed yet
+//   failure   what failed: 'compile error', 'crashed', 'not patched' or 'error'
 //   message   why it failed
 //   reasons   why the program was restarted, until something else happens
 //   due       the restart that hgo is about, like those in restarts
@@ -57,7 +58,10 @@ function next(s, e) {
       const reasons = list(e.reasons);
       return { ...s, phase: 'restarting', reasons, due: { time: e.time, reasons } };
     }
+    case 'crashed': // exited and waiting follow, or the build that is under way goes on
+      return { ...s, phase: 'failed', failure: 'crashed', message: e.message, pid: undefined, errors: [], reasons: [] };
     case 'exited':
+      if (s.phase === 'failed' && s.failure === 'crashed') return s; // which says more
       return { ...s, phase: 'stopped', pid: undefined, code: e.code, reasons: [] };
     default:
       return s;
@@ -126,7 +130,7 @@ function status(s) {
       return show('sync~spin', `restarting: ${why}`, 'warning');
     case 'failed': {
       if (s.failure === 'not patched') return show('warning', `not patched: breakpoint in ${some(s.functions.map(shortName), 2)}`, 'warning');
-      const first = s.failure === 'error' ? `: ${firstLine(s.message)}` : '';
+      const first = s.failure === 'error' || s.failure === 'crashed' ? `: ${firstLine(s.message)}` : '';
       return show('error', (s.failure ?? 'error') + first, 'error');
     }
     case 'unknown':
@@ -144,6 +148,7 @@ function tooltip(s) {
   if (s.phase === 'failed') {
     lines.push(...String(s.message ?? '').split('\n').slice(0, 10));
     if (s.failure === 'compile error') lines.push(s.pid ? 'The program runs the last good code.' : 'No program runs.');
+    if (s.failure === 'crashed') lines.push('The next save starts it again.');
   }
   if (s.phase === 'patched') {
     lines.push('Patched:', ...listed(s.functions));

@@ -76,6 +76,12 @@ func bindToHgo(p *os.Process) error {
 // to the program: Ctrl-C reaches every process attached to the console.
 func interruptReachesChild() bool { return true }
 
+// isTerminal reports whether fd is a console.
+func isTerminal(fd uintptr) bool {
+	var mode uint32
+	return syscall.GetConsoleMode(syscall.Handle(fd), &mode) == nil
+}
+
 // shellCommand returns a command that runs line in the shell. cmd.exe does not
 // read its command line as other programs do: with /s it takes what is between
 // the first quote and the last as it is.

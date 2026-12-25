@@ -69,6 +69,7 @@ func init() {
 		fmt.Fprintln(os.Stderr, "hotgraft: agent disabled:", err)
 		return
 	}
+	crashOutput()
 	path := proto.SocketPath(os.Getpid())
 	// Left by a killed process that had the same id.
 	_ = os.Remove(path)

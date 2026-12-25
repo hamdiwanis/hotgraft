@@ -71,6 +71,10 @@ type (
 	messageEvent struct {
 		Message string `json:"message"`
 	}
+	crashedEvent struct {
+		Signal  string `json:"signal,omitempty"` // SIGSEGV, if it was one
+		Message string `json:"message"`
+	}
 	exitedEvent struct {
 		Code int `json:"code"`
 	}

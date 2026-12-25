@@ -92,7 +92,7 @@ hgo › building ./cmd/server
 hgo ● watching ./cmd/server · 5 packages · pid 41388
 ```
 
-Compile errors are shown and the program keeps running the last good code. Add `-v` to see where the time goes. When you stop it, hgo exits with the program's exit code.
+Compile errors are shown and the program keeps running the last good code. If the program crashes, save the fix, and hgo starts it again. Add `-v` to see where the time goes. When you stop it, hgo exits with the program's exit code.
 
 ## Patch a program you started yourself
 

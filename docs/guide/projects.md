@@ -75,7 +75,7 @@ On macOS the agent itself uses cgo, so the program needs a C compiler (the Xcode
 
 ## Environment
 
-hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on, and closing the terminal (`SIGHUP`) ends the program and hgo. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code.
+hgo runs the program with your environment. The program's stdin, stdout and stderr are connected to your terminal; hgo's own messages go to stderr. Ctrl-C stops the program and hgo, and the program receives it once, as under `go run`. A `SIGTERM` sent to hgo is passed on, and closing the terminal (`SIGHUP`) ends the program and hgo. If the program doesn't exit within 5 seconds, or on a second Ctrl-C, hgo kills it. hgo exits with the program's exit code, except that at a terminal it [stays after a crash](cli.md#stopping-and-exit-codes) and waits for the fix.
 
 ## Containers
 

@@ -90,7 +90,8 @@ func runCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], flags: flags, tmp: tmp, bin: bin, sigs: sigs}
+	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], flags: flags, tmp: tmp, bin: bin, sigs: sigs,
+		outlives: *jsonOut || isTerminal(uintptr(syscall.Stdin)) || isTerminal(uintptr(syscall.Stderr))}
 	// Catch signals before starting the program: a program started while
 	// hgo still ignores SIGINT (as a background job of a script does) would
 	// inherit that and ignore Ctrl-C too.
@@ -113,6 +114,12 @@ func runCmd(args []string) error {
 	for {
 		select {
 		case <-r.exited():
+			if r.crashed() {
+				r.embeds.begin() // or a program that writes to what it embeds could crash and start forever
+				idle("waiting for the next save")
+				emit("waiting", noDetails{})
+				continue
+			}
 			r.app.cleanup()
 			if r.app.err != nil {
 				fail("program exited: %v", r.app.err)
@@ -145,6 +152,11 @@ func runCmd(args []string) error {
 			}
 			cur = next
 		}
+		select {
+		case <-r.exited():
+			continue // that comes first: what the program wrote before is not a save
+		default:
+		}
 		var changed []string
 		for _, d := range r.dirs {
 			if cur[d] != r.seen[d] {
@@ -155,7 +167,8 @@ func runCmd(args []string) error {
 		// meanwhile differs from it, so the next look finds it.
 		r.seen = cur
 		if r.app == nil {
-			// The last build failed: try again with this save.
+			// The last build failed, or the program crashed: try again with
+			// this save.
 			if err := r.start(); err != nil {
 				r.failed(err)
 			}
@@ -366,7 +379,8 @@ func sortedOnce(list []string) []string {
 
 // refused deals with a patch that the agent did not apply because of err. It
 // restarts the program, unless a debugger's breakpoint is in the way, or a
-// signal for hgo came meanwhile. Then the changes stay in r.pending.
+// signal for hgo came meanwhile. Then the changes stay in r.pending. If the
+// program crashed, they are what it is started again with.
 func (r *runner) refused(err error) {
 	var bp *breakpointError
 	var in interrupted
@@ -379,6 +393,16 @@ func (r *runner) refused(err error) {
 		why := reasons(err)
 		if why == nil {
 			why = []string{err.Error()}
+			select { // the agent may be gone with the program
+			case <-r.exited():
+				if r.crashed() {
+					if err := r.start(); err != nil {
+						r.failed(err)
+					}
+				}
+				return
+			case <-time.After(moment):
+			}
 		}
 		r.restartNow(why...)
 	}
@@ -602,7 +626,8 @@ type runner struct {
 	goBin, dir, bin string
 	tmp             string // removed on exit: the binary, baselines, patch objects
 	args            []string
-	app             *process // nil if it could not be started
+	outlives        bool     // a program that crashes: hgo waits for the next save then
+	app             *process // nil if it could not be started, or crashed
 	why             []string // the reasons for a restart that is not done: until then app can't be patched, since the rest here is about the new build
 	builder         *build.Builder
 	dev             *devBuild
@@ -632,27 +657,38 @@ func (r *runner) exited() <-chan struct{} {
 
 // process is a running program.
 type process struct {
-	cmd  *exec.Cmd
-	done chan struct{} // closed when the program has exited
-	err  error         // its exit status, once done is closed
+	cmd       *exec.Cmd
+	done      chan struct{} // closed when the program has exited
+	err       error         // its exit status, once done is closed
+	crash     *crash        // then too, if it crashed and hgo looks at that
+	crashFile string        // see proto.CrashPath
 
 	instance string      // proto.Response.Instance, once it has a patch
 	socket   os.FileInfo // its agent's socket when hgo last looked (replaced)
 	asked    chan answer // the answer about a later socket, once there is one (replaced)
 }
 
-func startProcess(bin string, args []string) (*process, error) {
+// startProcess starts a program. If crashes is set, hgo wants to know if it ends
+// with one.
+func startProcess(bin string, args []string, crashes bool) (*process, error) {
 	p := &process{cmd: exec.Command(bin, args...), done: make(chan struct{})}
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	p.cmd.Env = userEnv(p.cmd)
 	if events != nil {
 		p.cmd.Stdout = os.Stderr
 	}
+	if crashes {
+		p.crashFile = newCrashFile()
+	}
 	if err := p.cmd.Start(); err != nil {
+		_ = os.Remove(p.crashFile)
 		return nil, err
 	}
 	go func() {
 		p.err = p.cmd.Wait()
+		if crashes {
+			p.crash = readCrash(p.err, p.crashFile)
+		}
 		close(p.done)
 	}()
 	return p, nil
@@ -674,8 +710,9 @@ func (p *process) kill() {
 	p.cleanup()
 }
 
-// cleanup removes what the program's agent leaves behind when it is killed.
+// cleanup removes what a program that has ended leaves behind for hgo.
 func (p *process) cleanup() {
+	_ = os.Remove(p.crashFile)
 	_ = os.Remove(proto.SocketPath(p.cmd.Process.Pid))
 	_ = os.Remove(proto.FailurePath(p.cmd.Process.Pid))
 }
@@ -732,7 +769,7 @@ func (e interrupted) exitCode() exitCode {
 }
 
 // build builds the program to the file out. It gives up if the program that runs
-// meanwhile ends.
+// meanwhile ends and hgo ends with it.
 func (r *runner) build(out string) error {
 	step("building %s", relDir(r.dir))
 	emit("building", buildingEvent{relDir(r.dir), r.dir})
@@ -754,6 +791,7 @@ func (r *runner) build(out string) error {
 	}
 	finished := make(chan error, 1)
 	go func() { finished <- b.Wait() }()
+wait:
 	select {
 	case err := <-finished:
 		// The build worked, but left a process that holds the pipe, a compiler
@@ -775,6 +813,9 @@ func (r *runner) build(out string) error {
 		<-finished
 		return interrupted{sig}
 	case <-r.exited():
+		if r.crashed() {
+			goto wait // the build is for a save, which gets its program
+		}
 		_ = b.Process.Kill()
 		<-finished
 		return errEnded
@@ -856,19 +897,23 @@ func (r *runner) startOnce() error {
 	}
 	r.embeds.remember()
 
-	if r.app != nil {
-		select {
-		case <-r.exited():
+	select {
+	case <-r.exited():
+		if !r.crashed() {
 			return errEnded
-		default:
 		}
+	default:
+	}
+	if r.app != nil {
 		r.app.stop() // now, since it can hold a port that the new one needs
 		r.app = nil
+	}
+	if out != r.bin {
 		if err := install(out, r.bin); err != nil {
 			return err
 		}
 	}
-	app, err := startProcess(r.bin, r.args)
+	app, err := startProcess(r.bin, r.args, r.outlives)
 	if err != nil {
 		return err
 	}
@@ -882,14 +927,19 @@ func (r *runner) startOnce() error {
 		}
 	}()
 
-	if err := r.baselines(own, app); err != nil {
-		if r.saved() {
-			return errSaved // half of an edit, maybe
+	err = r.baselines(own, app)
+	select {
+	case <-app.done:
+		if app.crash != nil {
+			r.embeds.begin() // as in runCmd
 		}
-		return err
+	default:
 	}
 	if r.saved() {
-		return errSaved
+		return errSaved // if there is an err, it can be for half of an edit
+	}
+	if err != nil {
+		return err
 	}
 	if err := r.waitForAgent(app); err != nil {
 		return err

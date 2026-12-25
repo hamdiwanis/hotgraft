@@ -118,6 +118,22 @@ hgo · the old program goes on, waiting for the next save
 
 The next save tries the restart again, with all that changed since, also if hgo could patch that save alone.
 
+If the program **crashes**, hgo stays, and the next save builds the program and starts it again:
+
+```console
+panic: boom
+
+goroutine 21 [running]:
+main.handler.func1()
+	/src/app/cmd/server/main.go:21 +0x25
+created by main.handler in goroutine 20
+	/src/app/cmd/server/main.go:21 +0x3e
+hgo ✗ program crashed: panic: boom
+hgo · waiting for the next save
+```
+
+[Stopping and exit codes](#stopping-and-exit-codes) says what counts as a crash, and when hgo ends instead.
+
 ### `-v`
 
 With `-v`, each package a save compiles and patches adds a line under the save's result, and a save that adds functions names them:
@@ -186,9 +202,10 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 | `refused` | `functions`, `message` | A save was not patched because a debugger has breakpoints where hgo has to write, at the start of these functions. The program goes on without it, and the next save tries again. |
 | `error` | `message` | Something else went wrong. |
 | `restarting` | `reasons` | A change needs a restart: the [reasons](#output) as in the messages. `building` and `watching` follow, or an error. If the build fails, the old program goes on, and the next save brings `restarting` again; `waiting` follows if no program runs. |
-| `waiting` | | No program runs, since it could not be built or started. The next save tries again. |
+| `waiting` | | No program runs, since it could not be built or started, or crashed. The next save tries again. |
 | `warning` | `message` | A warning; hgo carries on. |
-| `exited` | `code` | The program exited, other than for a restart; it can also do so while the next one is built. hgo exits with the same code, unless `waiting` follows. |
+| `crashed` | `message`, `signal` | The program [crashed](#stopping-and-exit-codes). `message` is what it said, without the goroutines, such as `panic: boom`. `signal` is there only if there was one: `SIGSEGV` for a nil dereference, except on Windows. `exited` follows. |
+| `exited` | `code` | The program exited, other than for a restart; it can also do so while the next one is built. hgo exits with the same code, unless `waiting` follows or `crashed` came before it. |
 
 After `compile_error`, `refused` and `error` the program keeps running the last good code, unless `waiting` follows or hgo exits.
 
@@ -196,7 +213,16 @@ After `compile_error`, `refused` and `error` the program keeps running the last 
 
 Ctrl-C stops the program and then hgo. In a terminal the program gets Ctrl-C directly, as it would under `go run`; hgo doesn't send it a second one. A `SIGTERM` sent to hgo is passed on to the program, and `SIGHUP` (the terminal was closed) ends it too, unless hgo was started with `nohup`. If the program hasn't exited after 5 seconds, or on a second Ctrl-C, hgo kills it.
 
-hgo exits with the program's exit code, or 128 plus the signal number if a signal ended it, so scripts see what they would see without hgo. That goes for a program that ends by itself while hgo builds the next one, too. Errors of hgo's own (a bad flag, a failed first build) exit with 1. A program that exits before its agent starts ends hgo with its exit code:
+When the program ends by itself, hgo exits with its exit code, or 128 plus the signal number if a signal ended it, so scripts see what they would see without hgo. That goes for a program that ends while hgo builds the next one, too.
+
+**A crash** is different if someone is there to save the fix: with `-json`, or if standard input or standard error is a terminal. Then hgo [waits for the next save](#output). Elsewhere, in CI for example, it exits with the code. What counts as a crash:
+
+- a panic that nothing recovers, and a fatal error of the Go runtime, such as `concurrent map writes` or a stack overflow,
+- `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGABRT` and `SIGTRAP`, and unhandled exceptions on Windows.
+
+`os.Exit` is none, whatever the code, and neither are signals that ask the program to end, such as `SIGTERM`, `SIGKILL` (also from the system, when memory runs out) or `SIGQUIT`. A panic gives exit status 2, and so do `os.Exit(2)` and a wrong flag. To tell them apart, the agent has the Go runtime write what it prints in a crash to a private file as well ([`debug.SetCrashOutput`](https://pkg.go.dev/runtime/debug#SetCrashOutput)). Where that isn't possible, hgo doesn't guess, and exits as for any other end: if the program sets a crash output of its own, or panics while its packages initialize, before the agent starts.
+
+Errors of hgo's own (a bad flag, a failed first build) exit with 1. A program that exits before its agent starts ends hgo with its exit code:
 
 ```console
 hgo ✗ program exited before the agent started (exit status 3)
@@ -252,4 +278,4 @@ Prints the version of `hgo`.
 |---|---|
 | User cache dir`/hotgraft/` | Extracted agent source, per-program build settings and `hgo patch`'s last objects. Safe to delete. Where there is no user cache directory, `hotgraft-cache-<uid>` in the temp directory. |
 | `hotgraft-*` in the temp directory | One per `hgo run` or `hgo patch`: the dev binary, the objects of the running code and of each patch. Removed when hgo exits, unless it runs with `-work`. |
-| `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`. Private to you. Removed when the program exits; `hgo run` also removes sockets that killed programs left. |
+| `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`, and one file per `hgo run` for what the program says if it crashes, `<pid of hgo>.crash`. Private to you. Removed when the program exits; `hgo run` also removes what killed programs left. |

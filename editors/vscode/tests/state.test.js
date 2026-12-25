@@ -13,6 +13,7 @@ const compileError = e('compile_error', { errors: [mistake], message: 'a.go:3:2:
 const error = e('error', { message: 'no space left\nmore' });
 const restarting = e('restarting', { reasons: ['type changed: store.Pair', 'go.mod changed'] });
 const waiting = e('waiting');
+const crashed = [e('crashed', { message: 'panic: boom\n\tpanic: again', signal: 'SIGSEGV' }), e('exited', { code: 2 })];
 const held = e('waiting_for_debugger');
 const refused = e('refused', { functions: ['example.com/app/store.Name'], message: 'not patched: a debugger has a breakpoint at the start of store.Name\nclear it and save again' });
 
@@ -64,6 +65,20 @@ test('colors and tooltips', () => {
   assert.equal(after(watching, restarting, building, error, waiting, building, watching).restarts.length, 1);
 });
 
+test('the program crashes', () => {
+  assert.deepEqual(texts(watching, ...crashed, waiting, building, compileError, waiting, building, watching), [
+    'watching ./cmd/server', 'crashed: panic: boom', 'crashed: panic: boom', 'crashed: panic: boom',
+    'building ./cmd/server', 'compile error', 'compile error', 'building ./cmd/server', 'watching ./cmd/server']);
+  const s = after(watching, ...crashed, waiting);
+  assert.equal(s.pid, undefined);
+  assert.equal(status(s).level, 'error');
+  assert.equal(status(s).tooltip, 'hgo run ./cmd/server\npanic: boom\n\tpanic: again\nThe next save starts it again.');
+  // While the next one is built.
+  assert.deepEqual(texts(watching, restarting, building, ...crashed, watching).slice(3), ['crashed: panic: boom', 'crashed: panic: boom', 'watching ./cmd/server']);
+  // An exit after one is an exit.
+  assert.equal(status(after(watching, ...crashed, waiting, building, watching, e('exited', { code: 3 }))).text, 'exited (3)');
+});
+
 test('a debugger is attached', () => {
   assert.deepEqual(texts(watching, held, patched, held, refused, patched), [
     'watching ./cmd/server', 'waiting for the debugger to go on', 'patched store.Name · 31 ms', 'waiting for the debugger to go on',
@@ -80,7 +95,7 @@ test('an event that it does not know changes nothing', () => {
     assert.equal(next(s, e('from_the_future', { pid: 1, message: 'x', errors: [1] })), s);
   }
   // Nor does a field that is missing.
-  for (const name of ['building', 'watching', 'patched', 'unchanged', 'compile_error', 'error', 'waiting', 'warning', 'exited', 'restarting', 'waiting_for_debugger', 'refused']) {
+  for (const name of ['building', 'watching', 'patched', 'unchanged', 'compile_error', 'error', 'waiting', 'warning', 'crashed', 'exited', 'restarting', 'waiting_for_debugger', 'refused']) {
     status(next(started('.'), { version: 1, event: name }));
   }
   const s = unknownVersion(after(watching, compileError));

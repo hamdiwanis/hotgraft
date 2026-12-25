@@ -14,6 +14,12 @@
 
 The program exited (or crashed) before its agent began to listen, so there was nothing to patch. Its own output is above the message, and hgo exits with its exit code. Run it with `go run` to see the same failure without hgo.
 
+## `program crashed`
+
+The program panicked, or something else [ended it by force](cli.md#stopping-and-exit-codes). Its own output is above the message. Save a fix, and hgo builds the program and starts it again; its state is lost. hgo never starts it again by itself, and in a script it exits.
+
+If hgo says `program exited: exit status 2` after a panic, and exits, it couldn't tell that this was a crash: the program sets its own output with `debug.SetCrashOutput`, or no one is at a terminal.
+
 ## `waiting for the program's packages to initialize`
 
 The agent starts with your program's packages, after the ones it depends on, and before `main`. If a package takes long to initialize (it connects to a database in a `var`, say), hgo waits as long as that takes. A save meanwhile starts the program over with the new code.

@@ -89,7 +89,7 @@ git clone https://github.com/hamdiwanis/hotgraft && cd hotgraft
 hgo run ./examples/life
 ```
 
-`hgo run` takes a package directory or import path, accepts the flags of `go build` (or says why it refuses one, such as `-race`), and works inside `go.work` workspaces. It exits with your program's exit code. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
+`hgo run` takes a package directory or import path, accepts the flags of `go build` (or says why it refuses one, such as `-race`), and works inside `go.work` workspaces. It exits with your program's exit code; at a terminal, it stays after a crash and waits for the fix. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
 
 ## What patches live
 

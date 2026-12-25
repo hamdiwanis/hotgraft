@@ -65,7 +65,7 @@ func TestExitError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses sh")
 	}
-	p, err := startProcess("sh", []string{"-c", "exit 3"})
+	p, err := startProcess("sh", []string{"-c", "exit 3"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestExitError(t *testing.T) {
 	if err := p.exitError(); !errors.As(err, &code) || code != 3 {
 		t.Errorf("exitError = %v, want exit code 3", err)
 	}
-	p, err = startProcess("sh", []string{"-c", "kill -INT $$"})
+	p, err = startProcess("sh", []string{"-c", "kill -INT $$"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestExitError(t *testing.T) {
 		t.Errorf("exitError after SIGINT = %v, want exit code 130", err)
 	}
 	if _, err := exec.LookPath("true"); err == nil {
-		p, _ = startProcess("true", nil)
+		p, _ = startProcess("true", nil, false)
 		<-p.done
 		if err := p.exitError(); err != nil {
 			t.Errorf("exitError of a clean exit = %v, want nil", err)

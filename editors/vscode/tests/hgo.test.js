@@ -167,6 +167,16 @@ test('edits of a program that runs', async (t) => {
     pid = pidOf(w);
   });
 
+  await t.test('crash', async () => {
+    w.save({ greeting: 'func() string { panic("boom") }()', field: 'more string' });
+    await w.status(/^\$\(error\) hgo: crashed: panic: boom$/);
+    await until('the program has ended', () => !running(pid), 5);
+    w.save({ greeting: '"six"', field: 'more string' });
+    await w.status(/watching/);
+    await w.prints(/^count six \d+$/m);
+    pid = pidOf(w);
+  });
+
   await t.test('stop', async () => {
     await w.run('stop');
     assert.equal(seen.status.text, '$(debug-stop) hgo: stopped');

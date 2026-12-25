@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"syscall"
 	"testing"
 	"time"
 )
@@ -56,6 +57,50 @@ func init() {
 	}
 	if got := s.Body("/"); got != "v2\n" {
 		t.Errorf("got %q, want v2", got)
+	}
+}
+
+// TestCrashWriting: a program writes to a file that it embeds and crashes, both
+// before hgo looks again. That is not a save. One of Go code just before it is.
+func TestCrashWriting(t *testing.T) {
+	s := startCrashing(t, "-json")
+	nextEvent(t, s, "building")
+	nextEvent(t, s, "watching")
+	crash := func(before func()) {
+		t.Helper()
+		if err := s.cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+			t.Fatal(err)
+		}
+		before()
+		s.Get("/write")
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if code, _, _ := s.Get("/"); code == 0 {
+				break
+			}
+		}
+		if err := s.cmd.Process.Signal(syscall.SIGCONT); err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range []string{"crashed", "exited", "waiting"} {
+			nextEvent(t, s, e)
+		}
+	}
+	crash(func() {})
+	select {
+	case l := <-s.events:
+		t.Fatalf("after the crash: %s", l)
+	case <-time.After(time.Second):
+	}
+	save(t, s, crashing(`"v2"`, ""))
+	nextEvent(t, s, "building")
+	nextEvent(t, s, "watching")
+	s.waitServing()
+	crash(func() { save(t, s, crashing(`"v3"`, "")) })
+	nextEvent(t, s, "building")
+	nextEvent(t, s, "watching")
+	s.waitServing()
+	if got := s.Body("/"); got != "v3\n" {
+		t.Errorf("the page is %q, want v3", got)
 	}
 }
 

@@ -29,6 +29,13 @@ func interruptReachesChild() bool {
 	return int(fg) == syscall.Getpgrp()
 }
 
+// isTerminal reports whether fd is a terminal. /dev/null, a device too, is not.
+func isTerminal(fd uintptr) bool {
+	var size [4]uint16 // struct winsize
+	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&size)))
+	return e == 0
+}
+
 // shellCommand returns a command that runs line in the shell, in a process
 // group of its own, so that endGroups reaches all that it starts. If hgo is
 // killed it is left alone, as the program is.
