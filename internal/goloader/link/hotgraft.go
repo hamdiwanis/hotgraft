@@ -45,7 +45,11 @@ var ranTask = initTask{state: 2}
 // To patch several packages at once, pass the others' objects at the end of
 // extra. If several packages define a symbol, the last one's counts, and that
 // of file before all.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool) (linker *Linker, needInit []string, err error) {
+//
+// The caller sets the variables in made itself, before anything uses them. What
+// the object has for them is left out: it can be a part of the value, of which
+// the package's init would do the rest.
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool, made ...string) (linker *Linker, needInit []string, err error) {
 	linker = initLinker()
 	if err := linker.readObj(file, pkgPath); err != nil {
 		return nil, nil, err
@@ -56,6 +60,13 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 		}
 	}
 	linker.resolveSymbols()
+	for _, name := range made {
+		if s, ok := linker.ObjSymbolMap[name]; ok {
+			c := *s
+			c.Data, c.Reloc = make([]byte, len(s.Data)), nil
+			linker.ObjSymbolMap[name] = &c
+		}
+	}
 	linker.initPcHeader()
 	linker.useHostTypes = symPtr["runtime.unreachableMethod"] != 0
 	// Same prelude as addSymbols: reserve the first word of the data segments
@@ -148,7 +159,7 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	if maps := linker.leftOutMaps(needInit); len(maps) > 0 {
 		return nil, nil, &LeftOutMaps{maps}
 	}
-	if vars := linker.leftOutVars(needInit); len(vars) > 0 {
+	if vars := linker.leftOutVars(needInit, made); len(vars) > 0 {
 		return nil, nil, &RestartError{"uses a variable the program was linked without: " + strings.Join(vars, ", ")}
 	}
 	for name := range linker.CgoImportMap {
@@ -203,8 +214,9 @@ func (linker *Linker) leftOutMaps(inited []string) []string {
 // own, and init stores the port in that. If nothing uses conf, the linker
 // leaves it out, and only it. Code that is the first to use it gets another
 // Config with it, in which the port is zero, since init is over. The init of
-// the packages in inited runs after this, with what is loaded.
-func (linker *Linker) leftOutVars(inited []string) []string {
+// the packages in inited runs after this, with what is loaded. Those in made are
+// not missing anything.
+func (linker *Linker) leftOutVars(inited, made []string) []string {
 	added := func(name string) *obj.Sym {
 		if sym := linker.SymMap[name]; sym != nil && sym.Offset != constants.InvalidOffset && !symkind.IsText(sym.Kind) && !symkind.IsROData(sym.Kind) {
 			return sym
@@ -216,7 +228,7 @@ func (linker *Linker) leftOutVars(inited []string) []string {
 		prefix := obj.PathToPrefix(pkg) + "."
 		if init := linker.ObjSymbolMap[prefix+"init"]; init != nil && !slices.Contains(inited, pkg) {
 			for _, r := range init.Reloc {
-				if strings.HasPrefix(r.SymName, prefix) && added(r.SymName) != nil {
+				if strings.HasPrefix(r.SymName, prefix) && added(r.SymName) != nil && !slices.Contains(made, r.SymName) {
 					missed[r.SymName] = true
 				}
 			}
@@ -254,8 +266,9 @@ func (linker *Linker) leftOutVars(inited []string) []string {
 }
 
 // HostUses returns the names of the host's symbols that the init of the
-// packages pkgs refers to, directly or in the code that the linker has for it.
-func (linker *Linker) HostUses(pkgs []string) []string {
+// packages pkgs refers to, directly or in the code that the linker has for it,
+// and those of the variables in made.
+func (linker *Linker) HostUses(pkgs, made []string) []string {
 	var out []string
 	seen := map[string]bool{}
 	var visit func(name string)
@@ -265,7 +278,7 @@ func (linker *Linker) HostUses(pkgs []string) []string {
 			return
 		}
 		seen[name] = true
-		if sym.Offset == constants.InvalidOffset {
+		if sym.Offset == constants.InvalidOffset || slices.Contains(made, name) {
 			out = append(out, name)
 			return
 		}

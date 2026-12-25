@@ -52,6 +52,12 @@ type Result struct {
 	Captures func() diff.Captures
 	Leaks    func() diff.Leaks // the same for where the parameters go
 	Asm      string            // a hash of the package's assembly files; "" without any
+	Sources  map[string][]byte // the contents of Files, by the names that the object has for them
+	Archives map[string]string // those that go list reported, by import path
+	// Variant compiles other sources of the package, by name, with archives in
+	// place of Archives, and ctx, overrides and cores as in Builder.Compile,
+	// and returns the object. It works in outDir too.
+	Variant func(ctx context.Context, sources map[string][]byte, archives, overrides map[string]string, cores int) (string, error)
 
 	info    *pkgInfo
 	sources map[string][]byte // the contents of the package's Go files, by path
@@ -488,8 +494,8 @@ func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map
 	if info.lang != "" {
 		args = append(args, "-lang="+info.lang) // same language rules (loop variables, ...) as the build
 	}
-	run := func(out io.Writer, flags ...string) error {
-		args := slices.Concat(args, flags, res.Files)
+	runOn := func(ctx context.Context, out io.Writer, files []string, flags ...string) error {
+		args := slices.Concat(args, flags, files)
 		c := exec.CommandContext(ctx, b.Go, args...)
 		c.Dir = existing(abs)
 		b.Flags.trace(c.Dir, b.Env, b.Go, args)
@@ -510,8 +516,17 @@ func (b *Builder) compile(ctx context.Context, abs, outDir string, overrides map
 		}
 		return err
 	}
+	run := func(out io.Writer, flags ...string) error { return runOn(ctx, out, res.Files, flags...) }
+	res.Sources, res.Archives = names.named(sources), info.archives.files
+	res.Variant = func(ctx context.Context, sources map[string][]byte, archives, overrides map[string]string, cores int) (string, error) {
+		names := func(copies string) []string { return b.sourceNames(info, copies).flags() }
+		run := func(out io.Writer, files []string, flags ...string) error {
+			return runOn(ctx, out, files, append(flags, onCores(cores))...)
+		}
+		return variant(run, out, names, sources, &pkgInfo{importPath: info.importPath, archives: &archiveSet{archives}}, overrides)
+	}
 	t0 := time.Now()
-	object := append(names.flags(), "-o", res.Object, fmt.Sprintf("-c=%d", min(cores, runtime.GOMAXPROCS(0), 8)))
+	object := append(names.flags(), "-o", res.Object, onCores(cores))
 	var msgs strings.Builder
 	var reported func() (diff.Captures, diff.Leaks)
 	if cores > 1 {
@@ -1170,6 +1185,9 @@ func langVersion(v string) string {
 	}
 	return "go" + parts[0] + "." + minor
 }
+
+// onCores returns the flag for a compiler that may use so many cores.
+func onCores(n int) string { return fmt.Sprintf("-c=%d", max(1, min(n, runtime.GOMAXPROCS(0), 8))) }
 
 // writeImportCfg writes the file that tells the compiler where the compiled
 // packages are that the one info is about may import: overrides, then the

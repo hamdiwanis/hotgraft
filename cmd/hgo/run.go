@@ -586,6 +586,24 @@ func (r *runner) compile(w *work) ([]edit, error) {
 			return nil, &refusedError{err}
 		}
 	}
+	sessions := slices.Collect(maps.Values(r.sessions))
+	err = inOrder(w.ctx, limit, order, nil, saved, func(d string) (task, error) {
+		i := slices.IndexFunc(edits, func(e edit) bool { return e.c.s.dir == d })
+		if i < 0 {
+			return nil, nil
+		}
+		e := edits[i]
+		e.c.inits, e.c.initObject = nil, "" // of an earlier round
+		if !e.d.OnlyInit {
+			return nil, nil
+		}
+		return func(ctx context.Context, cores int) error {
+			return initsOf(ctx, cores, e, w.objects, edits, sessions)
+		}, nil
+	}, func(string) {})
+	if err != nil {
+		return nil, err
+	}
 	return edits, nil
 }
 

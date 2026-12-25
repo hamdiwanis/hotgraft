@@ -19,10 +19,11 @@ import (
 
 // Request asks the agent to patch the program: all of it, or nothing.
 //
-// A patch of one package has it in Object, PkgPath, Funcs, Closures, Values and
-// Init. One of several has them in Packages (see Request.All). The agent loads
-// all of their code first, so that one can use what is new in another, and then
-// redirects all functions and sets all variables at once.
+// A patch of one package has it in Object, PkgPath, Funcs, Closures, Values,
+// Inits and Init. One of several has them in Packages (see Request.All). The
+// agent loads all of their code first, so that one can use what is new in
+// another, calls Inits, and then redirects all functions and sets all variables
+// at once.
 type Request struct {
 	Object  string   `json:"object"`
 	PkgPath string   `json:"pkg_path"`
@@ -44,6 +45,9 @@ type Request struct {
 	// Values are package-level variables to give the initial value that they
 	// have in Object (values.go). See Response.Values.
 	Values []Value `json:"values,omitempty"`
+	// Inits set the new variables whose initial value has to be computed. The
+	// agent calls them in this order, once, before the new code takes effect.
+	Inits []Init `json:"inits,omitempty"`
 	// Init lists packages that Object imports and the program may not have.
 	// Those that are new to it are loaded and initialized even if no function
 	// needs them: import _ "x" is there for what the init of x does.
@@ -105,6 +109,7 @@ type Package struct {
 	Funcs    []string          `json:"funcs"`
 	Closures map[string]string `json:"closures,omitempty"`
 	Values   []Value           `json:"values,omitempty"`
+	Inits    []Init            `json:"inits,omitempty"`
 	Init     []string          `json:"init,omitempty"`
 }
 
@@ -113,7 +118,7 @@ func (r Request) All() []Package {
 	if r.PkgPath == "" {
 		return r.Packages
 	}
-	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Values, r.Init}}, r.Packages...)
+	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Values, r.Inits, r.Init}}, r.Packages...)
 }
 
 // View is a change of the agent's list of files with debug information.

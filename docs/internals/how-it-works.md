@@ -63,16 +63,25 @@ What is left then is old code: calls that began before the patch, and closures a
 
 **Initial values** that the compiler laid out in the object can be set in the running program, so for a variable whose value differs the diff describes the old one: the bytes of the variable and of the data the compiler made for it (`pkg..stmp_0`, string constants), and what each pointer in them leads to. Whether that is safe depends on other code. What startup made of the old value would stay, so `hgo` follows the relocations from every init function of the package and of those that import it, through functions, function values, tables and the methods of types that become interfaces. If that reaches the variable, or data of its new value that init code fills in, it restarts. This is judged on the code as it is now, not as it was when the program started.
 
+**New globals with a computed value.** The compiler puts all code that computes initial values into one function, `pkg.init`, which can't run again. If the only thing about a save that needs a restart is that it adds such globals, `hgo` compiles the package twice more: the files as they are and as they were, each with a function at the end for every initial value in it (`func hotgraft__init_cache() { cache = newCache() }`). `//line` comments keep the positions. The two show what the save did to initialization:
+
+- The function of every value that the program has must be the same in both, so must those of `var _ = ...`, and `pkg.init` must refer to these variables in the same order. Otherwise a start would do something else that is new.
+- The order in which `pkg.init` refers to the new ones is the order to call their functions in. The compiler has sorted them by what they use.
+- Some values are laid out in part: in `var conf = &Config{Port: port()}`, `pkg.init` only stores the port. The new function makes the whole value, and what the object has for the variable is not loaded.
+- Closures in an initial value belong to `pkg.init` (`pkg.init.func1`), and that is how the next save's diff finds them. They have the same place in the source there, which tells their names.
+
+Then it follows what the new functions refer to, as for startup code, and looks for anything that would not be as it is after a start: a variable that the source changes, code of the program that still calls the old version of a function. A variable that is only passed on goes to the agent with its initial value, to compare.
+
 The diff also decides when **not** to patch:
 
 - a changed function or method signature, if something could still call the old version. Signatures are compared on the source, with the names of packages replaced by their import paths. See [Changed signatures](signatures.md);
 - a type alias that stands for something else now;
 - a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts. Its methods are compared on their own, see below;
 - types declared inside functions whose number changed: their symbols are named by it (`main.row·2`), and hashes of the names are compiled into type switches;
-- a global whose type changed, or its initial value if init code computes it, or a new global set by init code;
+- a global whose type changed, or its initial value if init code computes it;
 - a name that was a function and is now a variable, or the reverse;
 - a generic function whose dictionary (the types its body needs, passed by its callers) changed;
-- changed `init` functions or package initialization code, which only run at startup (closures they create are patched as usual);
+- changed `init` functions or package initialization code, which only run at startup (closures they create are patched as usual), but for new globals as above;
 - a function that may now keep a variable on the stack of old code that still runs.
 
 Those need a restart, and `hgo run` does it. It builds the new program to another file, since the old one runs until that is done, and the agent, a debugger and Windows need its file. Then it stops the old one and puts the new file in its place. From the first step of the build on, what hgo knows is about the new program. So if the build fails, it doesn't patch the old one any more, and tries the restart again with the next save.
@@ -97,6 +106,7 @@ A save is one request, however many packages it changes. For each package it nam
 - **What a patch adds is remembered.** A global, type descriptor or itab created by a patch keeps one copy; later patches link to it instead of creating it again, so state carries on and a type stays one type to the runtime. A function a patch added can be patched again, and later patches of other packages can call it.
 - **A changed signature makes another function.** It takes over the name, and the old one is not redirected. The agent waits until no goroutine is in old code that calls it. See [Changed signatures](signatures.md).
 - **New initial values are loaded as data.** The agent adds the value to the patch's module under a name of its own, and copies it into the variable together with the redirects. An object that the variable points to (`&Config{...}`) gets its new contents where it is, since code may have copied the pointer. A slice with the same elements as before keeps its array for the same reason. One that changed gets a new array, so that a loop over it doesn't get rows of both, and `hgo` restarts if the source takes the address of an element. Strings and new arrays stay in the module.
+- **Code for new globals runs once the module is loaded** and before the redirects, so no other code can see the variables yet. The new code of all packages in the save is linked together, so it is what this code calls, but functions of the program that the save does not change still call the old versions of those it does. It has a goroutine of its own, so that a panic or `runtime.Goexit` in it only ends that, and 10 seconds. If it fails, or the redirect does after it ran, the agent asks for a restart.
 - **All or nothing.** Until the redirect, nothing that runs knows of the new code, and the agent keeps no record of it. Whatever fails before, in any of the packages, leaves the program as it was. A loader panic is caught and reported, and the agent asks for a restart.
 - **One thing does run before the redirect:** the `init` of packages that are new to the program. Its calls into the patched functions get the new ones, since they are linked together. But a function that isn't patched itself runs in its only copy, which calls the old ones until the redirect. So the agent follows the references from the `init` code. If it gets to a function of the program in a package that the save changes, or in one that imports such a package, or to a type with a patched method, it asks for a restart instead. If the redirect fails after an `init` ran, it does so too.
 

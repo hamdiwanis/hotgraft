@@ -97,11 +97,11 @@ hgo run ./examples/life
 | Change | Result |
 |---|---|
 | Function and method bodies, closures, generics, constants (and their users in other packages) | ✅ live |
-| New functions, new imports (including packages with `init`), new globals with a constant value | ✅ live |
+| New functions, new imports (including packages with `init`), new globals, also with a computed value | ✅ live |
 | Function signatures, with all callers updated in the same save | ✅ live, unless something could still call the old one |
 | A global's initial value, such as a row in a table, if startup didn't use it and the program didn't change it | ✅ live |
 | Code in any package of your module or workspace | ✅ live |
-| New or changed struct fields, globals' types and computed initial values, `init` code, embedded files, assembly, cgo packages | 🔄 automatic restart |
+| New or changed struct fields, globals' types, new values for globals that are computed, `init` code, embedded files, assembly, cgo packages | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).
@@ -144,8 +144,6 @@ Every supported combination runs the unit and end-to-end tests in CI with Go 1.2
 ## Status
 
 hotgraft is **alpha** and meant for development only: dev builds run without inlining, and patched code is never freed (a process holds about 3,000 patches before hgo restarts it). Don't use it on production processes.
-
-On the roadmap: patching globals with computed initial values.
 
 ## Contributing
 

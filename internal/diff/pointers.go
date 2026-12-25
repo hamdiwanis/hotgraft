@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strings"
 )
 
@@ -18,6 +19,11 @@ import (
 //
 // Whether x.m makes a pointer to x depends on whether m is a method: "x.m" is
 // here for each one, and ".m" for each method the package declares.
+//
+// Three more things are here for what a name stands for. "=x": code assigns to
+// it, or to a part of it or something it points to. "!x": code calls a method
+// of it, or of a part of it. "~x": code copies it, or a part of it, to where it
+// does not show what happens to the copy, such as an argument.
 type Pointers map[string]bool
 
 // PointersIn finds the Pointers in Go files.
@@ -29,7 +35,18 @@ func PointersIn(files []string) (Pointers, error) {
 		if err != nil {
 			return nil, err
 		}
+		var path []ast.Node // to n, from the file
 		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				path = path[:len(path)-1]
+				return true
+			}
+			path = append(path, n)
+			if id, ok := n.(*ast.Ident); ok {
+				if how := changes(path); how != "" {
+					p[how+id.Name] = false
+				}
+			}
 			switch n := n.(type) {
 			case *ast.UnaryExpr:
 				if n.Op == token.AND {
@@ -68,6 +85,70 @@ func PointersIn(files []string) (Pointers, error) {
 		})
 	}
 	return p, nil
+}
+
+// changes returns how the identifier at the end of path is used: "=", "!" or "~"
+// as in Pointers, or "" if it is only read.
+func changes(path []ast.Node) string {
+	e := path[len(path)-1].(ast.Expr)
+	for i := len(path) - 2; i >= 0; i-- {
+		switch n := path[i].(type) {
+		case *ast.ParenExpr, *ast.StarExpr:
+		case *ast.SelectorExpr:
+			// x.Sel of a package, or a field or method of x.
+		case *ast.IndexExpr:
+			if n.X != e {
+				return ""
+			}
+		case *ast.CallExpr:
+			if n.Fun == e {
+				if _, ok := e.(*ast.SelectorExpr); ok {
+					return "!"
+				}
+				return ""
+			}
+			if f, ok := n.Fun.(*ast.Ident); ok {
+				switch f.Name {
+				case "len", "cap":
+					return ""
+				case "delete", "clear", "copy", "append":
+					return "="
+				}
+			}
+			return "~"
+		case *ast.AssignStmt:
+			switch {
+			case !slices.Contains(n.Lhs, e):
+				return "~"
+			case n.Tok == token.DEFINE:
+				return "" // declares another one of this name
+			}
+			return "="
+		case *ast.IncDecStmt:
+			return "="
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				return "="
+			}
+			return ""
+		case *ast.BinaryExpr, *ast.IfStmt, *ast.ForStmt, *ast.SwitchStmt, *ast.CaseClause, *ast.Field, *ast.FuncDecl, *ast.FuncType, *ast.LabeledStmt, *ast.BranchStmt, *ast.File, *ast.ImportSpec, *ast.TypeSpec:
+			return ""
+		case *ast.ValueSpec:
+			if id, ok := e.(*ast.Ident); ok && slices.Contains(n.Names, id) || n.Type == e {
+				return ""
+			}
+			return "~"
+		case *ast.RangeStmt:
+			if (n.Key == e || n.Value == e) && n.Tok == token.ASSIGN {
+				return "="
+			}
+			return "~"
+		default:
+			return "~"
+		}
+		e = path[i].(ast.Expr)
+	}
+	return ""
 }
 
 // add adds the names in e, an operand whose address is taken. itself is

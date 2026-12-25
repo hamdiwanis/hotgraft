@@ -129,6 +129,14 @@ type Result struct {
 	Added    []string // new functions; loaded automatically if a changed function uses them
 	Warnings []string // changes hotgraft cannot apply (types, globals)
 	Values   []Value  // variables whose initial value changed: set these
+	InInit   []string // those among them that PKG.init uses, or sets in part
+	// NewVars are the new variables that the package's init sets. Each has a
+	// warning. If OnlyInit is set, there are no others, but maybe one that
+	// PKG.init changed: then the program may be able to do without a restart
+	// (NewInits).
+	NewVars  []string
+	OnlyInit bool
+	OtherNew []string // the other new variables, which the compiler laid out
 	// Closures tells where the closures of the old code went, for those that
 	// did not keep their name: to another number, or nowhere (""), when no
 	// closure of the new code can take over from one that already exists.
@@ -235,9 +243,13 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	}
 	// Initialization runs once, at startup: a patch cannot run it again.
 	// Closures it creates (var h = func() {...}) are patched like others.
+	ofVars := 0 // warnings about the initial values of variables
 	for name := range union(oldFP, newFP) {
 		if isInit(name, prefix) && oldFP[name] != newFP[name] && !(empty(oldSyms[name]) && empty(newSyms[name])) {
 			res.Warnings = append(res.Warnings, "initialization changed (it only runs at startup): "+name)
+			if !strings.HasPrefix(name, prefix+".init.") {
+				ofVars++
+			}
 		}
 	}
 	for name, fp := range newFP {
@@ -356,8 +368,11 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			// A new variable with a static or zero initial value is laid out
 			// by the compiler and loads with the patch. One that the
 			// package's init computes would stay zero, so it restarts.
-			if now.Kind == "var" && initWrites(newSyms, prefix, name) {
-				res.Warnings = append(res.Warnings, "new global set by init (not supported yet): "+name)
+			if now.Kind == "var" && computed(newSyms, prefix, name) {
+				res.Warnings = append(res.Warnings, "new global set by init (hgo run can do it): "+name)
+				res.NewVars = append(res.NewVars, name)
+			} else if now.Kind == "var" {
+				res.OtherNew = append(res.OtherNew, name)
 			}
 			continue
 		}
@@ -375,10 +390,11 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		case !sameLayout(old.Layout, now.Layout):
 			res.Warnings = append(res.Warnings, "global changed type (not supported): "+name)
 		default:
-			init := prefix + ".init"
-			computed := oldFP[init] != newFP[init] && (refersTo(oldSyms[init], name) || refersTo(newSyms[init], name))
-			if v, ok := valueChange(oldHash, newHash, name); ok && !computed {
+			if v, ok := valueChange(oldHash, newHash, name); ok {
 				res.Values = append(res.Values, v)
+				if init := prefix + ".init"; refersTo(oldSyms[init], name) || refersTo(newSyms[init], name) {
+					res.InInit = append(res.InInit, name)
+				}
 				continue
 			}
 			// The running program holds the variable's current value; a new
@@ -391,6 +407,10 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	res.pairs = pairs
 	res.replaced = res.replaces()
 	res.Remains = res.remains(oldObj.Remains, replaced)
+	slices.Sort(res.InInit)
+	slices.Sort(res.NewVars)
+	slices.Sort(res.OtherNew)
+	res.OnlyInit = len(res.NewVars) > 0 && len(res.Warnings) == len(res.NewVars)+ofVars
 	slices.SortFunc(res.Values, func(a, b Value) int { return strings.Compare(a.Name, b.Name) })
 	return res, nil
 }

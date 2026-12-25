@@ -164,7 +164,7 @@ var fmtArchives = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, err := archives.Go{Cmd: filepath.Join(runtime.GOROOT(), "bin", "go"), Env: []string{"GOTOOLCHAIN=local"}}.Linked(dir, []string{"fmt"})
+	files, err := archives.Go{Cmd: filepath.Join(runtime.GOROOT(), "bin", "go"), Env: []string{"GOTOOLCHAIN=local"}}.Linked(dir, []string{"fmt", "testing"})
 	if err != nil {
 		return nil, err
 	}
@@ -178,13 +178,18 @@ var fmtArchives = sync.OnceValues(func() ([]byte, error) {
 // compilePkg compiles one file as package pkgPath and returns the object.
 func compilePkg(t *testing.T, dir, name, pkgPath, src string) Object {
 	t.Helper()
+	return compileWith(t, dir, name, pkgPath, src, importcfg(t))
+}
+
+func compileWith(t *testing.T, dir, name, pkgPath, src, importcfg string) Object {
+	t.Helper()
 	f := filepath.Join(dir, name+".go")
 	if err := os.WriteFile(f, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, name+".o")
 	gobin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	c := exec.Command(gobin, append([]string{"tool", "compile", "-p", pkgPath, "-l", "-importcfg", importcfg(t), "-o", out}, append(ReportFlags, f)...)...)
+	c := exec.Command(gobin, append([]string{"tool", "compile", "-p", pkgPath, "-l", "-importcfg", importcfg, "-o", out}, append(ReportFlags, f)...)...)
 	c.Env = append(os.Environ(), "GOTOOLCHAIN=local")
 	b, err := c.CombinedOutput()
 	if err != nil {

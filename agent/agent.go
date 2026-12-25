@@ -118,6 +118,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 	// What the packages of the patch ask for, together.
 	var funcs, init []string
 	var asked []proto.Value
+	var computed []proto.Init
 	var literals []string // the symbol prefixes of the packages in asked
 	closures := map[string]string{}
 	news := fresh{funcs: map[string]bool{}, pkgs: map[string]string{}, archives: map[string]bool{}}
@@ -136,7 +137,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 				closures[old] = name
 			}
 		}
-		init = append(init, p.Init...)
+		init, computed = append(init, p.Init...), append(computed, p.Inits...)
 		if len(p.Values) > 0 {
 			asked, literals = append(asked, p.Values...), append(literals, goloader.PathToPrefix(p.PkgPath))
 		}
@@ -252,7 +253,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
-	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 {
+	made, names, err := checkInits(computed)
+	if err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 {
 		return live()
 	}
 
@@ -264,7 +271,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			step("%d functions are not in the program", n-len(funcs))
 		}
 	}
-	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 {
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 {
 		return live()
 	}
 
@@ -306,7 +313,10 @@ func Apply(req proto.Request) (resp proto.Response) {
 	for _, v := range values {
 		load = append(load, goloader.ValueOf(v.name))
 	}
-	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, load, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "")
+	for _, in := range computed {
+		load = append(load, in.Func)
+	}
+	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, load, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "", made...)
 	if maps := (*goloader.LeftOutMaps)(nil); errors.As(err, &maps) {
 		resp = fail(err)
 		resp.NeedsRestart = true
@@ -338,8 +348,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	if len(needInit) > 0 && len(load) > 0 {
-		uses := goloader.HostUses(linker, needInit)
+		uses := goloader.HostUses(linker, needInit, made)
 		old := oldCode(uses, req.Affected, funcs, symPtr)
+		for _, v := range made {
+			if slices.Contains(uses, v) {
+				old = append(old, v) // it is set later
+			}
+		}
 		for _, v := range values {
 			if slices.Contains(uses, v.name) {
 				old = append(old, v.name)
@@ -418,17 +433,31 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	for name, addr := range mod.Syms {
 		trampoline.Remember(addr)
+		if as, ok := names[name]; ok {
+			if name = as; name == "" {
+				continue
+			}
+		}
 		loaded[name] = append(loaded[name], addr)
 		if len(needInit) > 0 && news.owner(name) == "" && !news.has(name) {
 			loadedFuncs[name] = append(loadedFuncs[name], addr)
 		}
 	}
 
+	if len(computed) > 0 {
+		if err := runInits(mod, computed); err != nil {
+			resp = fail(err)
+			resp.NeedsRestart = true
+			return resp
+		}
+		step("computed the initial values of %v", made)
+	}
+
 	for _, f := range funcs {
 		to := mod.Syms[f]
 		if to == 0 {
 			resp = fail(fmt.Errorf("%s: missing from loaded module", f))
-			resp.NeedsRestart = len(needInit) > 0
+			resp.NeedsRestart = len(needInit)+len(computed) > 0
 			return resp
 		}
 		for _, from := range targets[f] {
@@ -470,10 +499,10 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	if err != nil {
 		resp = fail(err)
-		// Some things can't be taken back: what the init of a new package did,
-		// and methods that types of the program got. They would go on with
-		// the code of this patch whatever comes later.
-		resp.NeedsRestart = errors.Is(err, trampoline.ErrNotUndone) || len(needInit) > 0 || mod.Filled
+		// Some things can't be taken back: what the init of a new package or of
+		// a new variable did, and methods that types of the program got. They
+		// would go on with the code of this patch whatever comes later.
+		resp.NeedsRestart = errors.Is(err, trampoline.ErrNotUndone) || len(needInit)+len(computed) > 0 || mod.Filled
 		var je *trampoline.JumpError
 		switch {
 		case errors.Is(err, trampoline.ErrTooFar) && errors.As(err, &je):

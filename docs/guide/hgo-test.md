@@ -56,6 +56,7 @@ The machine had 4 cores and about ten times more to do than it could, so the tim
 | A test leaves files, rows in a database, environment variables or goroutines behind. | The next run finds them. hgo can't tell. |
 | You change a function that only runs before the tests: `TestMain`, `init`, what they call, or what `sync.Once` runs. | **It restarts**: `runs only once: store.seed, for store.TestMain`. |
 | You change the initial value of a variable. | The next run has the new one, also in a table of test cases. If something that runs only once may have used the variable, or a test changed it, hgo restarts. |
+| You add a variable whose initial value is computed (`var re = regexp.MustCompile(...)`). | It gets the value before the next run, while `go test` does that before `TestMain`. If it uses a variable that your code or tests change, or `testing.Short`, or the environment while they set some of it, [hgo restarts](what-patches-live.md#new-globals-with-a-computed-value). |
 | `TestMain` may have called a function that you change, but as a function value or through an interface. | It is patched, and hgo says that what the function did then stays. |
 | A goroutine that `TestMain` started, such as a server, is in a loop that you change. | The loop runs its old code until the function is called again, as in [`hgo run`](what-patches-live.md#when-does-new-code-run). |
 | You change what `TestMain` does after `m.Run`. | That runs once, with the newest code, when hgo exits or restarts. |

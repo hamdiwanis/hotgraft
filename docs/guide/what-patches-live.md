@@ -19,6 +19,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
+| New globals whose value is computed (`var cache = newCache()`, a map literal), if [what they use is as it was at startup](#new-globals-with-a-computed-value) | <span class="chip live">live</span> |
 | A global's initial value (`var limit = 10` to `20`, a row in a table of structs), if the program [has not changed the variable and nothing at startup used it](#new-initial-values) | <span class="chip live">live</span> |
 | Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
 | Functions that call assembly functions | <span class="chip live">live</span> |
@@ -29,7 +30,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B` | <span class="chip restart">restart</span> |
 | A method that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
-| New globals whose value is computed (`var cache = load()`) | <span class="chip restart">restart</span> |
+| New globals whose value is computed in [other cases](#new-globals-with-a-computed-value), and removing one | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
 | A global's initial value in [other cases](#new-initial-values), also if the old or the new one is computed | <span class="chip restart">restart</span> |
 | A function that becomes a variable, or the other way round | <span class="chip restart">restart</span> |
@@ -88,20 +89,7 @@ Patched code uses the program's own globals, so state is shared: a counter patch
 
 A new global with a constant or zero value (`var hits int`, `var greeting = "hi"`) is created with the patch and keeps its value across later patches.
 
-A new global whose initial value is computed at startup (`var re = regexp.MustCompile(...)`) needs its initializer to run, which only happens at startup, so it restarts. Initialize it lazily if you want to keep patching:
-
-```go
-var re *regexp.Regexp
-
-func matcher() *regexp.Regexp {
-	if re == nil {
-		re = regexp.MustCompile(`^v\d+$`)
-	}
-	return re
-}
-```
-
-A global that is there but was never used restarts too, on its first use, if it points to something computed at startup (`var conf = &Config{Port: port()}`): it was left out of the program.
+A global that is there but was never used restarts on its first use if it points to something computed at startup (`var conf = &Config{Port: port()}`): it was left out of the program.
 
 `init` functions and other package initialization code already ran, and a patch can't run them again, so changing them restarts. Constants are different: their values are compiled into the code that uses them, so changing one patches every function that uses it, in any package.
 
@@ -133,6 +121,34 @@ Code that has a pointer to the variable, or to an object in it, sees the new val
 
 A variable that gets its value from `-ldflags "-X main.version=..."` keeps that, whatever the source says, as in a fresh build.
 
+### New globals with a computed value
+
+```go
+var versionRE = regexp.MustCompile(`^v\d+$`)
+
+var cache = newCache(1000)
+```
+
+When a save adds such a global, hgo runs the code of its initial value as part of the patch, once, before any of the new code can use the variable. Several are set in the order in which a start of the program would do it. The globals that the program has are not touched, and later patches leave the new ones alone as well.
+
+```console
+hgo ✓ patched main.handler, main.versionRE · 62ms
+```
+
+**The code runs while the program does**, not before `main`. So it does what it does now: it opens the connection, starts the goroutine or registers the metric at that moment, and it sees files and the settings of libraries as they are by then. If `main` has configured a library that the initial value asks (`viper.GetString("name")`), a restart would give the variable another value. Restart by hand if that matters.
+
+The program restarts instead if
+
+- **it uses a global that the program changes**, of any package of yours. After a start it would find the first value, and since such code normally runs before anything else, it may not take the lock that others take. hgo looks for assignments, `&x`, method calls and the like in the source, and for tables that are only passed around, it checks that they still hold what the source says.
+- **it uses something from the same save that is not live yet**: an existing function that changed, if it is called by one that didn't or used as a value, or a global with a new initial value.
+- **other initialization code changed too**: the initial value of another computed global, `var _ = register(...)`, or an `init` function. Removing a global with a computed value counts as well, since what its code did can't be undone.
+- **it reads an environment variable, and your code sets some** (`os.Setenv`). hgo can't tell if a library does, such as one that loads a `.env` file.
+- **it defines a command line flag**, since flags are parsed at startup.
+- **it declares a type**, inside a function literal: such types are numbered through the package.
+- **it fails**: it panics, or takes longer than 10 seconds. hgo prints the panic, and nothing of the save is live before the restart.
+
+If you want to keep patching in such a case, compute the value when it is first used, with `sync.OnceValue` or in a function.
+
 ## What was made at startup
 
 A program that builds its router, parses templates or fills a cache once, at startup, still has what the old code made after a patch. It can make it again: `reload.OnPatch` registers a function to be called after each save that hgo patched, with all of its new code in place.
@@ -152,7 +168,7 @@ func main() {
 `go get github.com/hamdiwanis/hotgraft` adds the module. You can leave the call in: in a normal build nothing calls the function, and the package brings in nothing of hgo's agent. Under `hgo run`, hgo uses the package it carries, whatever version `go.mod` names, also with a `vendor` folder or a workspace.
 
 - The functions are called one after another, in a goroutine that is none of the program's, so share what they make through a lock or an atomic value. Saves that are patched while they run are reported together in one more call.
-- `Patch.Funcs` has the patched functions by full name (`main.newRouter`), and `Patch.Vars` the variables that got a new value (`main.limits`).
+- `Patch.Funcs` has the patched functions by full name (`main.newRouter`), and `Patch.Vars` the variables that got an initial value (`main.limits`).
 - They can be edited like other code, and are called for that save with their new body. If one panics, the panic is printed and the program carries on.
 - `OnPatch` returns a function that removes the registration, for one that belongs to a request or a connection.
 - They are not called at startup or after a restart, when the program makes everything anyway.

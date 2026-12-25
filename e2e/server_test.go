@@ -142,7 +142,7 @@ func TestServer(t *testing.T) {
 			Saves: []Replace{
 				r("util.go", "func health(", "var bootID = sort.SearchInts([]int{1, 2, 3}, 2)\n\nfunc health("),
 				r("util.go", `w.Write([]byte("ok\n"))`, "w.Write([]byte(\"ok\" + string(rune('0'+bootID)) + \"\\n\"))")},
-			Want: Restart, Check: func() bool { return s.Body("/health") == "ok1\n" }},
+			Want: Patched, Check: func() bool { return s.Body("/health") == "ok1\n" }},
 		{Name: "compile error",
 			Saves: []Replace{r("util.go", `w.Write([]byte("ok\n"))`, "w.Write(nope)")},
 			Want:  Refused},

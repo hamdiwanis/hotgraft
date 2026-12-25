@@ -19,7 +19,8 @@ type Patch struct {
 	// Funcs are the patched functions of all packages, sorted, by full name:
 	// main.render, example.com/app/store.(*DB).Get.
 	Funcs []string
-	// Vars are the package-level variables that got a new initial value.
+	// Vars are the package-level variables that got an initial value: another
+	// one, or that of a new variable if it is computed.
 	Vars []string
 }
 

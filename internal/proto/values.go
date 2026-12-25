@@ -38,3 +38,16 @@ type Ref struct {
 	Sym  string `json:"sym,omitempty"`  // a variable, a type or the like, plus Add
 	Add  int    `json:"add,omitempty"`
 }
+
+// Init is a function in Object, without parameters or results, that gives new
+// variables their initial value. hgo generated it (internal/diff/inits.go).
+type Init struct {
+	Func string   `json:"func"`
+	Vars []string `json:"vars"`
+	// Closures are the function's own, by their names in Object, with the names
+	// that they have in the code of the package itself.
+	Closures map[string]string `json:"closures,omitempty"`
+	// Reads are variables that must still have their initial value, Old: the
+	// functions use them.
+	Reads []Value `json:"reads,omitempty"`
+}

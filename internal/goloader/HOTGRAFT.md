@@ -139,6 +139,8 @@ Go 1.28 release candidate.
   `leftOutVars` is the same for a variable that points to something init stores
   a part of: the linker drops only the variable, and the code would get another
   something, without that part.
+  Neither looks at those that the caller fills itself (`ReadObjFuncs`'s last
+  parameter), which are loaded as zero.
 - `link/hotgraft.go` `ReadObjFuncs` takes the packages that the patched one
   imports: those new to the host are loaded and initialized even if no code
   refers to them (`import _ "x"`).

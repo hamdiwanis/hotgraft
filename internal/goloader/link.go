@@ -85,8 +85,8 @@ func UnSerialize(reader io.Reader) (*Linker, error) {
 }
 
 // ReadObjFuncs is a hotgraft addition; see link.ReadObjFuncs.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool) (*Linker, []string, error) {
-	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, imports, runInit)
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool, made ...string) (*Linker, []string, error) {
+	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, imports, runInit, made...)
 	return (*Linker)(linker), needInit, err
 }
 
@@ -94,8 +94,8 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 func MethodNames(typ uintptr) []string { return link.MethodNames(typ) }
 
 // HostUses is a hotgraft addition; see link.Linker.HostUses.
-func HostUses(linker *Linker, pkgs []string) []string {
-	return (*link.Linker)(linker).HostUses(pkgs)
+func HostUses(linker *Linker, pkgs, made []string) []string {
+	return (*link.Linker)(linker).HostUses(pkgs, made)
 }
 
 // LeftOutMaps is a hotgraft addition; see link.LeftOutMaps.

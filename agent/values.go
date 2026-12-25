@@ -82,6 +82,13 @@ func oldValue(v proto.Value, addr uintptr, types func(name string) uintptr) (*ol
 	if len(v.Old) == 0 {
 		return nil, errUnknown
 	}
+	if hostData == nil {
+		data, err := goloader.HostData(hostSyms)
+		if err != nil {
+			return nil, err
+		}
+		hostData = data
+	}
 	o := &old{blocks: make([]block, len(v.Old)), at: make([]uintptr, len(v.Old))}
 	o.at[0] = addr
 	for i, b := range v.Old {
@@ -245,13 +252,6 @@ func prepareValues(asked []proto.Value) ([]*newValue, error) {
 		addr := variable(v.Name)
 		if addr == 0 {
 			continue // code that uses it will load it with its new value
-		}
-		if hostData == nil {
-			data, err := goloader.HostData(hostSyms)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", v.Name, err)
-			}
-			hostData = data
 		}
 		o, err := oldValue(v, addr, types)
 		if err != nil {

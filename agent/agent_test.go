@@ -78,6 +78,16 @@ func compileArgs(args ...string) []string {
 // a request to patch funcs, named without the package.
 func request(t *testing.T, funcs string, edits ...string) proto.Request {
 	t.Helper()
+	req := proto.Request{Object: compile(t, edited(t, edits...)), PkgPath: progPkg}
+	for f := range strings.FieldsSeq(funcs) {
+		req.Funcs = append(req.Funcs, progPkg+"."+f)
+	}
+	return req
+}
+
+// edited returns the source of testprog with the replacements.
+func edited(t *testing.T, edits ...string) string {
+	t.Helper()
 	b, err := os.ReadFile("../internal/testprog/testprog.go")
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +99,20 @@ func request(t *testing.T, funcs string, edits ...string) proto.Request {
 		}
 		src = strings.Replace(src, edits[i], edits[i+1], 1)
 	}
+	return src
+}
+
+// compile returns the object of a source for testprog.
+func compile(t *testing.T, src string) string {
+	t.Helper()
+	obj, _, _ := compileWith(t, src)
+	return obj
+}
+
+// compileWith does so with more flags, and also returns the file's path and
+// what the compiler says.
+func compileWith(t *testing.T, src string, flags ...string) (obj, file, output string) {
+	t.Helper()
 	as, err := exports()
 	if err != nil {
 		t.Fatal(err)
@@ -98,18 +122,16 @@ func request(t *testing.T, funcs string, edits ...string) proto.Request {
 		fmt.Fprintf(&cfg, "packagefile %s=%s\n", a.PkgPath, a.Path)
 	}
 	dir := t.TempDir()
-	file, cfgFile, obj := filepath.Join(dir, "testprog.go"), filepath.Join(dir, "importcfg"), filepath.Join(dir, "testprog.o")
+	file, obj = filepath.Join(dir, "testprog.go"), filepath.Join(dir, "testprog.o")
+	cfgFile := filepath.Join(dir, "importcfg")
 	if err := errors.Join(os.WriteFile(file, []byte(src), 0o600), os.WriteFile(cfgFile, []byte(cfg.String()), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("go", compileArgs("-p", progPkg, "-importcfg", cfgFile, "-o", obj, file)...).CombinedOutput(); err != nil {
+	out, err := exec.Command("go", append(compileArgs(append(flags, "-p", progPkg, "-importcfg", cfgFile, "-o", obj)...), file)...).CombinedOutput()
+	if err != nil {
 		t.Fatalf("compile: %v\n%s", err, out)
 	}
-	req := proto.Request{Object: obj, PkgPath: progPkg}
-	for f := range strings.FieldsSeq(funcs) {
-		req.Funcs = append(req.Funcs, progPkg+"."+f)
-	}
-	return req
+	return obj, file, string(out)
 }
 
 func apply(t *testing.T, req proto.Request) {

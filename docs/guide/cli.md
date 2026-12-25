@@ -65,7 +65,7 @@ hgo ✗ compile error
 |---|---|
 | `›` | Progress: building the program, or waiting for something. |
 | `●` | The program is running and hgo watches its packages. |
-| `✓` | A save is live: the functions patched and the variables that got a new [initial value](what-patches-live.md#new-initial-values), and the time from save to live code. |
+| `✓` | A save is live: the functions patched and the variables that got an [initial value](what-patches-live.md#new-initial-values), a changed one or that of a new variable whose value is computed, and the time from save to live code. |
 | `·` | Nothing to do: the save changed nothing compiled (a comment, formatting) or left an embedded file as it was, the program exited cleanly, or hgo is waiting for the next save. |
 | `↻` | Restarting, with the reasons under it. |
 | `!` | A warning, or something to know about the last save; hgo carries on. |
@@ -101,7 +101,9 @@ Restart reasons:
 | `method set changed: T ...` | A method makes the type implement an interface, or its removal ends that, or code can look it up by name. The line says which. See [Methods and interfaces](what-patches-live.md#methods-and-interfaces). |
 | `promoted method changed: F, ...` | A type got a method of its own in place of one from an embedded field, or lost it, and something could still find the old one. Only with Go 1.28. See [Methods and interfaces](what-patches-live.md#methods-and-interfaces). |
 | `import removed: P` | An `import _` is gone. What the `init` of the package did can't be undone. |
-| `new global set by init: V` | A new global whose value is computed at startup. |
+| `new global set by init: V` | A new global whose value is computed at startup, and something else about initialization changed in the same save (the other lines say what), or `hgo patch` was used. |
+| `new global set by init, and it uses X, ...: V` | The code of its initial value uses something that is not as it would be at startup. See [New globals with a computed value](what-patches-live.md#new-globals-with-a-computed-value). |
+| `new global set by init, which ...: V` | That code panicked, ended its goroutine or took longer than 10 seconds. |
 | `... uses cgo, which cannot be patched` | The package uses cgo. |
 | `... code pool full ...` | The pool for patched code is full; a restart empties it. |
 | `the program replaced itself (exec) ...` | The program called `exec` on itself, as some do to load their configuration again. It then runs the code it was built from, so hgo builds it anew. |
@@ -179,7 +181,7 @@ It also runs **after a restart**, since that makes a save live as well, and what
 | `HOTGRAFT_EVENT` | `patched` or `restarted` |
 | `HOTGRAFT_PID` | The program's process id. |
 | `HOTGRAFT_FUNCS` | The patched functions by full name (`main.render`, `example.com/app/store.(*DB).Get`), one per line. After a restart, those patched since, usually none. Longer than 16 KiB, it is cut and the last line is `...`. |
-| `HOTGRAFT_VARS` | The variables that got a new initial value (`main.limits`), likewise. |
+| `HOTGRAFT_VARS` | The variables that got an initial value (`main.limits`), likewise. |
 
 hgo doesn't wait for the command. If more is saved while it runs, it runs once more when it is done, for all of that together. If it fails, hgo prints a warning (`hgo ! -on-patch: exit status 1`) and carries on. What it prints goes to standard error. When hgo exits, it ends the command and whatever the command left in the background. On Linux and macOS it can't if it is killed itself (`kill -9`).
 
@@ -205,7 +207,7 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 |---|---|---|
 | `building` | `package`, `dir` | The program is being built, at the start or for a restart. The old one runs meanwhile. `package` is as in the messages, `dir` its folder. |
 | `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
-| `patched` | `functions`, `variables`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `variables` those that got a new initial value, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
+| `patched` | `functions`, `variables`, `duration_ms`, `kept_closures` | A save is live. `functions` has all patched functions by full name, `variables` those that got an initial value, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures). |
 | `still_running` | `functions` | About 2 seconds after `patched`: these functions [run on with their old code](what-patches-live.md#when-does-new-code-run), such as a loop in `main`. The new code is used the next time they are called. It comes once for a patch, and not if something was saved meanwhile. |
 | `unchanged` | | A save changed no function and no embedded file. |
 | `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
@@ -296,7 +298,7 @@ The build flags in `GOFLAGS` have to be those that the program was built with: h
 
 A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup) is told about these patches too.
 
-Without `-funcs`, hgo patch finds the changed functions, and variables with another initial value, by comparing with the object it last patched into that process, which it keeps in its cache folder. It sets variables of the main package only, since it does not know which other packages use one. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`. Without `-funcs`, it refuses a [changed signature](what-patches-live.md#signatures), also if all callers were updated: it doesn't know all the code that the program ran before.
+Without `-funcs`, hgo patch finds the changed functions, and variables with another initial value, by comparing with the object it last patched into that process, which it keeps in its cache folder. It sets variables of the main package only, since it does not know which other packages use one, and no new ones whose value is computed. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`. Without `-funcs`, it refuses a [changed signature](what-patches-live.md#signatures), also if all callers were updated: it doesn't know all the code that the program ran before.
 
 ## `hgo restart`
 

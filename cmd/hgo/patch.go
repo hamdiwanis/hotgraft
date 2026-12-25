@@ -133,8 +133,10 @@ type session struct {
 	instance   *string // proto.Response.Instance of the program, once it has a patch; shared by its sessions
 	dir        string
 	builder    *build.Builder
-	base       string // object matching the code now running; "" if unknown
-	cgo        bool   // the package uses cgo: changes restart instead of patching
+	base       string            // object matching the code now running; "" if unknown
+	sources    map[string][]byte // of the running code (build.Result.Sources); nil if unknown
+	archives   map[string]string // build.Result.Archives of the running code
+	cgo        bool              // the package uses cgo: changes restart instead of patching
 	importPath string
 	pkgPath    string                    // as in build.Result: main for the main package
 	imports    []string                  // import paths, from the last compilation
@@ -247,6 +249,10 @@ type compiled struct {
 	against string
 	deps    map[string]string
 	cancel  func() // ends the compiler's report, if that is not needed
+	// inits set new variables, in initObject: the same code as in res.Object,
+	// and the functions for that.
+	inits      []proto.Init
+	initObject string
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
@@ -331,6 +337,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	s.captures, s.leaks = c.res.Captures, c.res.Leaks
 	s.asm, s.added, s.blank = c.res.Asm, false, c.blank
 	s.debugInfo.changed(s.pkgPath, s.base)
+	s.sources, s.archives = c.res.Sources, c.res.Archives
 	if s.sigs == nil {
 		s.sigs = map[string]string{}
 	}
@@ -402,6 +409,21 @@ func reason(w string) string {
 	return what + ": " + shortName(sym)
 }
 
+// warnings returns d.Warnings as reasons for a restart.
+func warnings(d *diff.Result) []string {
+	var why []string
+	for _, w := range d.Warnings {
+		if strings.HasPrefix(w, "initialization changed") {
+			// That is what computes the values.
+			for _, v := range d.InInit {
+				why = append(why, "initial value changed: "+shortName(v))
+			}
+		}
+		why = append(why, reason(w))
+	}
+	return sortedOnce(why)
+}
+
 // check compares c with the running code and returns what to patch.
 func (s *session) check(c *compiled) (*diff.Result, error) {
 	if s.added {
@@ -450,13 +472,18 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		}
 	}
 	why = append(why, refusals(refused)...)
-	for _, w := range d.Warnings {
-		if c.same && (strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")) {
-			continue // it did the same at startup: only a variable is elsewhere
-		}
-		// The refusal says more.
-		if w := reason(w); !slices.ContainsFunc(why, func(s string) bool { return strings.HasPrefix(s, w+", ") }) {
-			why = append(why, w)
+	if c.same {
+		// It did the same at startup: only a variable is elsewhere.
+		d.Warnings = slices.DeleteFunc(d.Warnings, func(w string) bool {
+			return strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")
+		})
+	}
+	if !d.OnlyInit || s.sources == nil || len(why) > 0 { // initsOf looks at the others
+		for _, w := range warnings(d) {
+			// The refusal says more.
+			if !slices.ContainsFunc(why, func(s string) bool { return strings.HasPrefix(s, w+", ") }) {
+				why = append(why, w)
+			}
 		}
 	}
 	if len(why) > 0 {
@@ -482,7 +509,7 @@ type edit struct {
 // quiet reports whether the program does not need to know: nothing it runs
 // changes.
 func (e edit) quiet() bool {
-	return e.d.Nothing() && len(e.c.init) == 0
+	return e.d.Nothing() && len(e.c.init)+len(e.c.inits) == 0
 }
 
 // apply patches the edits into the process, all at once or, if it returns an
@@ -505,9 +532,13 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 				// The others may use its code, which is all new.
 				req.Archives = append(req.Archives, proto.Archive{Path: res.Object, PkgPath: res.PkgPath})
 			case !e.quiet() || len(e.d.Added) > 0:
-				req.Packages = append(req.Packages, proto.Package{Object: res.Object, PkgPath: res.PkgPath, Funcs: slices.Concat(e.d.Changed, e.d.Wrappers), Closures: e.d.Closures, Values: valuesOf(e.d), Init: e.c.init})
+				object := res.Object
+				if len(e.c.inits) > 0 {
+					object = e.c.initObject
+				}
+				req.Packages = append(req.Packages, proto.Package{Object: object, PkgPath: res.PkgPath, Funcs: slices.Concat(e.d.Changed, e.d.Wrappers), Closures: e.d.Closures, Values: valuesOf(e.d), Inits: e.c.inits, Init: e.c.init})
 				req.Patched = append(req.Patched, e.c.names(e.d)...)
-				req.PatchedVars = append(req.PatchedVars, varsOf(e.d)...)
+				req.PatchedVars = append(req.PatchedVars, e.vars()...)
 			}
 		}
 		replace(edits, &req)
@@ -517,7 +548,7 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 		req.Linked = edits[0].c.s.builder.Flags.LinkVars
 		if len(req.Packages) == 1 { // the form that older agents know (hgo patch)
 			p := req.Packages[0]
-			req.Object, req.PkgPath, req.Funcs, req.Closures, req.Values, req.Init = p.Object, p.PkgPath, p.Funcs, p.Closures, p.Values, p.Init
+			req.Object, req.PkgPath, req.Funcs, req.Closures, req.Values, req.Inits, req.Init = p.Object, p.PkgPath, p.Funcs, p.Closures, p.Values, p.Inits, p.Init
 			req.Packages = nil
 		}
 		if resp, err = edits[0].c.s.send(req, edits); err != nil {
@@ -530,7 +561,7 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 		}
 		// Another patch may have initialized some of them before.
 		e.c.init = slices.DeleteFunc(e.c.init, func(pkg string) bool { return !slices.Contains(resp.Inited, pkg) })
-		patched, vars = append(patched, e.c.names(e.d)...), append(vars, varsOf(e.d)...)
+		patched, vars = append(patched, e.c.names(e.d)...), append(vars, e.vars()...)
 	}
 	if quiet {
 		return nil, nil, nil
@@ -556,7 +587,7 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 // variables, but the new code imports packages for their init, that is what
 // counts.
 func (c *compiled) names(d *diff.Result) []string {
-	if len(d.Changed) > 0 || len(d.Values) > 0 {
+	if len(d.Changed) > 0 || len(d.Values) > 0 || len(c.inits) > 0 {
 		return d.Changed
 	}
 	if len(d.Wrappers) > 0 {
