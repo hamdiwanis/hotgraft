@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"go/build"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -97,6 +98,10 @@ func main() { H("x") }
 func TestReplace(t *testing.T) {
 	const f1, f2 = "func F(a string) int { println(a); return 1 }\n", "func F(a string, n int) int { println(a, n); return n }\n"
 	both := func(s string) [2]string { return [2]string{f1 + fmt.Sprintf(s, `"a"`), f2 + fmt.Sprintf(s, `"a", 2`)} }
+	promoted := "main.(*O).F" // T's, where O embeds T
+	if slices.Contains(build.Default.ReleaseTags, "go1.28") {
+		promoted = "main..embed.1.0.main.(*T).F" // one for all types like O
+	}
 	for _, tc := range []struct {
 		name    string
 		src     [2]string // F(a) before and F(a, n) after, or others
@@ -209,7 +214,7 @@ func TestReplace(t *testing.T) {
 		{name: "a promoted method of a pointer type", src: [2]string{
 			"type O struct { T }\nfunc (t *T) F(a string) {}\nfunc H(s string) { sink = new(O); new(O).F(s) }",
 			"type O struct { T }\nfunc (t *T) F(a string, n int) {}\nfunc H(s string) { sink = new(O); new(O).F(s, 1) }"},
-			funcs: []string{"main.(*O).F", "main.(*T).F"}, changed: []string{"main.H"}, leave: []string{"main.(*O).F", "main.H"}},
+			funcs: []string{"main.(*T).F", promoted}, changed: []string{"main.H"}, leave: []string{promoted, "main.H"}},
 		{name: "a closure of it is kept", src: [2]string{
 			"func F(a string) { hs = append(hs, func(string) { println(a) }) }\nfunc H(s string) { F(s) }",
 			"func F(a string, n int) { hs = append(hs, func(string) { println(a, n) }) }\nfunc H(s string) { F(s, 1) }"},
@@ -226,6 +231,7 @@ func TestReplace(t *testing.T) {
 			if funcs == nil {
 				funcs = []string{"main.F"}
 			}
+			slices.Sort(funcs)
 			if got := slices.Sorted(maps.Keys(v.replaced.Funcs)); !slices.Equal(got, funcs) {
 				t.Errorf("replaced = %v, want %v", got, funcs)
 			}
