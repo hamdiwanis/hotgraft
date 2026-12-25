@@ -809,6 +809,7 @@ func TestHgoTestFresh(t *testing.T) {
 	if time.Since(t0) > time.Minute {
 		t.Error("too slow")
 	}
+	s.until("waiting for the next save") // go test has ended too
 	if code := s.stop(); code != 0 {
 		t.Errorf("exit code %d", code)
 	}
