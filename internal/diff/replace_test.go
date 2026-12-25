@@ -98,6 +98,13 @@ func main() { H("x") }
 func TestReplace(t *testing.T) {
 	const f1, f2 = "func F(a string) int { println(a); return 1 }\n", "func F(a string, n int) int { println(a, n); return n }\n"
 	both := func(s string) [2]string { return [2]string{f1 + fmt.Sprintf(s, `"a"`), f2 + fmt.Sprintf(s, `"a", 2`)} }
+	// Before Go 1.27, what a loop over a function defers was named after the
+	// function around it, and is the same code for all bodies in between.
+	loop, loops := "main.H-range1.deferwrap1", []string{"main.H", "main.H-range1-range1", "main.H-range1-range1.deferwrap1"}
+	bodies := []string{"main.H", "main.H-range1", "main.H-range1-range1"}
+	if !slices.Contains(build.Default.ReleaseTags, "go1.27") {
+		loop, loops, bodies = "main.H.deferwrap1", []string{"main.H", "main.H.deferwrap1"}, []string{"main.H"}
+	}
 	promoted := "main.(*O).F" // T's, where O embeds T
 	if slices.Contains(build.Default.ReleaseTags, "go1.28") {
 		promoted = "main..embed.1.0.main.(*T).F" // one for all types like O
@@ -138,9 +145,9 @@ func TestReplace(t *testing.T) {
 			f2 + "func H(s string) { n := len(s); println(n); f := func() { F(s, n) }; f(); f() }"},
 			changed: []string{"main.H"}, leave: []string{"main.H"}},
 		{name: "in a loop over a function", src: both("func seq(yield func() bool) { for yield() {} }\nfunc H(s string) { for range seq { F(%s); defer F(%[1]s) } }"),
-			changed: []string{"main.H", "main.H-range1"}, leave: []string{"main.H", "main.H-range1", "main.H-range1.deferwrap1"}},
+			changed: []string{"main.H", "main.H-range1"}, leave: []string{"main.H", "main.H-range1", loop}},
 		{name: "in a loop in a loop over a function", src: both("func seq(yield func() bool) { for yield() {} }\nfunc H(s string) { for range seq { for range seq { defer F(%s) } } }"),
-			changed: []string{"main.H", "main.H-range1", "main.H-range1-range1"}, leave: []string{"main.H", "main.H-range1-range1", "main.H-range1-range1.deferwrap1"}},
+			changed: bodies, leave: loops},
 		{name: "in a loop over a function that captures something else", src: [2]string{
 			f1 + "func seq(yield func() bool) { for yield() {} }\nfunc H(s string) { n := len(s); println(n); for range seq { F(s) } }",
 			f2 + "func seq(yield func() bool) { for yield() {} }\nfunc H(s string) { n := len(s); println(n); for range seq { F(s, n) } }"},
