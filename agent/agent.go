@@ -12,6 +12,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,14 +175,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 	if len(req.Find) > 0 {
 		resp.Found = map[string][]string{}
 		for _, name := range req.Find {
-			addr, ok := hostSyms[name]
-			if !ok {
-				addr, ok = shared[name]
-			}
-			switch {
-			case ok && strings.HasPrefix(name, "type:"):
-				resp.Found[name] = goloader.MethodNames(addr)
-			case ok || len(loadedFuncs[name]) > 0:
+			if strings.HasPrefix(name, "type:") {
+				// The program's types are not among its symbols.
+				if typ := cmp.Or(goloader.HostType(name), shared[name]); typ != 0 {
+					resp.Found[name] = goloader.MethodNames(typ)
+				}
+			} else if cmp.Or(hostSyms[name], shared[name]) != 0 || len(loadedFuncs[name]) > 0 {
 				resp.Found[name] = nil
 			}
 		}
