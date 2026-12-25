@@ -110,6 +110,7 @@ type Builder struct {
 	// Env is added to the environment of every go command (GOWORK for a
 	// workspace).
 	Env    []string
+	Flags  Flags
 	mu     sync.Mutex
 	cache  map[string]*pkgInfo
 	linked map[string]string // the archives the program was linked from (Load)
@@ -308,7 +309,7 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 		res.PkgPath = "main"
 	}
 	for _, f := range info.goFiles {
-		res.Files = append(res.Files, filepath.Join(info.dir, f))
+		res.Files = append(res.Files, FS.Actual(filepath.Join(info.dir, f)))
 	}
 
 	sources, err := readAll(res.Files)
@@ -335,7 +336,7 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 		// with the register ABI and pass them garbage.
 		var files []string
 		for _, f := range info.sFiles {
-			files = append(files, filepath.Join(info.dir, f))
+			files = append(files, FS.Actual(filepath.Join(info.dir, f)))
 		}
 		res.Asm = Stamp(files)
 		symabis, err := b.symabis(info, res.PkgPath, out)
@@ -354,30 +355,33 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 	if info.lang != "" {
 		args = append(args, "-lang="+info.lang) // same language rules (loop variables, ...) as the build
 	}
+	names := b.sourceNames(info)
 	run := func(files []string, flags ...string) (string, error) {
-		c := exec.Command(b.Go, slices.Concat(args, flags, files)...)
-		c.Dir = abs
+		args := slices.Concat(args, flags, files)
+		c := exec.Command(b.Go, args...)
+		c.Dir = existing(abs)
+		b.Flags.trace(c.Dir, b.Env, b.Go, args)
 		c.Env = append(c.Environ(), b.Env...)
 		msgs, err := c.CombinedOutput()
 		return string(msgs), err
 	}
 	t0 := time.Now()
 	var msg string
-	if quick {
-		captures := report(run, sources, out)
-		if msg, err = run(res.Files, "-o", res.Object, fmt.Sprintf("-c=%d", min(runtime.GOMAXPROCS(0), 8))); err != nil {
+	if quick && b.Flags.P != 1 {
+		captures := report(run, names, sources, out)
+		if msg, err = run(res.Files, append(names.flags(), "-o", res.Object, fmt.Sprintf("-c=%d", min(runtime.GOMAXPROCS(0), b.Flags.Jobs(), 8)))...); err != nil {
 			captures()
 		}
 		res.Captures = captures
 	} else {
 		var caps diff.Captures
-		msg, err = run(res.Files, "-o", res.Object, diff.ClosureFlag)
-		caps, msg = diff.ParseCaptures(msg, sources)
+		msg, err = run(res.Files, append(names.flags(), "-o", res.Object, diff.ClosureFlag)...)
+		caps, msg = diff.ParseCaptures(msg, names.named(sources))
 		res.Captures = func() diff.Captures { return caps }
 	}
 	if err != nil {
 		// Show the compiler's messages, as go build would, not the command.
-		msg = strings.TrimSpace(msg)
+		msg = strings.TrimSpace(names.located(msg))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -390,34 +394,30 @@ func (b *Builder) compile(abs, outDir string, overrides map[string]string, quick
 // report starts a compilation of sources only for what the compiler says about
 // closures, and returns a function that waits for it. It works on copies in
 // out, since the files may change again before it is done.
-func report(run func(files []string, flags ...string) (string, error), sources map[string][]byte, out string) func() diff.Captures {
+func report(run func(files []string, flags ...string) (string, error), src sourceNames, sources map[string][]byte, out string) func() diff.Captures {
 	done := make(chan diff.Captures, 1)
 	go func() {
 		copies := filepath.Join(out, "src")
-		names := map[string]string{} // by the copy's path
+		var files []string
 		err := os.Mkdir(copies, 0o700)
-		for f, src := range sources {
-			c := filepath.Join(copies, filepath.Base(f))
-			names[c] = filepath.Dir(f)
+		for f, data := range sources {
+			c := filepath.Join(copies, path.Base(src.names[f]))
+			files = append(files, c)
 			if err == nil {
-				err = os.WriteFile(c, src, 0o600)
+				err = os.WriteFile(c, data, 0o600)
 			}
 		}
 		if err != nil {
 			done <- nil
 			return
 		}
-		msgs, err := run(slices.Sorted(maps.Keys(names)), "-o", filepath.Join(out, "report.o"), diff.ClosureFlag)
+		slices.Sort(files)
+		msgs, err := run(files, "-o", filepath.Join(out, "report.o"), diff.ClosureFlag, "-trimpath", copies+"=>"+src.dir)
 		if err != nil {
 			done <- nil // unknown: closures keep their code
 			return
 		}
-		for _, dir := range names { // all files of a package are in one
-			// The compiler prints paths with slashes, on Windows too.
-			msgs = strings.ReplaceAll(msgs, filepath.ToSlash(copies)+"/", filepath.ToSlash(dir)+"/")
-			break
-		}
-		caps, _ := diff.ParseCaptures(msgs, sources)
+		caps, _ := diff.ParseCaptures(msgs, src.named(sources))
 		done <- caps
 	}()
 	return sync.OnceValue(func() diff.Captures { return <-done })
@@ -503,16 +503,17 @@ func (b *Builder) list(dir string) (*pkgInfo, error) {
 	// Same compiler flags as the host's dev build, so these are the very
 	// archives the host was linked from: patches may load code from them.
 	flags := append(slices.Clip(b.ListFlags), "-gcflags=all="+cmp.Or(b.GCFlags, "-l"))
+	cwd, arg := placeOf(dir)
 	args := append(append([]string{"list"}, flags...), "-deps",
 		"-json=ImportPath,Name,Dir,Export,GoFiles,CgoFiles,SFiles,Imports,EmbedPatterns,EmbedFiles,Module")
 	if export {
 		args = append(args, "-export")
 	}
-	out, err := runEnv(dir, b.Env, b.Go, append(args, ".")...)
+	out, err := b.run(cwd, append(args, arg)...)
 	if err != nil {
 		var ce *CmdError
 		if errors.As(err, &ce) {
-			if err := buildError(ce.Stderr, dir); err != nil {
+			if err := buildError(ce.Stderr, cwd); err != nil {
 				return nil, err
 			}
 		}
@@ -622,7 +623,7 @@ func (b *Builder) exportsArchives(dir string) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.goVersion == "" {
-		out, err := runEnv(dir, b.Env, b.Go, "env", "GOVERSION")
+		out, err := b.run(existing(dir), "env", "GOVERSION")
 		if err != nil {
 			return false, err
 		}
@@ -644,15 +645,15 @@ func exportsArchives(goVersion string) bool {
 
 // newInfo takes from go list's answer what compiling the package needs.
 func (b *Builder) newInfo(p listed) (*pkgInfo, error) {
-	// Files that exist only in an -overlay (hgo's agent import) are not
+	// Files that exist only in hgo's own overlay (its agent import) are not
 	// compiled into patches: they never change, and patches need not import
 	// the agent.
 	goFiles := slices.DeleteFunc(p.GoFiles, func(f string) bool {
-		_, err := os.Stat(filepath.Join(p.Dir, f))
+		_, err := FS.Stat(filepath.Join(p.Dir, f))
 		return err != nil
 	})
 	info := &pkgInfo{importPath: p.ImportPath, name: p.Name, dir: p.Dir, goFiles: goFiles, sFiles: p.SFiles,
-		lang: langVersion(p.Module.GoVersion), cgo: len(p.CgoFiles) > 0}
+		lang: langVersion(cmp.Or(p.Module.GoVersion, "1.16")), cgo: len(p.CgoFiles) > 0}
 	var err error
 	if info.imports, info.blank, err = parseImports(p.Dir, append(slices.Clone(goFiles), p.CgoFiles...)); err != nil {
 		return nil, err
@@ -680,10 +681,10 @@ func (b *Builder) newInfo(p listed) (*pkgInfo, error) {
 // changedSince reports whether a file was added to, removed from or changed
 // in dir since t.
 func changedSince(dir string, t time.Time) bool {
-	if fi, err := os.Stat(dir); err != nil || !fi.ModTime().Before(t) {
+	if fi, err := FS.Stat(dir); err != nil || !fi.ModTime().Before(t) {
 		return true
 	}
-	ents, err := os.ReadDir(dir)
+	ents, err := FS.ReadDir(dir)
 	if err != nil {
 		return true
 	}
@@ -722,7 +723,7 @@ func Leftover(name string) bool {
 // constraints, imports and embed patterns, and which files those patterns
 // match. Editing a function leaves it alone.
 func sourceStamp(dir string) (string, error) {
-	ents, err := os.ReadDir(dir)
+	ents, err := FS.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
@@ -736,7 +737,7 @@ func sourceStamp(dir string) (string, error) {
 		case ext != ".s" && !IsSource(n):
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, n))
+		data, err := FS.ReadFile(filepath.Join(dir, n))
 		if err != nil {
 			return "", err
 		}
@@ -763,13 +764,13 @@ func sourceStamp(dir string) (string, error) {
 		}
 	}
 	for _, pat := range patterns {
-		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(pat, "all:"))))
+		matches, err := fs.Glob(FS.Dir(dir), strings.TrimPrefix(pat, "all:"))
 		if err != nil {
 			continue // go list reports it
 		}
 		for _, m := range matches {
 			// Every file under it, also those the go command leaves out.
-			_ = filepath.WalkDir(m, func(p string, d fs.DirEntry, err error) error {
+			_ = fs.WalkDir(FS.Dir(dir), m, func(p string, d fs.DirEntry, err error) error {
 				if err == nil && !d.IsDir() && !Leftover(d.Name()) {
 					fmt.Fprintf(h, "%q\n", p)
 				}
@@ -807,7 +808,7 @@ func parseImports(dir string, files []string) (imports, blank []string, err erro
 	fset := token.NewFileSet()
 	named := map[string]bool{}
 	for _, f := range files {
-		af, err := parser.ParseFile(fset, filepath.Join(dir, f), nil, parser.ImportsOnly)
+		af, err := parser.ParseFile(fset, FS.Actual(filepath.Join(dir, f)), nil, parser.ImportsOnly)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -979,21 +980,15 @@ func embedConfig(dir string, patterns, files []string) ([]byte, error) {
 		Files    map[string]string
 	}{map[string][]string{}, map[string]string{}}
 	for _, f := range files {
-		cfg.Files[f] = filepath.Join(dir, f)
+		cfg.Files[f] = FS.Actual(filepath.Join(dir, f))
 	}
 	for _, pat := range patterns {
-		glob := strings.TrimPrefix(pat, "all:")
-		matches, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(glob)))
+		matches, err := fs.Glob(FS.Dir(dir), strings.TrimPrefix(pat, "all:"))
 		if err != nil {
 			return nil, fmt.Errorf("embed pattern %q: %w", pat, err)
 		}
 		var list []string
-		for _, m := range matches {
-			rel, err := filepath.Rel(dir, m)
-			if err != nil {
-				return nil, err
-			}
-			rel = filepath.ToSlash(rel)
+		for _, rel := range matches {
 			for _, f := range files {
 				if f == rel || strings.HasPrefix(f, rel+"/") {
 					list = append(list, f)
@@ -1051,18 +1046,11 @@ func (b *Builder) symabis(info *pkgInfo, pkgPath, outDir string) (string, error)
 	defs := b.asmD
 	b.mu.Unlock()
 	if defs == nil {
-		out, err := runEnv(info.dir, b.Env, b.Go, "env", "GOOS", "GOARCH", "GOAMD64", "GOROOT")
+		env, err := b.goEnv(existing(info.dir), "GOOS", "GOARCH", "GOAMD64", "GOARM64", "GOROOT")
 		if err != nil {
 			return "", err
 		}
-		v := strings.Split(strings.TrimSpace(out), "\n")
-		if len(v) != 4 {
-			return "", fmt.Errorf("build: unexpected go env output %q", out)
-		}
-		defs = []string{"-I", filepath.Join(v[3], "pkg", "include"), "-D", "GOOS_" + v[0], "-D", "GOARCH_" + v[1]}
-		if v[1] == "amd64" {
-			defs = append(defs, "-D", "GOAMD64_"+v[2])
-		}
+		defs = append([]string{"-I", filepath.Join(env["GOROOT"], "pkg", "include")}, asmDefines(env)...)
 		b.mu.Lock()
 		b.asmD = defs
 		b.mu.Unlock()
@@ -1076,9 +1064,9 @@ func (b *Builder) symabis(info *pkgInfo, pkgPath, outDir string) (string, error)
 	args := append([]string{"tool", "asm", "-p", pkgPath, "-I", outDir}, defs...)
 	args = append(args, "-gensymabis", "-o", path)
 	for _, f := range info.sFiles {
-		args = append(args, filepath.Join(info.dir, f))
+		args = append(args, FS.Actual(filepath.Join(info.dir, f)))
 	}
-	if _, err := runEnv(info.dir, b.Env, b.Go, args...); err != nil {
+	if _, err := b.run(existing(info.dir), args...); err != nil {
 		return "", err
 	}
 	return path, nil

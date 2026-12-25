@@ -37,7 +37,7 @@ Many Linux systems let a debugger attach only to its own child processes (Delve 
 
 ### `-debug`
 
-By default hgo builds with the compiler's optimizations, and optimized code doesn't keep every variable: some are missing in a debugger, or have an old value. `-debug` turns the optimizations off, for the whole program and for every patch. The program is slower that way, and everything patches as it does without the flag.
+By default hgo builds with the compiler's optimizations, and optimized code doesn't keep every variable: some are missing in a debugger, or have an old value. `-debug` turns the optimizations off, for the whole program and for every patch. The program is slower that way, and everything patches as it does without the flag. `-gcflags='all=-N -l'`, on the command line or in `GOFLAGS`, does the same.
 
 ## What works on a patched program
 

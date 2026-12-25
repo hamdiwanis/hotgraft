@@ -89,7 +89,7 @@ git clone https://github.com/hamdiwanis/hotgraft && cd hotgraft
 hgo run ./examples/life
 ```
 
-`hgo run` takes a package directory or import path, accepts `-tags`, `-ldflags` and `-v`, and works inside `go.work` workspaces. It exits with your program's exit code. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
+`hgo run` takes a package directory or import path, accepts the flags of `go build` (or says why it refuses one, such as `-race`), and works inside `go.work` workspaces. It exits with your program's exit code. See the [command reference](https://hamdiwanis.github.io/hotgraft/guide/cli).
 
 ## What patches live
 
@@ -131,7 +131,7 @@ Every supported combination runs the unit and end-to-end tests in CI with Go 1.2
 | | |
 |---|---|
 | [Getting started](https://hamdiwanis.github.io/hotgraft/getting-started) | Install, first patch, using it on your project |
-| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, vendoring, build tags, `-ldflags`, cgo, embedded files |
+| [Real projects](https://hamdiwanis.github.io/hotgraft/guide/projects) | Workspaces, vendoring, build flags, cgo, embedded files |
 | [Debugging](https://hamdiwanis.github.io/hotgraft/guide/debugging) | Attaching a debugger, and saving files meanwhile |
 | [Editors](https://hamdiwanis.github.io/hotgraft/guide/editors) | An extension for VS Code, and hgo's events for other editors |
 | [Command reference](https://hamdiwanis.github.io/hotgraft/guide/cli) | Every flag, message and environment variable |

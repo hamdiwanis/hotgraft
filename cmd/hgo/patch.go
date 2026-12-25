@@ -26,11 +26,20 @@ func patchCmd(args []string) error {
 	pid := fs.Int("pid", 0, "process id of the running program")
 	funcs := fs.String("funcs", "", "comma-separated functions to patch (default: detect changes)")
 	goBin := fs.String("go", "go", "go command; must be the toolchain the program was built with")
-	debug := fs.Bool("debug", false, "the program was built with -gcflags='all=-N -l': compile the patch like that")
+	flags := &buildFlags{} // of GOFLAGS
+	fs.BoolVar(&flags.debug, "debug", false, "the program was built with -gcflags='all=-N -l': compile the patch like that")
 	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use")
 	_ = fs.Parse(args)
 	if *pid == 0 || fs.NArg() != 1 {
 		usage()
+	}
+	flags.debugGiven = given(fs, "debug")
+	if err := flags.read(*goBin); err != nil {
+		return err
+	}
+	opts := flags.devOptions()
+	if err := opts.Overlay.read(); err != nil {
+		return err
 	}
 	dir, err := filepath.Abs(fs.Arg(0))
 	if err != nil {
@@ -41,8 +50,8 @@ func patchCmd(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	s := &session{pid: *pid, instance: new(string), builder: &build.Builder{Go: *goBin, GCFlags: "-l"}, dir: dir}
-	if *debug {
+	s := &session{pid: *pid, instance: new(string), builder: &build.Builder{Go: *goBin, GCFlags: "-l", ListFlags: opts.flags(), Flags: flags.forPatches()}, dir: dir}
+	if flags.debug {
 		s.builder.GCFlags = "-N -l"
 	}
 	if s.base, err = s.cachedBasePath(); err != nil {
@@ -422,6 +431,8 @@ func apply(edits []edit, affected []string) ([]string, error) {
 		}
 		replace(edits, &req)
 		req.Patched = fullNames(sortedOnce(req.Patched))
+		// The agent looks for them in all of the packages.
+		req.Linked = edits[0].c.s.builder.Flags.LinkVars
 		if len(req.Packages) == 1 { // the form that older agents know (hgo patch)
 			p := req.Packages[0]
 			req.Object, req.PkgPath, req.Funcs, req.Closures, req.Init = p.Object, p.PkgPath, p.Funcs, p.Closures, p.Init

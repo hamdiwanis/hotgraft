@@ -24,39 +24,16 @@ import (
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
-// devFlags are required for patching: no inlining, runtime linknames, and the
-// symbol table (-s=false, after the user's -ldflags, wins over their -s). With
-// debug, optimizations are off too, and the debug information is kept.
-func devFlags(ldflags string, debug bool) []string {
-	ld := "-ldflags=-checklinkname=0"
-	if ldflags != "" {
-		ld += " " + ldflags
-	}
-	ld += " -s=false"
-	if debug {
-		ld += " -w=false"
-	}
-	return []string{"-gcflags=all=" + gcflags(debug), ld}
-}
-
-func gcflags(debug bool) string {
-	if debug {
-		return "-N " + build.DevGCFlags
-	}
-	return build.DevGCFlags
-}
-
 func runCmd(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	goBin := fs.String("go", "go", "go command used to build and patch")
 	poll := fs.Duration("poll", 20*time.Millisecond, "how often to check files for changes")
-	tags := fs.String("tags", "", "build tags, as for go build")
-	ldflags := fs.String("ldflags", "", "linker flags, as for go build (e.g. -X main.version=dev)")
-	debug := fs.Bool("debug", false, "turn off optimizations, for debuggers: slower, but every variable can be inspected")
 	onPatch := fs.String("on-patch", "", "shell command to run after each save that is live, patched or with a restart")
 	jsonOut := fs.Bool("json", false, "write events to standard output, one JSON object per line; the program's standard output goes to standard error")
-	race := fs.Bool("race", false, "not supported: race-instrumented code cannot be patched")
-	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use")
+	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use, and what go build -v prints")
+	flags := newBuildFlags(fs)
+	fs.BoolVar(&flags.debug, "debug", false, "turn off optimizations, for debuggers: slower, but every variable can be inspected; -gcflags='all=-N -l' is the same")
+	fs.Usage = func() { flagUsage(fs, "hgo run [flags] PKG [ARGS...]", buildFlagUsage) }
 	_ = fs.Parse(args)
 	sigs := make(chan os.Signal, 2)
 	if *jsonOut {
@@ -77,9 +54,6 @@ func runCmd(args []string) error {
 			}
 		}()
 	}
-	if *race {
-		return errors.New("-race is not supported: patches would not be race-instrumented; use go run -race for race testing")
-	}
 	if *poll <= 0 {
 		return fmt.Errorf("-poll must be positive, not %v", *poll)
 	}
@@ -93,26 +67,29 @@ func runCmd(args []string) error {
 		return err // the agent would refuse it too
 	}
 	proto.Sweep()
-	dir, err := packageDir(*goBin, fs.Arg(0), *tags)
+	flags.names, flags.debugGiven = verbose && given(fs, "v"), given(fs, "debug")
+	if err := flags.read(*goBin); err != nil {
+		return err
+	}
+	dir, err := packageDir(*goBin, fs.Arg(0), flags.devOptions().flags())
 	if err != nil {
 		return err
-	}
-	if err := checkGoflags(*goBin, dir); err != nil {
-		return err
-	}
-	for _, f := range strings.Fields(*ldflags) {
-		if f == "-s" || f == "-s=true" {
-			warn("-s is ignored: patching needs the symbol table")
-		}
 	}
 
 	tmp, err := os.MkdirTemp("", "hotgraft-")
 	if err != nil {
 		return err
 	}
-	defer removeTemp(tmp)
-	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], opts: devOptions{Tags: *tags}, ldflags: *ldflags, debug: *debug,
-		tmp: tmp, bin: filepath.Join(tmp, "bin", filepath.Base(dir)+exeSuffix()), sigs: sigs}
+	if flags.on("work") {
+		fmt.Fprintf(os.Stderr, "WORK=%s\n", tmp)
+	} else {
+		defer removeTemp(tmp)
+	}
+	bin, err := flags.output(tmp, dir)
+	if err != nil {
+		return err
+	}
+	r := &runner{goBin: *goBin, dir: dir, args: fs.Args()[1:], flags: flags, tmp: tmp, bin: bin, sigs: sigs}
 	// Catch signals before starting the program: a program started while
 	// hgo still ignores SIGINT (as a background job of a script does) would
 	// inherit that and ignore Ctrl-C too.
@@ -180,6 +157,10 @@ func runCmd(args []string) error {
 		// What is compiled next is at least as new as this. A save made
 		// meanwhile differs from it, so the next look finds it.
 		r.seen = cur
+		if r.app != nil && r.dev.overlay.changed() {
+			r.restartNow("overlay changed: " + relDir(r.dev.overlay.file))
+			continue
+		}
 		if r.app == nil {
 			// The last build failed: try again with this save.
 			if err := r.start(); err != nil {
@@ -202,18 +183,14 @@ const agentPkg = hotgraftModule + "/agent"
 
 // packageDir resolves hgo run's package argument (a directory, or an import
 // path or pattern go list knows) to the main package's directory.
-func packageDir(goBin, arg, tags string) (string, error) {
+func packageDir(goBin, arg string, flags []string) (string, error) {
 	if fi, err := os.Stat(arg); err == nil && fi.IsDir() {
 		return filepath.Abs(arg)
 	}
 	if strings.HasSuffix(arg, ".go") {
 		return "", fmt.Errorf("hgo run takes a package (a directory or import path), not files: try hgo run %s", filepath.Dir(arg))
 	}
-	args := []string{"list"}
-	if tags != "" {
-		args = append(args, "-tags="+tags)
-	}
-	out, err := goOutput(goBin, ".", nil, append(args, "-f", "{{.Dir}}", arg)...)
+	out, err := goOutput(goBin, ".", nil, append(append([]string{"list"}, flags...), "-f", "{{.Dir}}", arg)...)
 	if err != nil {
 		return "", fmt.Errorf("%s is not a directory, and %w", arg, err)
 	}
@@ -246,7 +223,9 @@ func (r *runner) patch(dirs []string) {
 		for _, c := range all {
 			c.res.Captures()
 		}
-		os.RemoveAll(out)
+		if !r.flags.on("work") {
+			os.RemoveAll(out)
+		}
 	}()
 
 	// Compile dependencies first, against the code now running: the archives
@@ -405,7 +384,7 @@ func (r *runner) discover(t0 time.Time) bool {
 				switch {
 				case errors.As(err, &deps):
 					r.restartNow("dependency changed: " + strings.Join(deps.Packages, ", "))
-				case r.dev.changed():
+				case r.dev.changed() || r.dev.completed(d):
 					// go get, for one: the program's build knows nothing of it.
 					r.restartNow("go.mod changed")
 				default:
@@ -582,9 +561,8 @@ type runner struct {
 	app             *process // nil while the last build failed
 	builder         *build.Builder
 	dev             *devBuild
-	opts            devOptions
-	ldflags         string              // the user's, added to hgo's own
-	debug           bool                // build without optimizations
+	flags           *buildFlags         // the user's
+	built           bool                // go build ran before
 	dirs            []string            // the program's own packages, watched for edits
 	sessions        map[string]*session // by package directory
 	methods         methodSets          // changed since the program started
@@ -613,6 +591,7 @@ type process struct {
 func startProcess(bin string, args []string) (*process, error) {
 	p := &process{cmd: exec.Command(bin, args...), done: make(chan struct{})}
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	p.cmd.Env = userEnv(p.cmd)
 	if events != nil {
 		p.cmd.Stdout = os.Stderr
 	}
@@ -702,7 +681,7 @@ func (e interrupted) exitCode() exitCode {
 func (r *runner) build() error {
 	step("building %s", relDir(r.dir))
 	emit("building", buildingEvent{relDir(r.dir), r.dir})
-	args := append(append(append([]string{"build"}, devFlags(r.ldflags, r.debug)...), r.dev.Flags...), "-o", r.bin, ".")
+	args := slices.Concat([]string{"build", "-gcflags=all=" + r.flags.gcflags(), r.flags.ldflags()}, r.dev.Flags, r.flags.building(!r.built), []string{"-o", r.bin, "."})
 	b := exec.Command(r.goBin, args...)
 	b.Dir, b.Stdout, b.Stderr = r.dir, os.Stderr, os.Stderr
 	var output bytes.Buffer
@@ -732,6 +711,7 @@ func (r *runner) build() error {
 			}
 			return &buildError{err, output.String(), r.dir}
 		}
+		r.built = true
 		return nil
 	case sig := <-r.sigs:
 		// Not an interrupt: on that the go command first finishes what it
@@ -772,10 +752,14 @@ func (r *runner) start() error {
 func (r *runner) startOnce() error {
 	r.app = nil
 	t0 := time.Now()
-	r.seen = r.watch.snapshot(r.dirs)
+	opts := r.flags.devOptions()
+	err := r.readOverlay(&opts.Overlay)
 	r.embeds.begin()
+	if err != nil {
+		return err
+	}
 	// Again on every start: go.mod may have changed.
-	dev, err := prepareDevBuild(r.goBin, r.dir, r.opts)
+	dev, err := prepareDevBuild(r.goBin, r.dir, opts)
 	if err != nil {
 		return err
 	}
@@ -784,7 +768,7 @@ func (r *runner) startOnce() error {
 		r.watchBroken(t0)
 		return err
 	}
-	r.builder = &build.Builder{Go: r.goBin, GCFlags: gcflags(r.debug), ListFlags: dev.Flags, Env: dev.Env}
+	r.builder = &build.Builder{Go: r.goBin, GCFlags: r.flags.gcflags(), ListFlags: dev.Flags, Env: dev.Env, Flags: r.flags.forPatches()}
 	own, err := r.builder.Load(r.dir)
 	if err != nil {
 		return err
@@ -865,7 +849,7 @@ func (r *runner) saved() bool {
 func (r *runner) watchBroken(t0 time.Time) {
 	own, patterns := r.imported(r.dir)
 	for d := range r.seen { // the ones before too: the build could not tell
-		if _, ok := own[d]; !ok {
+		if _, ok := own[d]; !ok && d != r.watch.file {
 			own[d] = ""
 		}
 	}
@@ -905,7 +889,9 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(out)
+	if !r.flags.on("work") {
+		defer os.RemoveAll(out)
+	}
 	r.cleanup()
 	dirs := r.dirs
 	r.sessions, r.methods, r.signatures = map[string]*session{}, methodSets{dynamic: r.methods.dynamic}, signatures{}
@@ -945,8 +931,11 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 		}
 		ov := maps.Clone(overrides)
 		errs := make(chan error, len(level))
+		free := make(chan struct{}, r.builder.Flags.Jobs())
 		for _, d := range level {
 			go func() {
+				free <- struct{}{}
+				defer func() { <-free }()
 				s := r.sessions[d]
 				err := s.baseline(out, ov)
 				if err == nil && !s.cgo {

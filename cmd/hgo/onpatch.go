@@ -60,7 +60,7 @@ func (h *hook) live(c change) {
 
 func (h *hook) start(c change) {
 	cmd := shellCommand(h.command)
-	cmd.Env = append(os.Environ(), c.env()...)
+	cmd.Env = append(userEnv(cmd), c.env()...)
 	// Not hgo's standard output: that is the program's, or for events.
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {

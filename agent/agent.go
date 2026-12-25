@@ -329,6 +329,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	for _, name := range req.Linked {
+		if _, ok := linker.SymMap[name]; ok && symPtr[name] == 0 {
+			resp = fail(fmt.Errorf("new variable with a value from -ldflags -X: %s", strings.ReplaceAll(name, "%2e", ".")))
+			resp.NeedsRestart = true
+			return resp
+		}
+	}
 	if len(needInit) > 0 && len(funcs) > 0 {
 		if old := oldCode(goloader.HostUses(linker, needInit), req.Affected, funcs, symPtr); len(old) > 0 {
 			resp = fail(fmt.Errorf("a new package starts with code that this save changes: %s", strings.Join(old, ", ")))

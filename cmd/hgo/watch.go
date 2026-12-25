@@ -17,6 +17,7 @@ import (
 // it lists one only when the folder itself changed.
 type watcher struct {
 	dirs map[string]*watchedDir
+	file string        // the user's -overlay file, if there is one: watched too
 	cost time.Duration // how long the last look at everything took
 }
 
@@ -45,6 +46,9 @@ func (w *watcher) snapshot(dirs []string) map[string]string {
 		d.look(dir)
 		out[dir] = d.state
 	}
+	if w.file != "" {
+		out[w.file] = build.Stamp([]string{w.file})
+	}
 	w.cost = time.Since(t0)
 	return out
 }
@@ -61,14 +65,14 @@ func upToDate(fi os.FileInfo, mtime, listed time.Time) bool {
 }
 
 func (d *watchedDir) look(dir string) {
-	fi, err := os.Stat(dir)
+	fi, err := build.FS.Stat(dir)
 	if err != nil {
 		*d = watchedDir{} // deleted, or being replaced
 		return
 	}
 	if !upToDate(fi, d.mtime, d.listed) {
 		now := time.Now()
-		ents, err := os.ReadDir(dir)
+		ents, err := build.FS.ReadDir(dir)
 		if err != nil {
 			*d = watchedDir{}
 			return
@@ -86,7 +90,7 @@ func (d *watchedDir) look(dir string) {
 	stats := make([]os.FileInfo, len(d.names))
 	for i, n := range d.names {
 		// nil for a file that is gone, or a link to nowhere.
-		stats[i], _ = os.Stat(dir + string(filepath.Separator) + n)
+		stats[i], _ = build.FS.Stat(dir + string(filepath.Separator) + n)
 		same = same && sameFile(stats[i], d.stats[i])
 	}
 	if same {
@@ -129,12 +133,12 @@ func (w *watcher) spare(poll time.Duration) time.Duration {
 
 // savedSince reports whether a source file in dir was saved at t or later.
 func savedSince(dir string, t time.Time) bool {
-	ents, _ := os.ReadDir(dir)
+	ents, _ := build.FS.ReadDir(dir)
 	for _, e := range ents {
 		if e.IsDir() || !watched(e.Name()) {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && !fi.ModTime().Before(t) {
+		if fi, err := build.FS.Stat(filepath.Join(dir, e.Name())); err == nil && !fi.ModTime().Before(t) {
 			return true
 		}
 	}

@@ -62,7 +62,7 @@ type stamp struct {
 }
 
 func stampOf(file string) stamp {
-	fi, err := os.Stat(file)
+	fi, err := build.FS.Stat(file)
 	if err != nil {
 		return stamp{}
 	}
@@ -119,7 +119,7 @@ func cover(pkg string, patterns []string) covered {
 	var match func(p string, elems []string, hidden bool)
 	match = func(p string, elems []string, hidden bool) {
 		if len(elems) == 0 {
-			if fi, err := os.Lstat(file(p)); err == nil && fi.IsDir() {
+			if fi, err := build.FS.Lstat(file(p)); err == nil && fi.IsDir() {
 				tree(p, hidden)
 			} else {
 				c.files[p] = stampOf(file(p))
@@ -163,9 +163,9 @@ func inTree(name string, hidden bool) bool {
 func (d *embedDir) read(dir string) {
 	d.listed = time.Now()
 	d.mtime, d.ents = time.Time{}, nil
-	if fi, err := os.Stat(dir); err == nil {
+	if fi, err := build.FS.Stat(dir); err == nil {
 		d.mtime = fi.ModTime()
-		d.ents, _ = os.ReadDir(dir)
+		d.ents, _ = build.FS.ReadDir(dir)
 	}
 }
 
@@ -187,7 +187,7 @@ func (d *embedDir) names() []string {
 // same reports whether the folder has the names it had. Like the watcher, it
 // lists the folder only if its modification time is not to be trusted.
 func (d *embedDir) same(dir string) bool {
-	fi, err := os.Stat(dir)
+	fi, err := build.FS.Stat(dir)
 	if err != nil {
 		return false
 	}
@@ -350,7 +350,7 @@ var sumSeed = maphash.MakeSeed()
 
 // contents returns a hash of a file's contents.
 func contents(file string) (uint64, error) {
-	f, err := os.Open(file)
+	f, err := os.Open(build.FS.Actual(file))
 	if err != nil {
 		return 0, err
 	}

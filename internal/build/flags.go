@@ -1,0 +1,177 @@
+package build
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+)
+
+// Flags are the go build flags that hgo has to carry out itself, since it
+// runs the compiler for a patch and not go build. The others are in
+// Builder.ListFlags.
+type Flags struct {
+	Trimpath bool      // -trimpath
+	P        int       // -p; 0 without it
+	X        io.Writer // -x: where to print the commands; nil without it
+	LinkVars []string  // the variables that -ldflags -X sets, by symbol
+}
+
+// Jobs returns how many programs to run at the same time: that of -p.
+func (f Flags) Jobs() int { return cmp.Or(f.P, runtime.GOMAXPROCS(0)) }
+
+// trace prints a command as go build -x does, as a shell would run it.
+func (f Flags) trace(dir string, env []string, name string, args []string) {
+	if f.X == nil {
+		return
+	}
+	var line []string
+	for _, a := range slices.Concat(env, []string{name}, args) {
+		line = append(line, shellQuote(a))
+	}
+	fmt.Fprintf(f.X, "cd %s\n%s\n", shellQuote(dir), strings.Join(line, " "))
+}
+
+var plainWord = regexp.MustCompile(`^[\w@%+=:,./\\~-]+$`)
+
+func shellQuote(s string) string {
+	if plainWord.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// sourceNames are the names that the compiled code has for its source files,
+// in stack traces and for runtime.Caller. They differ from where the files are
+// with -trimpath, and for files of the user's overlay.
+type sourceNames struct {
+	dir     string            // of the package, as in the names
+	names   map[string]string // by the path of the file with the contents
+	paths   map[string]string // where the user sees that file, by name
+	rewrite string            // the compiler's -trimpath flag; "" if nothing differs
+}
+
+// sourceNames returns the names of the package's Go files, which are what go
+// build gives them.
+func (b *Builder) sourceNames(info *pkgInfo) sourceNames {
+	n := sourceNames{dir: info.dir, names: map[string]string{}, paths: map[string]string{}}
+	if b.Flags.Trimpath {
+		n.dir = info.importPath
+	}
+	for _, f := range info.goFiles {
+		path := filepath.Join(info.dir, f)
+		name := filepath.Join(n.dir, f)
+		actual := FS.Actual(path)
+		n.names[actual], n.paths[filepath.ToSlash(name)] = filepath.ToSlash(name), path
+		if actual != path {
+			n.rewrite += actual + "=>" + name + ";"
+		}
+	}
+	if b.Flags.Trimpath {
+		n.rewrite += info.dir + "=>" + n.dir + ";"
+	}
+	return n
+}
+
+// flags are the compiler's flags for the names.
+func (n sourceNames) flags() []string {
+	if n.rewrite == "" {
+		return nil
+	}
+	return []string{"-trimpath", n.rewrite}
+}
+
+// named returns the contents of files by the names instead of the paths.
+func (n sourceNames) named(sources map[string][]byte) map[string][]byte {
+	out := make(map[string][]byte, len(sources))
+	for path, data := range sources {
+		out[n.names[path]] = data
+	}
+	return out
+}
+
+// located puts the paths of the files in the place of their names in the
+// compiler's messages.
+func (n sourceNames) located(msg string) string {
+	if n.rewrite == "" {
+		return msg
+	}
+	return sourcePos.ReplaceAllStringFunc(msg, func(s string) string {
+		m := sourcePos.FindStringSubmatch(s)
+		if path, ok := n.paths[m[2]]; ok {
+			return m[1] + path + m[3]
+		}
+		return s
+	})
+}
+
+// sourcePos is a position in a source file.
+var sourcePos = regexp.MustCompile(`(?m)(^|\s)([^\s:]+\.go)(:\d+)`)
+
+// goEnv returns settings of the go command.
+func (b *Builder) goEnv(dir string, names ...string) (map[string]string, error) {
+	out, err := b.run(dir, append([]string{"env", "-json"}, names...)...)
+	if err != nil {
+		return nil, err
+	}
+	env := map[string]string{}
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		return nil, fmt.Errorf("build: unexpected go env output %q", out)
+	}
+	return env, nil
+}
+
+// asmDefines are the macros go build defines for assembly files, for the
+// settings that go env reports.
+func asmDefines(env map[string]string) []string {
+	defs := []string{"GOOS_" + env["GOOS"], "GOARCH_" + env["GOARCH"]}
+	switch env["GOARCH"] {
+	case "amd64":
+		defs = append(defs, "GOAMD64_"+env["GOAMD64"])
+	case "arm64":
+		// v8.0 is the only version without these instructions, but can name
+		// them: v8.0,lse.
+		if v := env["GOARM64"]; strings.Contains(v, ",lse") || v != "" && !strings.HasPrefix(v, "v8.0") {
+			defs = append(defs, "GOARM64_LSE")
+		}
+	}
+	var flags []string
+	for _, d := range defs {
+		flags = append(flags, "-D", d)
+	}
+	return flags
+}
+
+// run runs the go command in dir and returns its standard output.
+func (b *Builder) run(dir string, args ...string) (string, error) {
+	b.Flags.trace(dir, b.Env, b.Go, args)
+	return runEnv(dir, b.Env, b.Go, args...)
+}
+
+// existing returns dir, or the nearest folder above it if only the overlay has
+// it: a command cannot run there.
+func existing(dir string) string {
+	for {
+		if _, err := os.Stat(dir); err == nil || dir == filepath.Dir(dir) {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+}
+
+// placeOf returns the folder to run the go command in for the package in dir,
+// and the argument that names the package there.
+func placeOf(dir string) (cwd, arg string) {
+	cwd = existing(dir)
+	rel, err := filepath.Rel(cwd, dir)
+	if err != nil || rel == "." {
+		return dir, "."
+	}
+	return cwd, "./" + filepath.ToSlash(rel)
+}

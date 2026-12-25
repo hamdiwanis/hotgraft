@@ -65,12 +65,13 @@ func TestApplySave(t *testing.T) {
 		return answer
 	})
 	dir, instance := t.TempDir(), ""
+	builder := &build.Builder{Flags: build.Flags{LinkVars: []string{"main.version"}}}
 	pkg := func(name string, d diff.Result, init ...string) edit {
 		obj := filepath.Join(dir, path.Base(name)+".o")
 		if err := os.WriteFile(obj, []byte(name), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		s := &session{pid: pid, instance: &instance, base: obj + ".base"}
+		s := &session{pid: pid, instance: &instance, builder: builder, base: obj + ".base"}
 		return edit{&compiled{s: s, res: &build.Result{PkgPath: name, ImportPath: name, Object: obj}, init: init}, &d}
 	}
 	a, b := pkg("app/a", diff.Result{Changed: []string{"app/a.F", "gen.G[int]"}}), pkg("app/b", diff.Result{Changed: []string{"app/b.Broken", "gen.G[int]"}}, "driver", "known")
@@ -114,6 +115,7 @@ func TestApplySave(t *testing.T) {
 		Archives: []proto.Archive{{Path: obj(added), PkgPath: "app/new"}},
 		Affected: []string{"app/a", "app/b", "main"},
 		Patched:  []string{"app/a.F", "app/b.Broken", "gen.G[int]"},
+		Linked:   builder.Flags.LinkVars,
 	}
 	if len(got) != 2 || !reflect.DeepEqual(got[0], want) || !reflect.DeepEqual(got[1], want) {
 		t.Errorf("requests:\n%+v\nwant twice\n%+v", got, want)
@@ -135,7 +137,7 @@ func TestApplySave(t *testing.T) {
 	if patched, err := apply([]edit{same, more}, nil); err != nil || patched != nil {
 		t.Errorf("without a change: patched %q, %v", patched, err)
 	}
-	if want := (proto.Request{Object: obj(only), PkgPath: "app/only", Init: []string{"driver", "known"}, Patched: []string{"driver.init", "known.init"}, Instance: "x"}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
+	if want := (proto.Request{Object: obj(only), PkgPath: "app/only", Init: []string{"driver", "known"}, Patched: []string{"driver.init", "known.init"}, Linked: builder.Flags.LinkVars, Instance: "x"}); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("requests:\n%+v\nwant\n%+v", got, want)
 	}
 }

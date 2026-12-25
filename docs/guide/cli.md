@@ -11,14 +11,37 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | Flag | Default | Meaning |
 |---|---|---|
 | `-go CMD` | `go` | Go command to build and patch with. Use it to pick a toolchain, e.g. `-go go1.26.12`. |
-| `-tags LIST` | | Build tags, as for `go build`. |
-| `-ldflags FLAGS` | | Extra linker flags, e.g. `-X main.version=dev`. `-s` is overridden (with a warning): patching needs the symbol table. |
-| `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable ([Debugging](debugging.md)). |
+| `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable ([Debugging](debugging.md)). `-gcflags='all=-N -l'` is the same. |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
 | `-on-patch CMD` | | Shell command to run after each save that is live. See [below](#on-patch). |
 | `-json` | | Write [events](#json) to standard output, one JSON object per line. The program's standard output goes to standard error. |
-| `-v` | | Also print per-package timings, new functions, packages loaded for a patch, and code pool use. |
-| `-race` | | Refused, also in `GOFLAGS`: race-instrumented code can't be patched. |
+| `-v` | | Also print per-package timings, new functions, packages loaded for a patch, and code pool use, and the packages that `go build -v` names. |
+| `-tags`, `-ldflags`, `-mod`, ... | | The [flags of `go build`](#build-flags). |
+
+### Build flags
+
+`hgo run` takes the flags of `go build` and `go run`, and reads those in `GOFLAGS`, also if `go env -w` set it. The command line overrides `GOFLAGS`. Each flag has its usual effect, in the first build and in every patch after it, or hgo refuses it and says why. None is ignored.
+
+| Flag | With hgo |
+|---|---|
+| `-C DIR` | hgo changes to `DIR` first; `PKG` and all paths are relative to it. Like `go`, hgo doesn't accept it in `GOFLAGS`. |
+| `-tags`, `-trimpath`, `-installsuffix`, `-modcacherw`, `-pkgdir` | For the build and for patches. With `-trimpath`, patched functions have the short paths in stack traces too. |
+| `-ldflags` | Added to hgo's own. Variables set with `-X` keep their value after a patch; a patch that is the first to use such a variable restarts. `-s` is overridden, with a warning: patching needs the symbol table. Only for the main package, so a pattern other than `all=` is refused. |
+| `-mod`, `-modfile` | As for `go build`. With `-mod=mod`, a save that needs a module `go.mod` lacks adds it and restarts. |
+| `-overlay` | hgo watches the files that the overlay puts in place, instead of those they replace. A change of the overlay file itself restarts. |
+| `-o FILE` | Builds the program to `FILE`, or into the folder `FILE`, and leaves it there. It is the dev build, without the patches made since. |
+| `-buildvcs`, `-v` | For the build. A patch leaves the program's build information as it is. |
+| `-x` | Prints the commands of the build and of every patch. |
+| `-work` | Prints the temporary folders of hgo and of the go command, and keeps them, with the objects of every patch. |
+| `-p N` | Limits the build, and how many packages hgo compiles at once. |
+| `-a` | Compiles everything anew, once: not again for each restart. |
+| `-race`, `-msan`, `-asan`, `-cover`, `-covermode`, `-coverpkg` | Refused: patches would not be instrumented. Mixing instrumented code with plain code gives false reports. |
+| `-gcflags` | `-gcflags='all=-N -l'`, which debuggers ask for, is the same as [`-debug`](debugging.md#debug): it holds for the whole program, also without `all=`. `-l` alone is what hgo does anyway. Others are refused: hgo has to choose the compiler's flags, the same for the program and every patch. |
+| `-asmflags`, `-pgo` | Refused, except `-pgo=off`, which hgo uses anyway. |
+| `-buildmode`, `-linkshared` | Refused, except for the default of the system: hgo can only patch a normal executable. |
+| `-n`, `-exec`, `-toolexec`, `-compiler=gccgo`, `-gccgoflags` | Refused: they replace the build, the compiler or the way the program is started. |
+
+Settings of the go command such as `GOEXPERIMENT`, `GOAMD64` and `GOARM64`, from the environment or `go env -w`, hold for patches too. The program and the command of `-on-patch` get your `GOFLAGS` as it is.
 
 ### Output
 
@@ -66,7 +89,9 @@ Restart reasons:
 | `embedded file changed: F`, `embedded file added: F`, `embedded file removed: F` | A file that a package embeds with `//go:embed` is not the one in the program. See [Embedded files](projects.md#embedded-files). |
 | `assembly changed: pkg` | A `.s` file changed. |
 | `dependency changed: P` | A package outside your module isn't the one the program was built with any more, and the save needs it. |
-| `go.mod changed` | The save imports something that `go.mod` gained since the program was built. |
+| `go.mod changed` | The save imports something that `go.mod` gained since the program was built, or that `-mod=mod` added to it. |
+| `overlay changed: F` | The file given with `-overlay` was edited. |
+| `new variable with a value from -ldflags -X: V` | The save is the first to use a variable that `-X` sets. Only the linker can give it the value. |
 | `method set changed: T ...` | A method makes the type implement an interface, or its removal ends that, or code can look it up by name. The line says which. See [Methods and interfaces](what-patches-live.md#methods-and-interfaces). |
 | `import removed: P` | An `import _` is gone. What the `init` of the package did can't be undone. |
 | `new global set by init: V` | A new global whose value is computed at startup. |
@@ -183,6 +208,8 @@ Unless `PKG` is the main package, hgo patch doesn't know what else is in the pro
 | `-debug` | The program was built with `-gcflags='all=-N -l'`: compile the patch like that too. |
 | `-v` | Print timings and the packages loaded for the patch. |
 
+The build flags in `GOFLAGS` have to be those that the program was built with: hgo patch compiles the package with them, and refuses the ones that [`hgo run` refuses](#build-flags).
+
 A program that uses [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup) is told about these patches too.
 
 Without `-funcs`, hgo patch finds the changed functions by comparing with the object it last patched into that process, which it keeps in its cache folder. The first `hgo patch` into a process therefore needs `-funcs`, and so does the first one after the program replaced itself with `exec`. Without `-funcs`, it refuses a [changed signature](what-patches-live.md#signatures), also if all callers were updated: it doesn't know all the code that the program ran before.
@@ -210,5 +237,5 @@ Prints the version of `hgo`.
 | Path | Contents |
 |---|---|
 | User cache dir`/hotgraft/` | Extracted agent source, per-program build settings and `hgo patch`'s last objects. Safe to delete. Where there is no user cache directory, `hotgraft-cache-<uid>` in the temp directory. |
-| `hotgraft-*` in the temp directory | One per `hgo run` or `hgo patch`: the dev binary, the objects of the running code and of each patch. Removed when hgo exits. |
+| `hotgraft-*` in the temp directory | One per `hgo run` or `hgo patch`: the dev binary, the objects of the running code and of each patch. Removed when hgo exits, unless it runs with `-work`. |
 | `$XDG_RUNTIME_DIR/hotgraft/`, `$TMPDIR/hotgraft-<uid>/` or `%TEMP%\hotgraft\` | One socket per running program, `<pid>.sock`. Private to you. Removed when the program exits; `hgo run` also removes sockets that killed programs left. |

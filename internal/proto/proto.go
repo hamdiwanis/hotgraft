@@ -59,6 +59,10 @@ type Request struct {
 	// registered with reload.OnPatch. PKG.init stands for a package of Init,
 	// and counts only if this request initializes it.
 	Patched []string `json:"patched,omitempty"`
+	// Linked are variables, by symbol, that the linker gives a value to
+	// (-ldflags -X). One that the program does not have needs a restart: a
+	// patch would bring it without that value.
+	Linked []string `json:"linked,omitempty"`
 	// Instance is Response.Instance of the earlier patches, if there were
 	// any. A program that is another one by now refuses the request.
 	Instance string `json:"instance,omitempty"`

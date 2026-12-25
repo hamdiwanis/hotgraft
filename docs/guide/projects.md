@@ -27,15 +27,20 @@ A program with a `vendor` folder is built from it, as `go build` would. `vendor/
 
 A module whose `go.mod` says `go 1.21` keeps Go 1.21's language rules, such as one loop variable per loop instead of one per iteration (Go 1.22). Adding the agent's module (which needs Go 1.25) to such a module would raise its go line and change those rules, so hgo instead writes a `go.work` that uses both modules and points `GOWORK` at it. Your `go.mod` stays as it is, and patches are compiled with the module's own language version.
 
-## Build tags and linker flags
+## Build flags
 
 ```sh
 hgo run -tags dev,sqlite -ldflags "-X main.version=dev" ./cmd/server
 ```
 
-- `-tags` is passed to the build and to every `go list`, so patches are compiled from the same files.
-- `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable. `-s` is overridden with `-s=false`, with a warning: patching needs the symbol table.
-- `-race` is refused, also in `GOFLAGS`: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports. `-msan`, `-asan` and `-cover` in `GOFLAGS` are refused for the same reason. Other settings there, such as `-tags`, `-mod` and `-buildvcs`, apply as usual, except that hgo's own `-ldflags` and `-gcflags` take the place of any there (pass `-ldflags` to hgo instead), and that patched functions have full paths in stack traces also with `-trimpath`.
+hgo takes the flags of `go build`, on its command line and in `GOFLAGS`. Each has its usual effect in the first build and in every patch, or is refused with the reason. The [table](cli.md#build-flags) has them all. What to know about the common ones:
+
+- `-tags` selects the same files for the build and for patches.
+- `-ldflags` are added to hgo's own (`-checklinkname=0`). A value set with `-X` stays set after patches, because patched code uses the program's variable. A variable that no code used before isn't in the program, so the first patch that uses it restarts. `-s` is overridden with `-s=false`, with a warning: patching needs the symbol table.
+- `-trimpath` shortens the paths in stack traces of patched functions as well. Compile errors keep the paths on disk.
+- `-mod` works as with `go build`: without it, or with `-mod=readonly`, a save that imports a module `go.mod` doesn't require is a compile error, and the program keeps running. With `-mod=mod`, hgo has the go command add it to your `go.mod`, and restarts.
+- `-modfile` and `-overlay` are followed too. hgo watches the files that an overlay puts in place.
+- `-race` is refused: patches would not be race-instrumented, and mixing instrumented and plain code gives false reports. `-msan`, `-asan` and `-cover` are refused for the same reason, and `-gcflags`, since hgo needs its own; only `-N -l`, for a debugger, turns on [`-debug`](debugging.md#debug). To run without a flag that is in your `GOFLAGS`, override it: `hgo run -race=false .`, or `GOFLAGS= hgo run .`.
 
 ## Assembly
 

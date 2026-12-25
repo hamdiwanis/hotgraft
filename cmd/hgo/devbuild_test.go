@@ -89,29 +89,6 @@ func TestExtractSource(t *testing.T) {
 	}
 }
 
-func TestCheckGoflags(t *testing.T) {
-	for _, tc := range []struct{ goflags, refused string }{
-		{"", ""},
-		{"-trimpath -mod=mod", ""},
-		{"-race=false", ""},
-		{"-race", "-race"},
-		{"--race=1", "-race"},
-		{"-trimpath '-race'", "-race"},
-		{"-race -race=false", ""},
-		{"-tags=race", ""},
-		{"-asan", "-asan"},
-		{"-cover", "-cover"},
-	} {
-		t.Run(tc.goflags, func(t *testing.T) {
-			t.Setenv("GOFLAGS", tc.goflags)
-			err := checkGoflags("go", t.TempDir())
-			if tc.refused == "" && err != nil || tc.refused != "" && (err == nil || !strings.Contains(err.Error(), tc.refused+",")) {
-				t.Errorf("checkGoflags = %v, want refused: %q", err, tc.refused)
-			}
-		})
-	}
-}
-
 // A program with a profile for the compiler has the same archives as its
 // packages have on their own: a new import must not look like a changed
 // dependency.
@@ -160,38 +137,35 @@ func TestProfile(t *testing.T) {
 func TestVendorDir(t *testing.T) {
 	const module, workspace = "# example.com/x v1.0.0\n## explicit\n", "## workspace\n# example.com/x v1.0.0\n"
 	for _, tc := range []struct {
-		name, goVersion, modulesTxt, goflags string
-		inWork                               bool
-		want                                 bool
+		name, goVersion, modulesTxt, mode string
+		inWork                            bool
+		want                              bool
 	}{
 		{"module", "1.25", module, "", false, true},
 		{"old go line", "1.13", module, "", false, false},
-		{"old go line, asked for", "1.13", module, "-mod=vendor", false, true},
-		{"turned off", "1.25", module, "-mod=mod", false, false},
-		{"among other flags", "1.25", module, "-v --mod=readonly", false, false},
+		{"old go line, asked for", "1.13", module, "vendor", false, true},
+		{"turned off", "1.25", module, "mod", false, false},
+		{"readonly", "1.25", module, "readonly", false, false},
 		{"workspace", "1.25", workspace, "", true, true},
 		{"workspace, vendored for a module", "1.25", module, "", true, false},
 		{"module, vendored for a workspace", "1.25", workspace, "", false, false},
 		{"no folder", "1.25", "", "", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("GOFLAGS", tc.goflags)
-			t.Setenv("GOWORK", "off")
 			dir := t.TempDir()
-			goMod, gowork, want := filepath.Join(dir, "go.mod"), "", ""
+			modDir, gowork, want := dir, "", ""
 			vendor := filepath.Join(dir, "vendor")
 			if tc.inWork {
-				goMod, gowork = filepath.Join(dir, "app", "go.mod"), filepath.Join(dir, "go.work")
+				modDir, gowork = filepath.Join(dir, "app"), filepath.Join(dir, "go.work")
 			}
-			write(t, goMod, "module example.com/app\n\ngo "+tc.goVersion+"\n")
 			if tc.modulesTxt != "" {
 				write(t, filepath.Join(vendor, "modules.txt"), tc.modulesTxt)
 			}
 			if tc.want {
 				want = vendor
 			}
-			if got, err := vendorDir("go", dir, goMod, tc.goVersion, gowork); err != nil || got != want {
-				t.Errorf("got %q, %v, want %q", got, err, want)
+			if got := vendorDir(tc.mode, modDir, tc.goVersion, gowork); got != want {
+				t.Errorf("got %q, want %q", got, want)
 			}
 		})
 	}
