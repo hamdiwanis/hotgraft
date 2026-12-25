@@ -54,7 +54,22 @@ func waitLeft(patience time.Duration) uintptr {
 		if leave.in == 0 || time.Since(t0) >= patience {
 			return leave.in
 		}
-		time.Sleep(min(max(10*took, time.Millisecond), 50*time.Millisecond))
+		pause(min(max(10*took, 100*time.Microsecond), 50*time.Millisecond))
+	}
+}
+
+// pause lets the program run for d. It doesn't sleep at the end: the runtime
+// wakes goroutines whose sleep ends within a millisecond or so together. One
+// that sleeps for a moment between two calls of a function would always wake
+// with this one, and be in the function again when that looks. With one core
+// this happens nearly every time.
+func pause(d time.Duration) {
+	t0 := time.Now()
+	if d > 5*time.Millisecond {
+		time.Sleep(d - 2*time.Millisecond)
+	}
+	for ok := true; ok; ok = time.Since(t0) < d {
+		runtime.Gosched()
 	}
 }
 

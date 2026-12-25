@@ -84,6 +84,37 @@ func TestWaitLeft(t *testing.T) {
 	}
 }
 
+// TestWaitLeftOften: a goroutine is in the function nearly all the time, and
+// sleeps for as long as the timer needs in between. A look that comes after a
+// sleep of its own always finds it there again.
+func TestWaitLeftOften(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	stop, stopped := make(chan bool), make(chan bool)
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				sleeps()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+	for i := range 10 {
+		time.Sleep(3 * time.Millisecond)
+		if WaitLeft([]uintptr{funcAddr(sleeps)}, 500*time.Millisecond) != 0 {
+			t.Errorf("%d: in it all the time", i)
+		}
+	}
+	close(stop)
+	<-stopped
+}
+
+//go:noinline
+func sleeps() { time.Sleep(5 * time.Millisecond) }
+
 // TestWaitLeftNotStarted looks at goroutines that have not run yet: the only
 // thing on their stack is the function made for the go statement.
 func TestWaitLeftNotStarted(t *testing.T) {
