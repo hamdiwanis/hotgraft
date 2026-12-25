@@ -79,7 +79,7 @@ Restart reasons:
 |---|---|
 | `signature changed: F, ...` | A function's or method's parameter, result or receiver types changed, and the rest of the line says how something could still call the old version. See [Signatures](what-patches-live.md#signatures). |
 | `signature changed: F` | A constant in the signature changed (the `n` of `[n]int`). |
-| `type changed: T` | A type's layout changed, or fields were reordered. |
+| `type changed: T` | A type's layout changed, or fields were reordered. A generic type counts if the program may have an instance of it, also if only a constant changed that is the length of an array in it. |
 | `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
 | `constants renumbered: A was 1, which is B now` | A constant of an `iota` block, or of a type like `type Status int`, lost its value to another name, and the program may have stored it. See [Renumbered constants](what-patches-live.md#renumbered-constants). |
 | `global changed type: V` | A package-level variable has another type. |
@@ -285,7 +285,7 @@ Patches a running program once. The program must import `github.com/hamdiwanis/h
 
 A patch can't be the first code to use a large global map in a program built this way: the linker dropped the map, and hgo patch says so. `hgo run` builds its programs so that they keep such maps. It also adds `-d=zerocopy=0` to the `-gcflags`: without that, a function that a patch makes write to a `[]byte` can get the bytes of a string.
 
-Unless `PKG` is the main package, hgo patch doesn't know what else is in the program. It refuses to add or remove an exported method of a type whose [methods can be looked for](what-patches-live.md#methods-and-interfaces), and a function that now [keeps a pointer](what-patches-live.md#pointers-to-the-stack) it only looked at before, since the callers would have to be patched with it. With `-funcs` it checks neither.
+Unless `PKG` is the main package, hgo patch doesn't know what else is in the program. It refuses to add or remove an exported method of a type whose [methods can be looked for](what-patches-live.md#methods-and-interfaces), and a function that now [keeps a pointer](what-patches-live.md#pointers-to-the-stack) it only looked at before, since the callers would have to be patched with it. It takes any generic type of the package for one that the program uses, so it refuses to change its fields. With `-funcs` it checks none of this.
 
 | Flag | Meaning |
 |---|---|

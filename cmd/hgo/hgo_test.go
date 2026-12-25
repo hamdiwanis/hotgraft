@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hamdiwanis/hotgraft/internal/diff"
 )
 
 func TestVersionLess(t *testing.T) {
@@ -113,6 +115,10 @@ func TestMessages(t *testing.T) {
 	}
 	if got := names([]string{"a.A", "a.B", "a.C", "a.D", "a.E", "a.F"}); got != "a.A, a.B, a.C, a.D, +2 more" {
 		t.Errorf("names = %q", got)
+	}
+	wrappers := &diff.Result{Wrappers: []string{"go:struct { main.S }.F", "main.(*S).F"}}
+	if got := new(compiled).names(wrappers); !slices.Equal(got, []string{"main.(*S).F"}) {
+		t.Errorf("names of a patch of wrappers = %q", got)
 	}
 }
 

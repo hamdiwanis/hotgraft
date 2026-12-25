@@ -78,6 +78,8 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - hgo works with programs of a newer Go version than it was built with itself. After an upgrade of Go it could stop with `index out of range` at a patch until it was installed again.
 - Importing another package under the name of the old one (`example.com/api/v1` and then `v2`, both as `api`), or changing what a type alias stands for, restarts if a signature has a type of it. It patched, since the signature reads the same, and the new code took the old values for the new type: a wrong result or a crash. Closures that hold such a value keep their old code.
 - Changing an import that a generic function calls patches the packages that use the function as well.
+- Changing the fields of a generic type that another package uses restarts, like those of any other type. If the packages that use it had no type descriptor of it, the program was patched, and the new code read the values it had with the new layout: another field, or memory after the value. The same goes for types declared in generic functions, for a constant that is the length of an array in such a type, and for a generic type that is deleted and comes back changed. One that nothing in the program uses can still change.
+- Renaming a type parameter of a generic function, or in the receiver of a method, no longer restarts with `signature changed`.
 
 ## v0.5.0 — 2026-12-23
 

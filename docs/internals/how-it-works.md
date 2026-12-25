@@ -77,6 +77,7 @@ The diff also decides when **not** to patch:
 - a changed function or method signature, if something could still call the old version. Signatures are compared on the source, with the names of packages replaced by their import paths. See [Changed signatures](signatures.md);
 - a type alias that stands for something else now;
 - a changed type descriptor, compared with what it points to, so swapping two fields of the same type counts. Its methods are compared on their own, see below;
+- a generic type that is declared differently, if the program may have an instance of it. The packages that use an instance compile it, and one on the stack or in another struct need not have a type descriptor in any object. So hgo compares the declarations in the source, with the constants and aliases they depend on, and does the same with types declared in generic functions. An instance always begins in code that is not generic: if no such code leads to a generic type, directly or through other generic functions and types, there is none and the type can change;
 - types declared inside functions whose number changed: their symbols are named by it (`main.row·2`), and hashes of the names are compiled into type switches;
 - constants of an `iota` block or of one of the package's types, if a value one name had since the program started belongs to another now. They leave no trace in the object, so hgo gets them from the sources, with `go/types`;
 - a global whose type changed, or its initial value if init code computes it;

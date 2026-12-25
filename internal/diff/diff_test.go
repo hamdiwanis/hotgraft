@@ -366,6 +366,10 @@ func TestSignatureAliases(t *testing.T) {
 		{"own uint8", "func F(x byte) {}", "type uint8 string\nfunc F(x uint8) {}", true},
 		{"type parameter", "func F[T int](x interface{}) {}", "func F[any int](x any) {}", true},
 		{"receiver's type parameter", "type T[P int] struct{}\nfunc (T[P]) M(x interface{}) {}", "type T[P int] struct{}\nfunc (T[any]) M(x any) {}", true},
+		{"type parameter renamed", "func F[S []E, E any](s S, e E) {}", "func F[L []T, T any](s L, e T) {}", false},
+		{"receiver's type parameter renamed", "type T[P, Q any] struct{}\nfunc (*T[P, Q]) M(Q) {}", "type T[P, Q any] struct{}\nfunc (*T[_, P]) M(P) {}", false},
+		{"alias's type parameter renamed", "type A[P any] = []P", "type A[Q any] = []Q", false},
+		{"type parameters swapped", "func F[S, T any](s S, t T) {}", "func F[T, S any](s S, t T) {}", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old, err := Signatures(writeFile(t, t.TempDir(), "package p\n"+tc.before))

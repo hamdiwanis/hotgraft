@@ -72,7 +72,11 @@ func patchCmd(args []string) error {
 	}
 	defer c.res.Captures() // uses tmp until it is done
 	d := &diff.Result{Changed: strings.Split(*funcs, ",")}
+	types := c.genericTypes()
 	if *funcs == "" {
+		if why := s.types.changed(types, func(string) string { return c.res.PkgPath }); len(why) > 0 {
+			return needsRestart(why...)
+		}
 		if d, err = s.check(c); err != nil {
 			return err
 		}
@@ -115,6 +119,7 @@ func patchCmd(args []string) error {
 		}
 		return err
 	}
+	s.types.add(types)
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -157,6 +162,8 @@ type session struct {
 	imported   map[string]bool           // the import paths of everything it imports, or did earlier in the process
 	pointers   diff.Pointers             // in its code, or in what was its code earlier in the process
 	behind     map[string]bool           // the variables that earlier code uses which can still run (diff.Result.Behind)
+	generics   *diff.Generics            // the generic types of the running code
+	types      genericTypes              // for hgo patch; hgo run has one for all packages
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -185,6 +192,7 @@ type saved struct {
 	Pointers diff.Pointers
 	Behind   map[string]bool
 	Consts   diff.Constants
+	Types    genericTypes
 }
 
 // save records what the running code was compiled from for the next hgo patch.
@@ -197,7 +205,7 @@ func (s *session) save() error {
 	if s.leaks != nil {
 		leaks = s.leaks()
 	}
-	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind, s.consts})
+	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind, s.consts, s.types})
 	if err != nil {
 		return err
 	}
@@ -218,7 +226,7 @@ func (s *session) load() {
 		}
 		*s.instance = v.Instance
 		s.sigs, s.locals, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Locals, v.Gone, v.Asm, v.Blank, v.Methods
-		s.pointers, s.behind, s.consts = v.Pointers, v.Behind, v.Consts
+		s.pointers, s.behind, s.consts, s.types = v.Pointers, v.Behind, v.Consts, v.Types
 		s.captures = func() diff.Captures { return v.Captures }
 		s.leaks, s.remains = func() diff.Leaks { return v.Leaks }, v.Remains
 	}
@@ -246,6 +254,7 @@ type compiled struct {
 	weaker   bool
 	pointers diff.Pointers
 	consts   diff.Constants
+	generics *diff.Generics
 	began    time.Time
 	// against and deps are what it was compiled against: runner.against, and
 	// the objects of the program's own packages it imports, by import path.
@@ -279,6 +288,9 @@ func (s *session) compile(ctx context.Context, outDir string, overrides map[stri
 	}
 	if err == nil {
 		c.consts, err = constantsIn(res)
+	}
+	if err == nil {
+		c.generics, err = diff.ReadGenerics(res.Files)
 	}
 	if err == nil {
 		err = c.findInit()
@@ -350,7 +362,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	}
 	s.importPath, s.pkgPath, s.imports, s.api = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api
 	s.captures, s.leaks = c.res.Captures, c.res.Leaks
-	s.asm, s.added, s.blank = c.res.Asm, false, c.blank
+	s.asm, s.added, s.blank, s.generics = c.res.Asm, false, c.blank, c.generics
 	s.debugInfo.changed(s.pkgPath, s.base)
 	s.sources, s.archives = c.res.Sources, c.res.Archives
 	if s.sigs == nil {
@@ -611,6 +623,11 @@ func (c *compiled) names(d *diff.Result) []string {
 		return d.Changed
 	}
 	if len(d.Wrappers) > 0 {
+		// Those of unnamed types ("go:struct { main.S }.F") say little.
+		named := slices.DeleteFunc(slices.Clone(d.Wrappers), func(name string) bool { return strings.HasPrefix(name, "go:") })
+		if len(named) > 0 {
+			return named
+		}
 		return d.Wrappers
 	}
 	var names []string

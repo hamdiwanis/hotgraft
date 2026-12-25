@@ -373,6 +373,7 @@ func (r *runner) patch(dirs []string) {
 		return // keep r.pending: try again with the next save
 	}
 	r.methods = methods
+	r.types.add(w.types)
 	clear(r.pending)
 	var old []string
 	for _, e := range edits {
@@ -423,6 +424,7 @@ type work struct {
 	// the functions that must not be running then (escapes).
 	replaced *diff.Replaced
 	left     map[string]string
+	types    genericTypes // of the program with the new code
 }
 
 // compile compiles the packages in r.pending and those that depend on them,
@@ -533,6 +535,10 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	}
 
 	all := slices.DeleteFunc(slices.Clone(now), func(c *compiled) bool { return c == nil })
+	w.types = r.genericTypes(all)
+	if why := r.types.changed(w.types, r.pkgPath); len(why) > 0 {
+		return nil, needsRestart(why...)
+	}
 	if w.replaced, err = r.signatures.replace(r.sessions, all); err != nil {
 		return nil, err
 	}
@@ -969,6 +975,7 @@ type runner struct {
 	sessions        map[string]*session // by package directory
 	methods         methodSets          // changed since the program started
 	signatures      signatures
+	types           genericTypes
 	pending         map[string]bool // changed packages not patched yet
 	added           int             // how many packages add added
 	agent           map[string]bool // the agent's packages, if the go command counts them as the program's
@@ -1421,7 +1428,7 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 			base: filepath.Join(r.tmp, fmt.Sprintf("base-%d.o", i))}
 	}
 	overrides := map[string]string{}
-	return inOrder(context.Background(), r.builder.Flags.Jobs(), r.order(), r.dependencies(), nil, func(d string) (task, error) {
+	err = inOrder(context.Background(), r.builder.Flags.Jobs(), r.order(), r.dependencies(), nil, func(d string) (task, error) {
 		if len(r.sigs) > 0 {
 			return nil, interrupted{<-r.sigs}
 		}
@@ -1432,6 +1439,10 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 			overrides[s.importPath] = s.base
 		}
 	})
+	if err == nil {
+		r.types = r.genericTypes(nil)
+	}
+	return err
 }
 
 // stop handles a signal for hgo: the program gets it too and hgo waits for

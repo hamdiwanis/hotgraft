@@ -745,10 +745,15 @@ func Signatures(files []string) (map[string]string, error) {
 	fset := token.NewFileSet()
 	out := map[string]string{}
 	var own map[string]bool // names that are not the language's in this function
+	params := map[*ast.Object]int{}
 	expr := func(e ast.Expr) string {
 		ast.Inspect(e, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok && builtinTypes[id.Name] != "" && !own[id.Name] {
-				id.Name = builtinTypes[id.Name]
+			if id, ok := n.(*ast.Ident); ok {
+				if i, ok := params[id.Obj]; ok {
+					id.Name = fmt.Sprint("$", i) // whatever it is called
+				} else if builtinTypes[id.Name] != "" && !own[id.Name] {
+					id.Name = builtinTypes[id.Name]
+				}
 			}
 			return true
 		})
@@ -777,6 +782,7 @@ func Signatures(files []string) (map[string]string, error) {
 		}
 		qualify(af)
 		parsed = append(parsed, af)
+		numberTypeParams(af, params)
 		for _, d := range af.Decls {
 			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.TYPE {
 				for _, sp := range gd.Specs {

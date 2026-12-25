@@ -59,6 +59,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestClosures` | Closures made at startup run their new code, also after others were put before them or removed, or keep the old if they capture other variables. |
 | `TestRenumberedConstants` | A new name in the middle of an `iota` block restarts, and so does removing one there or putting one back with another number. What the program stores keeps its name. One at the end patches live. |
 | `TestGenerics` | A generic function used by another package patches there; one that needs to know more about its type parameters restarts. |
+| `TestGenericTypes` | Generic types whose layout changes while other packages have values of them, directly, in other generic types, or from before the type was deleted and put back: each restarts. One that nothing uses can change. |
 | `TestLargeMap` | A change in a large map literal restarts. |
 | `TestLeftOutVar` | The first use of a variable that the linker left out patches, and restarts if startup code computes a part of what it points to. |
 | `TestLinkname`, `TestLinknameInit` | The first use of functions that the runtime has under the name of another package, such as `signal.Notify`, and that the `init` of such a package runs. |
