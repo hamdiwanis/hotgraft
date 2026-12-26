@@ -7,25 +7,37 @@ import (
 )
 
 // makeThunk returns a thunk for the function at entry (see reroute.go), to be
-// placed at at, and the jump to it that replaces the code at from, in the
-// function's stub. The thunk has the first moved bytes of the function; moved
-// is 0 if there is no thunk that has n or more.
+// placed at at, and what replaces the code at from, in the function's stub. The
+// thunk has the first moved bytes of the function; moved is 0 if there is no
+// thunk that has n or more.
 //
-// The stub's own jump is often the 2-byte form, too short to reach the thunk.
-// The new one then also takes the padding after the function, if there is
-// enough: functions start at multiples of 32, so there is nine times in ten.
-// The loader leaves enough after all functions of a patch.
+// A goroutine that is stopped in the stub goes on behind the stub's CALL. The
+// jump there is often the 2-byte form, too short to reach the thunk, and there
+// may be nothing behind it that a longer one could use. But the CALL has just
+// the 5 bytes. So the jump to the thunk takes its place, and the one behind it
+// leads there:
+//
+//	CALL runtime.morestack_noctxt      JMP thunk
+//	JMP  entry                         JMP -2(PC)
+//
+// Until the entry is redirected, a goroutine without enough stack comes to the
+// stub too, and has to get to runtime.morestack. The thunk checks the stack
+// itself, as the entry does, and does the CALL's work then: the return address
+// is still the one in the stub, which the runtime knows.
 func makeThunk(entry uintptr, o *original, n int, at uintptr) (thunk []byte, from uintptr, jump []byte, moved int) {
-	const size = 5 // JMP rel32
+	const size = 5 // JMP rel32, CALL rel32
 	none := func() ([]byte, uintptr, []byte, int) { return nil, 0, nil, 0 }
-	from = o.stub.lo
-	for at := o.stub.hi - entry; at < from+size-entry; at++ {
-		if at >= uintptr(len(o.code)) || o.code[at] != 0xCC {
-			return none()
-		}
+	from = o.stub.lo - size
+	call := o.code[from-entry:][:size]
+	more := o.stub.lo + uintptr(int32(binary.LittleEndian.Uint32(call[1:])))
+	// Without reloads there is nothing to spill before the call.
+	if call[0] != 0xE8 || !onlyNOPs(o.code[o.stub.start-entry:from-entry]) {
+		return none()
 	}
-	// The first instructions, as many as the redirect touches.
-	for moved < n {
+	// The first instructions: those that the redirect touches, and all of the
+	// check, or a branch behind it would lead back to the thunk forever.
+	var checks []int // the ends of the branches to the stub, in thunk
+	for last := false; moved < n || !last; {
 		inst, err := x86asm.Decode(o.code[moved:], 64)
 		if err != nil {
 			return none()
@@ -43,12 +55,12 @@ func makeThunk(entry uintptr, o *original, n int, at uintptr) (thunk []byte, fro
 			default:
 				return none()
 			}
-			to := int64(entry) + int64(moved) + int64(rel)
-			off := to - (int64(at) + int64(len(thunk)) + 6)
-			if off != int64(int32(off)) {
+			if entry+uintptr(moved)+uintptr(rel) != o.stub.start {
 				return none()
 			}
-			thunk = binary.LittleEndian.AppendUint32(append(thunk, 0x0F, 0x80|cc), uint32(int32(off)))
+			thunk = append(thunk, 0x0F, 0x80|cc, 0, 0, 0, 0)
+			checks = append(checks, len(thunk))
+			last = cc == 6 // JLS. A huge frame has a JCS before it.
 			continue
 		}
 		if !movable(inst) {
@@ -56,12 +68,38 @@ func makeThunk(entry uintptr, o *original, n int, at uintptr) (thunk []byte, fro
 		}
 		thunk = append(thunk, b...)
 	}
-	back := jumpTo(at+uintptr(len(thunk)), entry+uintptr(moved))
-	jump = jumpTo(from, at)
-	if len(back) != size || len(jump) != size {
+	add := func(to uintptr) bool {
+		jmp := jumpTo(at+uintptr(len(thunk)), to)
+		thunk = append(thunk, jmp...)
+		return len(jmp) == size
+	}
+	if !add(entry + uintptr(moved)) {
 		return none()
 	}
-	return append(thunk, back...), from, jump, moved
+	for _, end := range checks {
+		binary.LittleEndian.PutUint32(thunk[end-4:], uint32(len(thunk)-end))
+	}
+	thunk = append(thunk, 0xFF, 0x35, size, 0, 0, 0) // PUSHQ size(PC), the address behind the jump
+	if !add(more) {
+		return none()
+	}
+	thunk = binary.LittleEndian.AppendUint64(thunk, uint64(o.stub.lo))
+	if jump = jumpTo(from, at); len(jump) != size {
+		return none()
+	}
+	return thunk, from, append(jump, 0xEB, 0xF9), moved // JMP to from
+}
+
+// onlyNOPs reports whether b has no instructions but NOPs.
+func onlyNOPs(b []byte) bool {
+	for len(b) > 0 {
+		inst, err := x86asm.Decode(b, 64)
+		if err != nil || inst.Op != x86asm.NOP {
+			return false
+		}
+		b = b[inst.Len:]
+	}
+	return true
 }
 
 // movable reports whether an instruction does the same at another address.

@@ -590,6 +590,25 @@ func TestApplyBusy(t *testing.T) {
 	}
 }
 
+// The jump in a small function that was loaded has INT3 where an instruction
+// started, like that in one of the program itself (trampoline/hide_amd64.go).
+func TestApplySmall(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("the jump is one instruction")
+	}
+	const name = progPkg + ".(*Box).Get"
+	n := len(loadedFuncs[name])
+	patch(t, "(*Box).Get", "return b.n }", "return b.n /* the same: MOVQ (AX), AX and RET */ }")
+	apply(t, request(t, "(*Box).Get", "return b.n }", "return b.n + 1 }"))
+	if r := testprog.NewBox(40).Get(); r != 41 {
+		t.Errorf("got %d, want 41", r)
+	}
+	b := unsafe.Slice((*byte)(unsafe.Pointer(loadedFuncs[name][n])), 8)
+	if jmp, ret := b[0], b[3]; jmp != 0xE9 || ret != 0xCC {
+		t.Errorf("% x in the first patch, want a jump with cc where the RET was", b)
+	}
+}
+
 // stops is how often the world was stopped so far, but not for the garbage
 // collector.
 func stops() (n uint64) {

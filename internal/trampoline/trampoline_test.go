@@ -220,6 +220,13 @@ func newAll(a *state, b int, f float64, s string) int {
 }
 
 //go:noinline
+func oldFrame(a *state, b int, f float64, s string) int {
+	var buf [300]byte
+	buf[work()] = 1
+	return work() + int(buf[1])
+}
+
+//go:noinline
 func newBigFrame(a *state, b int, f float64, s string) int {
 	var buf [6000]byte
 	buf[work()] = 1
@@ -239,10 +246,21 @@ func TestRedirectBusy(t *testing.T) {
 		reroutes bool
 	}{
 		{"no reloads", oldNone, newAll, true},
+		{"frame", oldFrame, newAll, true},
 		{"big frame", oldBigFrame, newBigFrame, true},
 		{"all reloads", oldOne, newAll, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			from := funcAddr(tc.from)
+			o := originalOf(from)
+			if !o.hasStub {
+				t.Fatalf("no stub found: %+v", o)
+			}
+			// As if another function began right behind this one.
+			defer func(b []byte) { o.code = b }(o.code)
+			o.code = o.code[: o.stub.hi-from : o.stub.hi-from]
+			end := o.stub.hi
+			behind := string(code(end, 8))
 			var stop atomic.Bool
 			var bad, calls atomic.Int64
 			var wg sync.WaitGroup
@@ -277,14 +295,10 @@ func TestRedirectBusy(t *testing.T) {
 					t.Fatalf("cycle %d: got %d, want %d or %d", i, r, old, all)
 				}
 			}
-			o := originals[funcAddr(tc.from)]
-			if o == nil || !o.hasStub {
-				t.Fatalf("no stub found: %+v", o)
+			if string(code(end, 8)) != behind {
+				t.Error("the code behind the function changed")
 			}
 			if rerouted := o.moved > 0; rerouted != tc.reroutes {
-				if tc.reroutes && runtime.GOARCH == "amd64" {
-					t.Skip("no room for the jump after this function")
-				}
 				t.Errorf("rerouted: %v, want %v", rerouted, tc.reroutes)
 			}
 			// The changed stub must still grow the stack.
@@ -334,7 +348,7 @@ func TestRedirectTwice(t *testing.T) {
 	if _, err := Redirect(twice, twice3); err != nil {
 		t.Fatal(err)
 	}
-	if o.moved == 0 && runtime.GOARCH == "arm64" {
+	if o.moved == 0 {
 		t.Error("the stub was not rerouted")
 	}
 	if r := twice(st, 5); r != 47 {
@@ -373,7 +387,7 @@ func TestRedirectAll(t *testing.T) {
 	// goroutine waits.
 	mu.Lock()
 	o := originalOf(js[1].From)
-	saved := *o
+	saved, had, moved := o.stub, o.hasStub, o.moved
 	o.stub, o.hasStub, o.moved = stub{lo: funcAddr(park), hi: funcAddr(park), reloads: []string{"none"}}, true, 0
 	for inFunc(o.stub.lo, o.stub.hi+1) {
 		o.stub.hi++
@@ -391,7 +405,7 @@ func TestRedirectAll(t *testing.T) {
 		t.Errorf("after the failure: %v, want %v", r, old)
 	}
 	mu.Lock()
-	*o = saved
+	o.stub, o.hasStub, o.moved = saved, had, moved
 	mu.Unlock()
 
 	for _, bad := range []Jump{{js[0].From, js[1].From}, {js[1].From + 1, js[1].To}, {0, js[1].To}} {

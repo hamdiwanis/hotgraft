@@ -243,17 +243,12 @@ func (linker *Linker) addSymbol(name string, symPtr map[string]uintptr) (symbol 
 		linker.Code = append(linker.Code, objsym.Data...)
 		if isX86_64(linker.Arch.Name) {
 			obj.MarkReloc(objsym.Data, objsym.Reloc, symbol.Offset, linker.Arch.Name)
-			// hotgraft: INT3s, which the Go linker fills up with too. They are
-			// room for a longer jump at the function's end, without which the
-			// next patch may not get at a function that is called all the time
-			// (internal/trampoline/reroute_amd64.go).
-			linker.Code = append(linker.Code, 0xCC, 0xCC, 0xCC)
 		}
 		expandFunc(linker, objsym, symbol)
 		if len(linker.Code)-symbol.Offset < minfunc {
-			linker.Code = append(linker.Code, createArchNops(linker.Arch, minfunc-(len(linker.Code)-symbol.Offset))...)
+			linker.Code = append(linker.Code, createPadding(linker.Arch, minfunc-(len(linker.Code)-symbol.Offset))...)
 		}
-		bytearrayAlignNops(linker.Arch, &linker.Code, funcalign.GetFuncAlign(linker.Arch))
+		bytearrayAlignCode(linker.Arch, &linker.Code, funcalign.GetFuncAlign(linker.Arch))
 		symbol.Func = &obj.Func{}
 		if err := linker.readFuncData(linker.ObjSymbolMap[name], symPtr); err != nil {
 			return nil, err

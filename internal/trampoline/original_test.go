@@ -221,8 +221,7 @@ func TestRedirectAllBreakpointLate(t *testing.T) {
 	readProgram(t)
 	a, b, to := funcAddr(broken), funcAddr(broken3), funcAddr(broken2)
 	o := originalOf(b)
-	saved := *o
-	defer func() { *o = saved }()
+	defer func(s stub, has bool) { o.stub, o.hasStub = s, has }(o.stub, o.hasStub)
 	o.stub, o.hasStub = stub{lo: funcAddr(park), hi: funcEnd(funcAddr(park)) - 1, reloads: []string{"none"}}, true
 	ch := make(chan bool)
 	go park(ch)

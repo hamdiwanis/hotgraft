@@ -192,3 +192,6 @@ Go 1.28 release candidate.
   types and itabs that a value refers to.
 - `link/ld.go`: a module may have data only. `buildModule` indexed an empty
   table of functions.
+- `link/ld.go`, `link/utils.go`: on amd64 the space behind a function is filled
+  with INT3, as the Go linker does, and not with NOPs. `internal/trampoline`
+  tells it from the function's instructions by that.

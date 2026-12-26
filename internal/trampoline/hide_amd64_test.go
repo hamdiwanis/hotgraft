@@ -215,6 +215,15 @@ func TestRedirectHidden(t *testing.T) {
 		}
 		return ps
 	}
+	used := func() (n int) {
+		for _, l := range landings {
+			if l != nil {
+				n += len(l.used)
+			}
+		}
+		return n
+	}
+	others := used()
 	var ps [][]*Patch
 	for i := range 20 { // more than there are addresses for some
 		to := 1 + i%2
@@ -232,14 +241,8 @@ func TestRedirectHidden(t *testing.T) {
 			t.Fatalf("after clearing them: %v, want %v", got, want[to])
 		}
 	}
-	used := 0
-	for _, l := range landings {
-		if l != nil {
-			used += len(l.used)
-		}
-	}
-	if used > 2*len(smalls)+2 { // other tests can have a few
-		t.Errorf("%d thunks", used)
+	if n := used() - others; n > 2*len(smalls) {
+		t.Errorf("%d thunks for %d functions", n, len(smalls))
 	}
 	last := ps[len(ps)-1]
 	for _, p := range last {
