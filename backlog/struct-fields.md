@@ -14,7 +14,7 @@ Those libraries keep what they found out about a type, by its `reflect.Type`. Th
 **Steps, most useful first**
 - [ ] Caches: empty that of `encoding/gob` and those of common libraries, and add a hook to `reload` with which a program or library empties its own. It has to run before the search for old values; `reload.OnPatch` runs after the patch.
 - [ ] Memory outside the Go heap: the search doesn't look at C memory or `mmap`, so an old value there could be missed, and new code would read it with the wrong layout. Found by reading the code, not tried. Restart if code that uses the type also uses `unsafe` or cgo.
-- [ ] Documentation: `docs/guide/what-patches-live.md` says that all of the standard library sees the new fields, but `encoding/gob` restarts. It should also say what common libraries do. `docs/guide/hgo-test.md` doesn't mention the flag.
+- [ ] Documentation: `docs/guide/hgo-test.md` doesn't mention the flag.
 
 **Later, if people use the flag**
 - [ ] Generic types, and values too small to find
