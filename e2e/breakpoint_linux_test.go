@@ -28,7 +28,9 @@ func init() {
 		if err := syscall.Mprotect(page, syscall.PROT_READ|syscall.PROT_WRITE|syscall.PROT_EXEC); err != nil {
 			panic(err)
 		}
-		page[at&4095] = 0xCC
+		for i := range uintptr(16) { // with -debug, the jump goes further in
+			page[at&4095+i] = 0xCC
+		}
 	})
 }
 `),
