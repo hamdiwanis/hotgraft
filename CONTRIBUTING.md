@@ -29,7 +29,7 @@ go build -o bin/hgo ./cmd/hgo
 ## Running tests
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/mmap ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e
 ```

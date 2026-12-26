@@ -110,11 +110,3 @@ Two more things can happen, on every system:
 An editor that reads the [events](cli.md#json) of `hgo run -json` gets `waiting_for_debugger` for the first and `refused` for the second. The command of `-on-patch` runs for neither, only when the save is live.
 
 [How it works](../internals/how-it-works.md#breakpoints) has the reasons.
-
-## Functions without a frame
-
-One case is not safe, on amd64 only. A function that is small, calls nothing and keeps nothing on the stack has no stack frame. If it is patched already, and you **then** set a breakpoint on its second line or a later one, the breakpoint can fall inside the jump. The next call of the function crashes the program, and hotgraft can't see it coming: the debugger writes to the program behind its back.
-
-- Use `-debug`. Without optimizations nearly every function has a frame.
-- Or set the breakpoint in the function that calls it. Without `-debug`, the debugger wouldn't stop in the patched one anyway.
-- Or set it before you edit the function. hgo then refuses the patch instead.

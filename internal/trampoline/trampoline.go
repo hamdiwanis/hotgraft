@@ -17,6 +17,7 @@ type Patch struct {
 	from, to uintptr
 	at       uintptr // where the jump is, in from
 	orig     []byte
+	thunk    pages // that the jump before it led to
 	mode     string
 }
 
@@ -45,8 +46,8 @@ func check(from, to uintptr) error {
 	}
 	o := originalOf(from)
 	n := len(jumpTo(from, to))
-	if o.undo != nil {
-		n = len(jumpTo(from, from)) // to a thunk nearby
+	if o.undo != nil || o.hide.mask != 0 {
+		n = int(o.hide.size()) // to a thunk nearby
 	}
 	if n == 0 {
 		return ErrTooFar
@@ -114,7 +115,7 @@ func redirectAll(js []Jump, vs []Value, writeAll func(ws []*write) (string, erro
 	var ws []*write
 	var olds []*original
 	var stubs []*stubWrite
-	var frames []*write // the thunks of jumps behind a frame (frame_amd64.go)
+	var frames []*write // the thunks of jumps behind a frame (frame_amd64.go), and of hidden ones
 	type frame struct {
 		undo string
 		to   uintptr
@@ -130,8 +131,21 @@ func redirectAll(js []Jump, vs []Value, writeAll func(ws []*write) (string, erro
 			continue
 		}
 		o := originalOf(j.From)
-		at, to := j.From+uintptr(o.at), j.To
-		if o.undo != nil {
+		at, to, hide := j.From+uintptr(o.at), j.To, o.hide
+		var thunk pages
+		if hide.mask != 0 {
+			if thunk = o.land(at, len(o.undo)+int(hiding{}.size())); thunk.size == 0 {
+				hide = hiding{} // no room: only a breakpoint is a danger then
+			}
+		}
+		if thunk.size != 0 {
+			w := &write{addr: thunk.start, b: append(append([]byte(nil), o.undo...), jumpTo(thunk.start+uintptr(len(o.undo)), j.To)...)}
+			if len(w.b) > int(thunk.size) {
+				return fail(j.From, errors.New("trampoline: the thunk is too far away"))
+			}
+			frames = append(frames, w)
+			to = thunk.start
+		} else if o.undo != nil {
 			f := frame{string(o.undo), j.To}
 			if thunkOf[f] == 0 {
 				space, err := thunkSpace()
@@ -144,8 +158,8 @@ func redirectAll(js []Jump, vs []Value, writeAll func(ws []*write) (string, erro
 			}
 			to = thunkOf[f]
 		}
-		jmp := jumpTo(at, to)
-		if o.undo != nil && len(jmp) != len(jumpTo(at, at)) {
+		jmp := hide.jump(at, to)
+		if to != j.To && len(jmp) != int(hide.size()) {
 			return fail(j.From, errors.New("trampoline: the thunk is too far away"))
 		}
 		if o.moved > 0 && len(jmp) > o.moved {
@@ -161,7 +175,7 @@ func redirectAll(js []Jump, vs []Value, writeAll func(ws []*write) (string, erro
 				stubs = append(stubs, r)
 			}
 		}
-		p := &Patch{from: j.From, to: j.To, at: at, orig: append([]byte(nil), now...)}
+		p := &Patch{from: j.From, to: j.To, at: at, orig: append([]byte(nil), now...), thunk: thunk}
 		ps[i], byFrom[j.From] = p, p
 		fs, ws, olds = append(fs, p), append(ws, w), append(olds, o)
 	}
@@ -194,8 +208,9 @@ func redirectAll(js []Jump, vs []Value, writeAll func(ws []*write) (string, erro
 		}
 		return fail(fs[at].from, err)
 	}
-	for _, p := range fs {
+	for i, p := range fs {
 		p.mode = mode
+		p.thunk, olds[i].thunk = olds[i].thunk, p.thunk
 	}
 	return ps, nil
 }
@@ -204,7 +219,11 @@ func redirectAll(js []Jump, vs []Value, writeAll func(ws []*write) (string, erro
 func (p *Patch) Undo() error {
 	mu.Lock()
 	defer mu.Unlock()
-	return undo([]*Patch{p})
+	err := undo([]*Patch{p})
+	if err == nil {
+		originalOf(p.from).thunk = p.thunk
+	}
+	return err
 }
 
 func undo(ps []*Patch) error {
