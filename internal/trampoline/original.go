@@ -29,10 +29,19 @@ type original struct {
 	head    []byte // its first bytes as they are now, but for breakpoints
 	stub    stub
 	hasStub bool
-	moved   int    // the stub ends in a thunk with this many bytes of the prologue
-	loop    int    // without a stub: where the function's first loop starts (findLoop)
-	at      int    // the jump goes to this offset
-	undo    []byte // instructions that undo those before it; nil at the entry
+	moved   int // the stub ends in a thunk with this many bytes of the prologue
+	loop    int // without a stub: where the function's first loop starts (findLoop)
+	place
+
+	thunk  pages   // that the hidden jump leads to, if there is one now
+	thunks []pages // the function's space for thunks: that one and others
+}
+
+// place is where in a function the jump goes, and how.
+type place struct {
+	at   int    // the jump's offset
+	undo []byte // instructions that undo those before it; nil at the entry
+	hide hiding // of breakpoints that a debugger sets in it later
 }
 
 var originals = map[uintptr]*original{}
@@ -59,7 +68,7 @@ func newOriginal(entry uintptr) *original {
 	o.head = append(o.head, o.code[:min(n, maxPrologue)]...)
 	if o.stub, o.hasStub = findStub(entry, o.code); !o.hasStub {
 		o.loop = findLoop(o.code)
-		o.at, o.undo = pastFrame(o.code)
+		o.place = placeOf(o.code)
 	}
 	return o
 }
@@ -102,7 +111,7 @@ func Breakpoint(from uintptr) bool {
 	}
 	o := originalOf(from)
 	old := o.head[o.at:]
-	near := min(len(jumpTo(from, from)), len(old))
+	near := min(int(o.hide.size()), len(old))
 	return look(from+uintptr(o.at), old[:near]) == breakpoint
 }
 

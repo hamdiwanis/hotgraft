@@ -283,3 +283,142 @@ func TestDebugger(t *testing.T) {
 		t.Errorf("events:\n got %q\nwant %q", events, want)
 	}
 }
+
+// TestDebugSmall sets breakpoints in small functions without a frame after they
+// were patched, on each instruction that the jump to the new code covers. The
+// program must not notice. Delve writes the breakpoints without the program
+// knowing, so nothing could refuse them.
+func TestDebugSmall(t *testing.T) {
+	if _, err := exec.LookPath("dlv"); err != nil {
+		t.Skip("needs dlv (github.com/go-delve/delve)")
+	}
+	const app = `package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"reflect"
+)
+
+type pair struct{ a, b int }
+
+//go:noinline
+func sum(a, b int) int {
+	a += b
+	b ^= a
+	return a*b + 1
+}
+
+//go:noinline
+func (p *pair) swap() int {
+	p.a, p.b = p.b, p.a
+	return p.a - 1
+}
+
+//go:noinline
+func is(n uint8) bool {
+	return n&3 == 1
+}
+
+//go:noinline
+func count(s []int) (n int) {
+	for range s {
+		n += 1
+	}
+	return n
+}
+
+//go:noinline
+func none() (int, int) { return 0, 1 }
+
+func handle(w http.ResponseWriter, r *http.Request) {
+	x, y := none()
+	fmt.Fprintln(w, sum(2, 3), (&pair{4, 5}).swap(), is(5), count(make([]int, 3)), x, y)
+}
+
+func addrs(w http.ResponseWriter, r *http.Request) {
+	for _, f := range []any{sum, (*pair).swap, is, count, none} {
+		fmt.Fprintln(w, reflect.ValueOf(f).Pointer())
+	}
+}
+
+func main() {
+	http.HandleFunc("/", handle)
+	http.HandleFunc("/addrs", addrs)
+	http.ListenAndServe(os.Args[1], nil)
+}
+`
+	s := startOne(t, map[string]string{"main.go": app})
+	var old []uint64 // before any patch
+	for _, f := range strings.Fields(s.Body("/addrs")) {
+		n, err := strconv.ParseUint(f, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old = append(old, n)
+	}
+	pid, err := strconv.Atoi(pidRE.FindStringSubmatch(s.Log())[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := attach(t, pid)
+	var at []uint64
+	for _, f := range old {
+		var reply struct {
+			Disassemble []struct{ Loc struct{ PC uint64 } }
+		}
+		d.call("Disassemble", map[string]any{"StartPC": f, "EndPC": f + 9}, &reply)
+		for _, in := range reply.Disassemble {
+			if in.Loc.PC > f && in.Loc.PC < f+8 {
+				at = append(at, in.Loc.PC)
+			}
+		}
+	}
+	if len(at) < 5 {
+		t.Fatalf("only %d instructions", len(at))
+	}
+	src := app
+	for i, edits := range [][]string{
+		{"b + 1", "b + 2", "p.a - 1", "p.a - 2", "== 1", "== 2", "n += 1", "n += 2", "0, 1 }", "0, 2 }"},
+		{"b + 2", "b + 3", "p.a - 2", "p.a - 3", "== 2", "== 3", "n += 2", "n += 3", "0, 2 }", "0, 3 }"},
+	} {
+		want := []string{"32 3 false 6 0 2", "33 2 false 9 0 3"}[i]
+		src = strings.NewReplacer(edits...).Replace(src)
+		d.cont()
+		if i == 0 {
+			step(t, s, "patch", map[string]string{"main.go": src}, Patched, want)
+		} else {
+			step(t, s, "patch them again, with the breakpoints", map[string]string{"main.go": src}, Patched, want)
+		}
+		if i == 1 {
+			break
+		}
+		d.halt()
+		var ids []int
+		for _, pc := range at {
+			ids = append(ids, d.set(delveBreakpoint{Addr: pc}))
+		}
+		d.cont()
+		if got := s.Body("/"); got != want+"\n" {
+			t.Fatalf("with breakpoints: %q, want %q", got, want)
+		}
+		d.halt()
+		for _, id := range ids {
+			d.clear(id)
+		}
+		d.cont()
+		if got := s.Body("/"); got != want+"\n" {
+			t.Fatalf("after clearing them: %q, want %q", got, want)
+		}
+		d.halt()
+		for _, pc := range at {
+			d.set(delveBreakpoint{Addr: pc})
+		}
+	}
+	d.halt()
+	d.call("Detach", map[string]any{"Kill": false}, &struct{}{}) // clears them
+	if got := s.Body("/"); got != "33 2 false 9 0 3\n" {
+		t.Fatalf("after detaching: %q", got)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"unsafe"
@@ -36,34 +37,46 @@ const (
 
 var codePool [poolSize + poolSlack]byte
 
-// poolAlign is the unit pool pages are carved in: the system page size, at
+// PoolAlign is the unit pool pages are carved in: the system page size, at
 // least 16 KiB.
-var poolAlign = uintptr(max(16<<10, os.Getpagesize()))
+var PoolAlign = uintptr(max(16<<10, os.Getpagesize()))
 
 var pool struct {
 	once            sync.Once
 	err             error
 	base, next, end uintptr
-	limit           uintptr // usable bytes: poolSize, or less with HOTGRAFT_POOL_LIMIT (for tests)
+	limit           uintptr   // usable bytes: poolSize, or less with HOTGRAFT_POOL_LIMIT (for tests)
+	taken           []uintptr // pages that PoolPage gave away, sorted
 }
 
-func poolAlloc(size int) ([]byte, error) {
+func openPool() error {
 	pool.once.Do(func() {
 		start := uintptr(unsafe.Pointer(&codePool[0]))
-		pool.base = (start + poolAlign - 1) &^ (poolAlign - 1)
-		pool.end = (start + uintptr(len(codePool))) &^ (poolAlign - 1)
+		pool.base = (start + PoolAlign - 1) &^ (PoolAlign - 1)
+		pool.end = (start + uintptr(len(codePool))) &^ (PoolAlign - 1)
 		pool.end = min(pool.end, pool.base+poolSize)
 		pool.next = pool.base
 		pool.limit = pool.end - pool.base
 		if n, err := strconv.Atoi(os.Getenv("HOTGRAFT_POOL_LIMIT")); err == nil && n > 0 && uintptr(n) < pool.limit {
 			pool.limit = uintptr(n)
 		}
-		pool.err = replacePool(pool.base, pool.end-pool.base)
+		if pool.err = replacePool(pool.base, pool.end-pool.base); pool.err != nil {
+			pool.err = fmt.Errorf("mmap: code pool: %w", pool.err)
+		}
 	})
-	if pool.err != nil {
-		return nil, fmt.Errorf("mmap: code pool: %w", pool.err)
+	return pool.err
+}
+
+func poolAlloc(size int) ([]byte, error) {
+	if err := openPool(); err != nil {
+		return nil, err
 	}
-	n := (uintptr(size) + poolAlign - 1) &^ (poolAlign - 1)
+	n := (uintptr(size) + PoolAlign - 1) &^ (PoolAlign - 1)
+	for _, p := range pool.taken {
+		if p < pool.next+n && pool.next < p+PoolAlign {
+			pool.next = p + PoolAlign
+		}
+	}
 	if pool.next+n > pool.base+pool.limit {
 		return nil, fmt.Errorf("mmap: %w (%d KiB of patches loaded)", ErrPoolFull, (pool.next-pool.base)>>10)
 	}
@@ -72,12 +85,42 @@ func poolAlloc(size int) ([]byte, error) {
 	return unsafe.Slice((*byte)(unsafe.Pointer(p)), size), nil
 }
 
+// PoolRange returns where the pool is.
+func PoolRange() (start, end uintptr, err error) {
+	if err := openPool(); err != nil {
+		return 0, 0, err
+	}
+	return pool.base, pool.end, nil
+}
+
+// PoolPage returns the page of the pool that has the address p, for code that
+// has to be at certain addresses. It is nil if the page is in use. Take high
+// addresses first: what is loaded later goes around these pages.
+func PoolPage(p uintptr) []byte {
+	if openPool() != nil || !InPool(p) {
+		return nil
+	}
+	p &^= PoolAlign - 1
+	i, taken := slices.BinarySearch(pool.taken, p)
+	if p < pool.next || taken {
+		return nil
+	}
+	pool.taken = slices.Insert(pool.taken, i, p)
+	return unsafe.Slice((*byte)(unsafe.Pointer(p)), PoolAlign)
+}
+
 // PoolUsage returns the bytes of the code pool in use and its size.
 func PoolUsage() (used, size uintptr) {
 	if pool.base == 0 {
 		return 0, poolSize
 	}
-	return pool.next - pool.base, pool.limit
+	used = pool.next - pool.base
+	for _, p := range pool.taken {
+		if p >= pool.next {
+			used += PoolAlign
+		}
+	}
+	return used, pool.limit
 }
 
 // inPool reports whether b was allocated from the pool (pool memory is never
