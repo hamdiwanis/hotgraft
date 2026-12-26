@@ -2,7 +2,7 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## v0.7.0 — 2026-12-26
 
 ### Added
 - `-struct-fields` for `hgo run` and `hgo test`, experimental and off by default: changed struct fields and tags patch live if the program has no value of the old type in use, and restart with the reason otherwise. [Struct fields](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#struct-fields)
