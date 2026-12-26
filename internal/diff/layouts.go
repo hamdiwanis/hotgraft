@@ -35,20 +35,37 @@ type Relayout struct {
 	Types []Layout
 	// Fit are types that have a relaid one in them, but are as they were.
 	Fit []Layout
-	// Shapes are types that generic code had for what it is instantiated with,
-	// and that are gone: the compiler names them after the fields. Variables
-	// that a closure or a pointer refers to have such a type on the heap.
+	// Shapes are types that generic code had for what it is instantiated with:
+	// the compiler names them after the fields. Values that such code makes,
+	// and variables that a closure or a pointer refers to, have such a type on
+	// the heap. They are those that are gone, and those that stay because
+	// another type has the same fields as a relaid one had.
 	Shapes []string
+	// Generics are the generic types whose declaration changed, by symbol name
+	// without the "type:". Their instances are among the other types if both
+	// objects of a package have them. The agent looks for more.
+	Generics []string
+	// Refused are instances of them that can't be patched.
+	Refused []string
+}
+
+// Instance reports whether the type name, a symbol name without the "type:", is
+// an instance of one of r.Generics.
+func (r *Relayout) Instance(name string) bool {
+	of, _, ok := strings.Cut(name, "[")
+	return ok && slices.Contains(r.Generics, of)
 }
 
 // Compared are two compilations of a package.
 type Compared struct{ Old, New, PkgPath string }
 
-// Relayouts returns the types that differ in the packages.
-func Relayouts(pkgs []Compared) (*Relayout, error) {
-	out := &Relayout{}
+// Relayouts returns the types that differ in the packages. generics are as in
+// Relayout.
+func Relayouts(pkgs []Compared, generics []string) (*Relayout, error) {
+	out := &Relayout{Generics: generics}
+	same := map[string]uint64{} // instances of generics, with their sizes
 	types := map[string]*obj.ObjSymbol{}
-	shapes := map[string]bool{}
+	shapes, was := map[string]bool{}, map[string]*obj.ObjSymbol{}
 	for _, p := range pkgs {
 		old, err := readSymbols(p.Old, p.PkgPath)
 		if err != nil {
@@ -65,6 +82,14 @@ func Relayouts(pkgs []Compared) (*Relayout, error) {
 			}
 		}
 		for name, s := range old {
+			if strings.HasPrefix(name, "type:") {
+				was[name] = s
+			}
+			if out.Instance(strings.TrimPrefix(name, "type:")) && now[name] != nil {
+				if same[name] = sizeOf(s); !patchable(name, s, now[name]) {
+					out.Refused = append(out.Refused, strings.TrimPrefix(name, "type:"))
+				}
+			}
 			if strings.HasPrefix(name, "type:") && strings.Contains(name, "go.shape.") && now[name] == nil {
 				switch kindOf(s) {
 				case reflect.Struct, reflect.Array, reflect.Map:
@@ -73,15 +98,35 @@ func Relayouts(pkgs []Compared) (*Relayout, error) {
 			}
 		}
 	}
-	out.Shapes = slices.Sorted(maps.Keys(shapes))
 	slices.SortFunc(out.Types, func(a, b Layout) int { return strings.Compare(a.Name, b.Name) })
 	out.Types = slices.CompactFunc(out.Types, func(a, b Layout) bool { return a.Name == b.Name })
 	out.Fit = fits(types, out.Types)
+	var twins []Layout
+	for name, s := range types {
+		if strings.HasPrefix(name, "type:go.shape.") && slices.ContainsFunc(out.Types, func(l Layout) bool { return l.Relaid && sameFields(s, was[l.Name]) }) {
+			twins = append(twins, Layout{Name: name, Relaid: true})
+			shapes[name] = true
+		}
+	}
+	for _, l := range fits(types, twins) {
+		if strings.Contains(l.Name, "go.shape.") {
+			shapes[l.Name] = true
+		}
+	}
+	out.Shapes = slices.Sorted(maps.Keys(shapes))
+	for _, l := range slices.Concat(out.Types, out.Fit) {
+		delete(same, l.Name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(same)) {
+		out.Fit = append(out.Fit, Layout{Name: name, size: same[name]})
+	}
+	slices.Sort(out.Refused)
+	out.Refused = slices.Compact(out.Refused)
 	return out, nil
 }
 
 // Relaid returns the names of the relaid types and those in Fit, with their old
-// sizes. It takes nil.
+// sizes, and those of the generic types. It takes nil.
 func (r *Relayout) Relaid() map[string]uint64 {
 	out := map[string]uint64{}
 	if r != nil {
@@ -89,6 +134,9 @@ func (r *Relayout) Relaid() map[string]uint64 {
 			if l.Relaid {
 				out[l.Name] = l.size
 			}
+		}
+		for _, name := range r.Generics {
+			out["type:"+name] = 0
 		}
 	}
 	return out
@@ -135,6 +183,29 @@ func layouts(old, now map[string]*obj.ObjSymbol) []Layout {
 	}
 	slices.SortFunc(out, func(a, b Layout) int { return strings.Compare(a.Name, b.Name) })
 	return out
+}
+
+// sameFields reports whether two struct types have the same fields, whatever
+// their tags are.
+func sameFields(a, b *obj.ObjSymbol) bool {
+	if kindOf(a) != reflect.Struct || kindOf(b) != reflect.Struct || sizeOf(a) != sizeOf(b) {
+		return false
+	}
+	da, ra := layoutOf(a)
+	db, rb := layoutOf(b)
+	const from = fieldsAt + 3*pointerLen // the entries
+	if len(da) != len(db) || len(da) < from || !bytes.Equal(da[from:], db[from:]) {
+		return false
+	}
+	types := func(relocs []obj.Reloc) (out []string) {
+		for _, r := range relocs {
+			if r.Offset >= from && strings.HasPrefix(r.SymName, "type:") && !strings.HasPrefix(r.SymName, "type:.") {
+				out = append(out, r.SymName)
+			}
+		}
+		return out
+	}
+	return slices.Equal(types(ra), types(rb))
 }
 
 // layoutOf returns what counts in the descriptor s: not the methods, nor

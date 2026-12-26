@@ -14,8 +14,8 @@ func TestPastCode(t *testing.T) {
 
 	p := (&buildFlags{structs: true}).past()
 	p.add(&diff.Result{Outdated: []string{"main.f", "main.f.func1"}, Constants: []string{"type:main.T"}})
-	p.add(&diff.Result{Outdated: []string{"main.g"}, Closures: map[string]string{"main.f.func1": "main.f.func2"}, Kept: []string{"main.h", "main.g"}})
-	p.add(&diff.Result{Kept: []string{"main.a"}})
+	p.add(&diff.Result{Outdated: []string{"main.g"}, Closures: map[string]string{"main.f.func1": "main.f.func2"}, Kept: []string{"main.f", "main.g", "main.h"}, KeptFixed: []string{"main.h", "main.g"}})
+	p.add(&diff.Result{Kept: []string{"main.b"}, KeptFixed: []string{"main.a"}})
 	if got, want := slices.Sorted(maps.Keys(p.funcs)), []string{"main.f", "main.f.func2", "main.g"}; !slices.Equal(got, want) {
 		t.Errorf("past functions %q, want %q", got, want)
 	}

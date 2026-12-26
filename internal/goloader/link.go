@@ -133,7 +133,7 @@ func (codeModule *CodeModule) Data() (start, end uintptr) {
 	return (*link.CodeModule)(codeModule).Data()
 }
 
-// LayoutOf, Layout, OwnTypes, NewLayout, UnprotectTypes, EachHostType, TypeName, InitedBefore,
+// LayoutOf, Layout, OwnTypes, NewLayout, UnprotectTypes, EachHostType, TypeName, GenericOf, HideTypes, InitedBefore,
 // ModuleData and TypeLists are hotgraft additions; see link/layout.go.
 func LayoutOf(name string) string { return link.LayoutOf(name) }
 
@@ -146,6 +146,10 @@ func OwnTypes() []reflect.Type { return append(link.OwnTypes(), reflect.TypeFor[
 func NewLayout(old, new uintptr) ([]uintptr, bool) { return link.NewLayout(old, new) }
 
 func UnprotectTypes(at []uintptr) (func() error, error) { return link.UnprotectTypes(at) }
+
+func HideTypes(typs []uintptr) (undo func()) { return link.HideTypes(typs) }
+
+func GenericOf(typ uintptr) string { return link.GenericOf(typ) }
 
 func EachHostType(f func(typ uintptr)) { link.EachHostType(f) }
 

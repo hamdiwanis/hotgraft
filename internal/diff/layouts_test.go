@@ -28,7 +28,7 @@ func comparedStructs(t *testing.T, before, after string) *Result {
 	a := compileWith(t, dir, "a", "main", structsHead+before, cfg)
 	b := compileWith(t, dir, "b", "main", structsHead+after, cfg)
 	var err error
-	if b.Structs, err = Relayouts([]Compared{{a.File, b.File, "main"}}); err != nil {
+	if b.Structs, err = Relayouts([]Compared{{a.File, b.File, "main"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	res, err := Objects(a, b, "main")
@@ -235,11 +235,26 @@ func TestInstanceFor(t *testing.T) {
 	types := map[string]bool{"main.T": true, "example.com/lib%2ev1.U": true}
 	for name, want := range map[string]bool{
 		"main.f": false, "main.T.f": false, "main.f[main.T]": true, "main.f[int,main.T]": true, "main.f[[]main.T]": true, "main.f[map[string]*main.T]": true,
-		"main.f[main.Tx]": false, "main.f[xmain.T]": false, "main.f[main.Tx,main.T]": true, "main.(*B[main.T]).Get": true, "main.f[main.T]-fm": true,
+		"main.f[main.Tx]": false, "main.f[main.T[int]]": true, "main.f[xmain.T]": false, "main.f[main.Tx,main.T]": true, "main.(*B[main.T]).Get": true, "main.f[main.T]-fm": true,
 		"main.f[example.com/lib%2ev1.U].func1": true, "main.f[go.shape.struct { A int }]": false, "main.f[func(main.T) int]": true,
 	} {
 		if got := instanceFor(name, types); got != want {
 			t.Errorf("%s: %v", name, got)
 		}
+	}
+}
+
+func TestMethodNames(t *testing.T) {
+	got := MethodNames(map[string][]byte{"a.go": []byte(`package a
+type A struct{ s string }
+func (a A) M() {}
+type B struct{ s string }
+func (b *B) M() {}
+type C struct{ A }
+type D[T any] struct{ s []T }
+func (D[T]) M() {}
+`)})
+	if want := []string{"A", "C", "D"}; !slices.Equal(got, want) {
+		t.Errorf("types that may have methods: %q, want %q", got, want)
 	}
 }

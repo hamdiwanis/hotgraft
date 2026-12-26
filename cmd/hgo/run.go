@@ -544,13 +544,14 @@ func (r *runner) compile(w *work) ([]edit, error) {
 
 	all := slices.DeleteFunc(slices.Clone(now), func(c *compiled) bool { return c == nil })
 	w.types = r.genericTypes(all)
-	if why := r.types.changed(w.types, r.pkgPath); len(why) > 0 {
+	why, generics := r.types.changed(w.types, r.pkgPath, r.flags.structs)
+	if len(why) > 0 {
 		return nil, needsRestart(why...)
 	}
 	if w.replaced, err = r.signatures.replace(r.sessions, all); err != nil {
 		return nil, err
 	}
-	if err := r.relayout(all); err != nil {
+	if err := r.relayout(all, generics); err != nil {
 		return nil, err
 	}
 	diffs := make([]*diff.Result, len(all))
@@ -587,7 +588,6 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	for _, s := range r.sessions {
 		remains = append(remains, s.remains)
 	}
-	var why []string
 	if w.left, why = escapes(edits, remains); len(why) > 0 {
 		return nil, needsRestart(why...)
 	}

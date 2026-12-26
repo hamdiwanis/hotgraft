@@ -32,6 +32,10 @@ type StructUses struct {
 	Vars []string
 	// Hidden are the reasons why the process can't tell where all values are.
 	Hidden []string
+	// Nameless are the types, by symbol name, whose values only the interfaces
+	// they are in tell from a string or a slice. One that had methods before
+	// can be in an interface that doesn't.
+	Nameless []string
 }
 
 // StructsIn looks at a package. files are its files, by the names that the
@@ -145,7 +149,8 @@ func (x *structUses) holds(t types.Type) bool {
 	return in
 }
 
-// typeSymbol returns the symbol name of a named type that is not generic.
+// typeSymbol returns the symbol name of a named type. For an instance of a generic
+// type, that is the name of the generic type.
 func typeSymbol(t *types.Named) string {
 	if t.Obj().Pkg() == nil {
 		return ""
@@ -276,6 +281,35 @@ func RawNames(files map[string][]byte) []string {
 	return slices.Compact(out)
 }
 
+// MethodNames returns the names of the types in the files whose values may have
+// methods: those with one declared, and those with a field that has no name.
+func MethodNames(files map[string][]byte) []string {
+	var out []string
+	for name, src := range files {
+		f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+		if err != nil {
+			continue // it was compiled
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncDecl:
+				if n.Recv != nil && len(n.Recv.List) == 1 {
+					if _, pointer := n.Recv.List[0].Type.(*ast.StarExpr); !pointer {
+						out = append(out, receiver(n.Recv.List[0].Type))
+					}
+				}
+			case *ast.TypeSpec:
+				if t, ok := n.Type.(*ast.StructType); ok && slices.ContainsFunc(t.Fields.List, func(f *ast.Field) bool { return len(f.Names) == 0 }) {
+					out = append(out, n.Name.Name)
+				}
+			}
+			return true
+		})
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // variables looks at package-level variables.
 func (x *structUses) variables(spec *ast.ValueSpec) {
 	for _, name := range spec.Names {
@@ -352,13 +386,13 @@ func (x *structUses) small(t types.Type) {
 	if _, ok := types.Unalias(t).(*types.Tuple); ok {
 		return
 	}
-	size := x.sizes.Sizeof(t)
+	size := x.least(t)
 	only := t.Underlying()
 	for {
 		if s, ok := only.(*types.Struct); ok && s.NumFields() == 1 {
-			only = s.Field(0).Type().Underlying()
+			only = inner(s.Field(0).Type())
 		} else if a, ok := only.(*types.Array); ok && a.Len() == 1 {
-			only = a.Elem().Underlying()
+			only = inner(a.Elem())
 		} else {
 			break
 		}
@@ -368,12 +402,63 @@ func (x *structUses) small(t types.Type) {
 	switch {
 	case size < 16 && !pointers(t):
 		// The runtime puts several into one block, or has them already.
-	case slice, basic && b.Info()&types.IsString != 0:
-		// In an interface they are a string or a []byte.
+	case (slice || basic && b.Info()&types.IsString != 0):
+		// On the heap they are a string or a []byte if an interface has them.
+		// The agent looks for interfaces with the type, but one with methods
+		// has a table instead.
+		if types.NewMethodSet(t).Len() == 0 {
+			if n, ok := types.Unalias(t).(*types.Named); ok && !slices.Contains(x.Nameless, typeSymbol(n)) {
+				x.Nameless = append(x.Nameless, typeSymbol(n))
+			}
+			return
+		}
 	default:
 		return
 	}
 	x.hide("the values are too small to find: " + x.name(t))
+}
+
+// inner is Underlying, but not of a type parameter, which would be its
+// constraint.
+func inner(t types.Type) types.Type {
+	if p, ok := types.Unalias(t).(*types.TypeParam); ok {
+		return p
+	}
+	return t.Underlying()
+}
+
+// least returns the size of t, or less if it depends on type parameters.
+func (x *structUses) least(t types.Type) int64 {
+	if !parametric(t) {
+		return x.sizes.Sizeof(t)
+	}
+	size := int64(0)
+	switch t := inner(t).(type) {
+	case *types.Struct:
+		for f := range t.Fields() {
+			size += x.least(f.Type())
+		}
+	case *types.Array:
+		size = t.Len() * x.least(t.Elem())
+	}
+	return size
+}
+
+// parametric reports whether the size of t depends on type parameters.
+func parametric(t types.Type) bool {
+	switch t := inner(t).(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Struct:
+		for f := range t.Fields() {
+			if parametric(f.Type()) {
+				return true
+			}
+		}
+	case *types.Array:
+		return parametric(t.Elem())
+	}
+	return false
 }
 
 func (x *structUses) hide(why string) {
@@ -387,9 +472,12 @@ func (x *structUses) name(t types.Type) string {
 	return types.TypeString(t, func(p *types.Package) string { return p.Name() })
 }
 
-// pointers reports whether values of type t have pointers in them.
+// pointers reports whether values of type t have pointers in them. One of a type
+// parameter may not.
 func pointers(t types.Type) bool {
-	switch t := t.Underlying().(type) {
+	switch t := inner(t).(type) {
+	case *types.TypeParam:
+		return false
 	case *types.Basic:
 		return t.Info()&types.IsString != 0 || t.Kind() == types.UnsafePointer
 	case *types.Struct:

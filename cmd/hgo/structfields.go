@@ -26,7 +26,7 @@ func (f *buildFlags) past() *pastCode {
 	if !f.structs {
 		return nil
 	}
-	return &pastCode{funcs: map[string]bool{}, constants: map[string]bool{}, raw: map[string]bool{}}
+	return &pastCode{funcs: map[string]bool{}, constants: map[string]bool{}, raw: map[string]bool{}, methods: map[string]bool{}}
 }
 
 // forStructFields tells the agent to note the types of values.
@@ -44,6 +44,8 @@ type pastCode struct {
 	constants map[string]bool
 	// raw are the names in files that used unsafe.Pointer, see diff.RawNames.
 	raw map[string]bool
+	// methods are the types that may have had methods, see diff.MethodNames.
+	methods map[string]bool
 }
 
 // replaced records that sources are no longer those of the running code.
@@ -54,6 +56,9 @@ func (p *pastCode) replaced(sources map[string][]byte) {
 	for _, name := range diff.RawNames(sources) {
 		p.raw[name] = true
 	}
+	for _, name := range diff.MethodNames(sources) {
+		p.methods[name] = true
+	}
 }
 
 // add records that the code d compares with the one before it now runs.
@@ -61,7 +66,7 @@ func (p *pastCode) add(d *diff.Result) {
 	if p == nil {
 		return
 	}
-	p.kept = cmp.Or(p.kept, strings.Join(d.KeptFixed[:min(1, len(d.KeptFixed))], ""))
+	p.kept = cmp.Or(p.kept, strings.Join(slices.Sorted(slices.Values(d.KeptFixed))[:min(1, len(d.KeptFixed))], ""))
 	for _, t := range d.Constants {
 		p.constants[t] = true
 	}
@@ -78,7 +83,8 @@ func (p *pastCode) add(d *diff.Result) {
 }
 
 // relayout finds the types that change with the packages in all, for check.
-func (r *runner) relayout(all []*compiled) error {
+// generics are the generic ones whose declaration changed.
+func (r *runner) relayout(all []*compiled, generics []string) error {
 	if !r.flags.structs {
 		return nil
 	}
@@ -88,9 +94,12 @@ func (r *runner) relayout(all []*compiled) error {
 			pkgs = append(pkgs, diff.Compared{Old: c.s.base, New: c.res.Object, PkgPath: c.res.PkgPath})
 		}
 	}
-	types, err := diff.Relayouts(pkgs)
+	types, err := diff.Relayouts(pkgs, generics)
 	if err != nil {
 		return err
+	}
+	if len(types.Refused) > 0 {
+		return needsRestart("type changed: " + names(types.Refused))
 	}
 	for _, c := range all {
 		c.relayout = types
@@ -102,11 +111,11 @@ func (r *runner) relayout(all []*compiled) error {
 // edits, nil if there are none. It adds to left, which is as in proto.Request.
 // The error is a restartError if a value of the old type may be out of reach.
 func structFields(edits []edit, left map[string]string, sessions map[string]*session) (*proto.Layouts, error) {
-	if len(edits) == 0 || edits[0].c.relayout == nil || len(edits[0].c.relayout.Types) == 0 {
+	if len(edits) == 0 || edits[0].c.relayout == nil || len(edits[0].c.relayout.Types)+len(edits[0].c.relayout.Generics) == 0 {
 		return nil, nil
 	}
 	types := edits[0].c.relayout
-	out := &proto.Layouts{Name: changedType(edits), Shapes: types.Shapes}
+	out := &proto.Layouts{Name: changedType(edits), Shapes: types.Shapes, Generics: types.Generics}
 	for _, l := range types.Types {
 		if l.Relaid {
 			out.Relaid = append(out.Relaid, l.Name)
@@ -117,7 +126,7 @@ func structFields(edits []edit, left map[string]string, sessions map[string]*ses
 	for _, l := range types.Fit {
 		out.Fit = append(out.Fit, l.Name)
 	}
-	if len(out.Relaid) == 0 {
+	if len(types.Relaid()) == 0 {
 		return out, nil
 	}
 
@@ -161,6 +170,15 @@ func structFields(edits []edit, left map[string]string, sessions map[string]*ses
 		}
 		for _, h := range uses.Hidden {
 			restart(h)
+		}
+		for _, name := range uses.Nameless {
+			base := name[strings.LastIndex(name, ".")+1:]
+			for _, s := range sessions {
+				if s.structs != nil && s.structs.methods[base] {
+					restart("the values are too small to find: " + shortName(name))
+					break
+				}
+			}
 		}
 		if len(uses.Vars) > 0 {
 			var vars []string
@@ -235,12 +253,13 @@ func mayHoldStruct(layout string) bool {
 // changedType names the type that the source changed, of those that are relaid
 // with it.
 func changedType(edits []edit) string {
-	var types []string
+	all := edits[0].c.relayout
+	types := slices.Clone(all.Generics)
 	for _, e := range edits {
-		types = append(types, e.d.Declared()...)
+		types = append(types, slices.DeleteFunc(e.d.Declared(), all.Instance)...)
 	}
 	if len(types) == 0 {
-		return strings.TrimPrefix(edits[0].c.relayout.Types[0].Name, "type:")
+		return strings.TrimPrefix(all.Types[0].Name, "type:")
 	}
 	return names(sortedOnce(types))
 }

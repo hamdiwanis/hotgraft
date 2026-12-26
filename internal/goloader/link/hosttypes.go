@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -29,6 +30,21 @@ var hostTypes struct {
 	// whole are the types whose methods are all there, and those of every
 	// type that reflection can reach from them (see methods.go).
 	whole map[*_type]bool
+	// hidden are types that new code must not use, see HideTypes.
+	hidden map[*_type]bool
+}
+
+// HideTypes makes the types at typs unknown by name, so that a patch brings its
+// own if it has any. That is for types that only compiled code refers to.
+func HideTypes(typs []uintptr) (undo func()) {
+	was := maps.Clone(hostTypes.hidden)
+	if hostTypes.hidden == nil {
+		hostTypes.hidden = map[*_type]bool{}
+	}
+	for _, p := range typs {
+		hostTypes.hidden[(*_type)(adduintptr(p, 0))] = true
+	}
+	return func() { hostTypes.hidden = was }
 }
 
 // typeHash is the hash the compiler puts in the descriptor of the type with
@@ -80,7 +96,7 @@ func registerHostTypes(symPtr map[string]uintptr) {
 // "type:"), nil if it has none.
 func findHostType(name string) *_type {
 	for _, t := range hostTypes.byHash[typeHash(name)] {
-		if fits(t, name) {
+		if fits(t, name) && !hostTypes.hidden[t] {
 			return t
 		}
 	}

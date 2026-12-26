@@ -148,6 +148,86 @@ func use() string {
 	}
 }
 
+// TestStructFieldsGenericType changes the fields of a type that is generic
+// itself, of another package.
+func TestStructFieldsGenericType(t *testing.T) {
+	prog := func(fields, user, body string) map[string]string {
+		return map[string]string{
+			"lib.v1/lib.go": "package lib\n\ntype Page[E any] struct {\n" + fields + `}
+
+func New[E any](es ...E) *Page[E] { return &Page[E]{Items: es, Next: 7} }
+
+func (p *Page[E]) Len() int { return len(p.Items) }
+
+func Wrap[E any](e E) any { return Outer[E]{Page: *New(e)} }
+
+type Outer[E any] struct {
+	Name string
+	Page Page[E]
+}
+`,
+			"main.go": serve("\t\"encoding/json\"\n\n\tlib \"example.com/app/lib.v1\"", "use()", "type User struct {\n"+user+`}
+
+type Users struct {
+	Page lib.Page[*User]
+	By   string
+}
+
+var kept []any
+
+func use() string {
+	p := lib.New(User{Name: "ann"}, User{Name: "bob"})
+	b, err := json.Marshal(p)
+	u, _ := json.Marshal(Users{Page: *lib.New(&p.Items[1]), By: "x"})
+	w, _ := json.Marshal(lib.Wrap("s"))
+`+body+`	return fmt.Sprintf("%s %s %s %d %v", b, u, w, p.Len(), err)
+}
+`),
+		}
+	}
+	const (
+		first = "\tItems []E\n\tNext int\n"
+		added = "\tItems []E\n\tC string `json:\"c\"`\n\tNext int\n"
+		moved = "\tNext int\n\tItems []E\n"
+		user  = "\tName string\n\tnote string\n"
+		user2 = "\tID int\n\tName string\n\tnote string\n"
+	)
+	s := startFlags(t, prog(first, user, ""), structFields)
+	if got, want := s.Body("/"), `{"Items":[{"Name":"ann"},{"Name":"bob"}],"Next":7} {"Page":{"Items":[{"Name":"bob"}],"Next":7},"By":"x"} {"Name":"","Page":{"Items":["s"],"Next":7}} 2 <nil>`; got != want+"\n" {
+		t.Fatal(got)
+	}
+	step(t, s, "added", prog(added, user, ""), Patched, `{"Items":[{"Name":"ann"},{"Name":"bob"}],"c":"","Next":7} {"Page":{"Items":[{"Name":"bob"}],"c":"","Next":7},"By":"x"} {"Name":"","Page":{"Items":["s"],"c":"","Next":7}} 2 <nil>`)
+	step(t, s, "moved", prog(moved, user, ""), Patched, `{"Next":7,"Items":[{"Name":"ann"},{"Name":"bob"}]} {"Page":{"Next":7,"Items":[{"Name":"bob"}]},"By":"x"} {"Name":"","Page":{"Next":7,"Items":["s"]}} 2 <nil>`)
+	step(t, s, "the argument", prog(moved, user2, ""), Patched, `{"Next":7,"Items":[{"ID":0,"Name":"ann"},{"ID":0,"Name":"bob"}]} {"Page":{"Next":7,"Items":[{"ID":0,"Name":"bob"}]},"By":"x"} {"Name":"","Page":{"Next":7,"Items":["s"]}} 2 <nil>`)
+	step(t, s, "both", prog(first, user, ""), Patched, `{"Items":[{"Name":"ann"},{"Name":"bob"}],"Next":7} {"Page":{"Items":[{"Name":"bob"}],"Next":7},"By":"x"} {"Name":"","Page":{"Items":["s"],"Next":7}} 2 <nil>`)
+	step(t, s, "keep one", prog(first, user, "\tif kept == nil {\n\t\tkept = append(kept, p)\n\t}\n"), Patched, `{"Items":[{"Name":"ann"},{"Name":"bob"}],"Next":7} {"Page":{"Items":[{"Name":"bob"}],"Next":7},"By":"x"} {"Name":"","Page":{"Items":["s"],"Next":7}} 2 <nil>`)
+	step(t, s, "with one in use", prog(moved, user, "\tif kept == nil {\n\t\tkept = append(kept, p)\n\t}\n"), Restart, `{"Next":7,"Items":[{"Name":"ann"},{"Name":"bob"}]} {"Page":{"Next":7,"Items":[{"Name":"bob"}]},"By":"x"} {"Name":"","Page":{"Next":7,"Items":["s"]}} 2 <nil>`)
+	says(t, s, "and a value of lib.Page[...] is in use")
+
+	// The new code has no Page[int], but the program may.
+	one := "\tkept = append(kept, lib.New(1))\n\tkept = nil\n"
+	want := `{"Next":7,"Items":[{"Name":"ann"},{"Name":"bob"}]} {"Page":{"Next":7,"Items":[{"Name":"bob"}]},"By":"x"} {"Name":"","Page":{"Next":7,"Items":["s"]}} 2 <nil>`
+	step(t, s, "another instance", prog(moved, user, one), Patched, want)
+	step(t, s, "without it", prog(moved, user, ""), Patched, want)
+	step(t, s, "change", prog(added, user, ""), Restart, strings.NewReplacer(`"Next":7,"Items":[{"Name":"ann"},{"Name":"bob"}]`, `"Items":[{"Name":"ann"},{"Name":"bob"}],"c":"","Next":7`, `"Next":7,"Items":[{"Name":"bob"}]`, `"Items":[{"Name":"bob"}],"c":"","Next":7`, `"Next":7,"Items":["s"]`, `"Items":["s"],"c":"","Next":7`).Replace(want))
+	says(t, s, "and the new code no longer has lib.Page[int]")
+}
+
+// TestStructFieldsOnly has types with one field, a string or a slice.
+func TestStructFieldsOnly(t *testing.T) {
+	prog := func(name, reply string) map[string]string {
+		return map[string]string{"main.go": serve("\t\"encoding/json\"", "get(r.URL.Path)",
+			"type Name struct {\n"+name+"}\n\ntype Reply struct {\n"+reply+"}\n\nfunc get(path string) string {\n\treturn use(Name{A: path}, &Reply{Items: []string{path}}, Reply{Items: []string{path}})\n}\n\nfunc use(vs ...any) string {\n\tb, err := json.Marshal(vs)\n\treturn fmt.Sprint(string(b), err)\n}\n")}
+	}
+	s := startFlags(t, prog("\tA string\n", "\tItems []string\n"), structFields)
+	if got := s.Body("/"); got != `[{"A":"/"},{"Items":["/"]},{"Items":["/"]}]<nil>`+"\n" {
+		t.Fatal(got)
+	}
+	step(t, s, "added", prog("\tB int\n\tA string\n", "\tN int\n\tItems []string\n"), Patched, `[{"B":0,"A":"/"},{"N":0,"Items":["/"]},{"N":0,"Items":["/"]}]<nil>`)
+	step(t, s, "removed", prog("\tA string\n", "\tItems []string\n"), Patched, `[{"A":"/"},{"Items":["/"]},{"Items":["/"]}]<nil>`)
+	step(t, s, "one", prog("\tA string\n", "\tItems []string\n\tN int\n"), Patched, `[{"A":"/"},{"Items":["/"],"N":0},{"Items":["/"],"N":0}]<nil>`)
+}
+
 // TestStructFieldsRestart has a case for each place where a value with the old
 // fields can be, or what is known of them.
 func TestStructFieldsRestart(t *testing.T) {
@@ -179,6 +259,13 @@ func TestStructFieldsRestart(t *testing.T) {
 			"type changed: main.T, and a package-level variable has one: main.kept"},
 		{"constant", "", "len(kept)", "var kept []any\n\nfunc init() { go func() { kept = append(kept, T{A: \"x\"}) }() }\n",
 			"type changed: main.T, and a constant one is in an interface: main.init.0.func1"},
+		{"in an interface alone", "", "len(kept)", "type S struct{ N string }\n\nvar kept = map[int]any{}\n\nfunc init() { go func() { kept[1] = S{N: fmt.Sprint(&kept)} }() }\n",
+			"type changed: main.S, main.T, and a value of main.S is in use"},
+		{"with a method", "", "len(kept)", "type S struct{ N string }\n\nfunc (s S) String() string { return s.N }\n\nvar kept = map[int]fmt.Stringer{}\n\nfunc init() { go func() { kept[1] = S{N: fmt.Sprint(&kept)} }() }\n",
+			"type changed: main.S, main.T, and the values are too small to find: main.S"},
+		{"made by generic code", "", "len(kept)", twin + "func keep() { kept = append(kept, make1[T]()) }\n\nfunc init() { go keep(); go make1[Twin]() }\n", "and a value of "},
+		{"in a generic type", "", "len(kept)", twin + "func keep() { kept = append(kept, box(T{})) }\n\nfunc init() { go keep(); go box(Twin{}) }\n", "and a value of "},
+		{"captured by generic code with a twin", "", "len(kept)", twin + "func keep() { kept = append(kept, capture(T{})) }\n\nfunc init() { go keep(); go capture(Twin{}) }\n", "type changed: main.T, and "},
 		{"small", "", "len(kept)", "type S struct{ n int }\n\nvar kept []any\n\nfunc init() { go func() { kept = append(kept, &S{1}) }() }\n",
 			"type changed: main.S, main.T, and the values are too small to find: main.S"},
 		{"outside the heap", "\t\"unsafe\"", "raw().B", "var memory [8]uint64\n\nfunc raw() *T { return (*T)(unsafe.Pointer(&memory)) }\n",
@@ -188,7 +275,7 @@ func TestStructFieldsRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := "type T struct {\n\tA string\n\tB int\n}\n\n" + get + tc.decls
-			after := strings.NewReplacer("\tB int\n", "\tB int\n\tC string\n", "struct{ n int }", "struct{ n, m int }", "&S{1}", "&S{1, 2}").Replace(before)
+			after := strings.NewReplacer("\tB int\n", "\tB int\n\tC string\n", "struct{ n int }", "struct{ n, m int }", "struct{ N string }", "struct{ N, M string }", "&S{1}", "&S{1, 2}").Replace(before)
 			s := startFlags(t, map[string]string{"main.go": serve(tc.imports, "get()"+", "+tc.value, before)}, structFields)
 			page := strings.TrimSuffix(s.Body("/"), "\n")
 			step(t, s, "change", map[string]string{"main.go": serve(tc.imports, "get()"+", "+tc.value, after)}, Restart, page)
@@ -215,12 +302,6 @@ func TestStructFieldsEarlier(t *testing.T) {
 	}
 	const one, two = "\tA string\n\tB int\n", "\tC, A string\n\tB int\n"
 	const wait = "\tfor {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n"
-	says := func(t *testing.T, s *Session, why string) {
-		t.Helper()
-		if !strings.Contains(s.Log(), why) {
-			t.Errorf("hgo did not say %q:\n%s", why, s.Log())
-		}
-	}
 	t.Run("old code", func(t *testing.T) {
 		t.Parallel()
 		s := startFlags(t, prog(one, "", "\tt := *lib.New()\n\tfor len(t.A) > 0 {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n"), structFields)
@@ -383,4 +464,30 @@ func TestStructFieldsTests(t *testing.T) {
 	s.until("^ok")
 	s.run("new field", prog("\tA string\n\tB int\n\tC bool\n", `{"A":"a","B":0,"C":false}`), true, "patched", "!ending the tests")
 	s.run("tag", prog("\tA string `json:\"x\"`\n\tB int\n\tC bool\n", `{"x":"a","B":0,"C":false}`), true, "patched", "!ending the tests")
+}
+
+// twin has a type with the same fields as T, which the compiler has the same
+// generic code for, and keeps them when T changes.
+const twin = `var kept []any
+
+type Twin struct{ A string; B int }
+
+type Box[E any] struct {
+	n int
+	e E
+}
+
+func make1[E any]() any { return new(E) }
+
+func box[E any](e E) any { return &Box[E]{e: e} }
+
+func capture[E any](e E) any { return func() *E { return &e } }
+
+`
+
+func says(t *testing.T, s *Session, why string) {
+	t.Helper()
+	if !strings.Contains(s.Log(), why) {
+		t.Errorf("hgo did not say %q:\n%s", why, s.Log())
+	}
 }
