@@ -5,7 +5,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 ## Unreleased
 
 ### Added
-- `reload.BeforeTypeChange` registers a function that empties a cache of the program right before `-struct-fields` changes the fields of a type, so that the save is patched instead of restarting the program. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#emptying-a-cache)
+- `reload.BeforeTypeChange` registers a function that empties a cache of the program right before `-struct-fields` changes the fields of a type, so that the save is patched instead of restarting the program. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#emptying-a-cache) With `reload.OnPatch`, a program can also [keep the values](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#keeping-values) through the change.
 
 ### Changed
 - `-struct-fields` patches types that went through `encoding/gob`, `yaml.v2`, `yaml.v3`, `validator`, `gin`, `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` or `json-iterator`, and types that are used with iterators (`slices.Values`, `maps.Values`) or passed by value to a generic function. Generic types can change themselves (`type Page[T any] struct`), and so can those with a single field, a string or a slice. They restarted the program. [Struct fields](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#struct-fields)

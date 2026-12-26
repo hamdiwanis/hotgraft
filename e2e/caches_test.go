@@ -248,6 +248,76 @@ func use() string {
 }
 
 // TestBeforeTypeChange has a program that empties its own caches.
+// keepsValues are the hooks in the guide, under "Keeping values".
+const keepsValues = `
+var (
+	mu    sync.Mutex
+	users = map[int]*T{}
+	saved []byte
+)
+
+func init() {
+	reload.BeforeTypeChange(save)
+	reload.OnPatch(func(reload.Patch) { load() })
+}
+
+func save() {
+	mu.Lock()
+	defer mu.Unlock()
+	if users != nil { // it can be called several times
+		saved, _ = json.Marshal(users)
+		users = nil
+	}
+}
+
+func load() {
+	mu.Lock()
+	defer mu.Unlock()
+	if users == nil {
+		_ = json.Unmarshal(saved, &users)
+	}
+}
+
+func use() string {
+	for ready := false; !ready; time.Sleep(time.Millisecond) {
+		mu.Lock()
+		ready = users != nil
+		mu.Unlock()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i := len(users); i < 1000; i++ {
+		users[i] = &T{A: fmt.Sprint(os.Getpid()), B: i}
+	}
+	b, err := json.Marshal(users[7])
+	return fmt.Sprintf("%s %d %v", b, len(users), err)
+}
+`
+
+// TestKeepValues changes the type of values that the program writes down before
+// and reads after.
+func TestKeepValues(t *testing.T) {
+	const module = "github.com/hamdiwanis/hotgraft"
+	prog := func(fields string) map[string]string {
+		return map[string]string{
+			"go.mod":  "module example.com/app\n\ngo 1.25\n\nrequire " + module + " v0.0.0\n\nreplace " + module + " => " + filepath.ToSlash(root) + "\n",
+			"main.go": serve("\t\"encoding/json\"\n\t\"sync\"\n\t\"time\"\n\n\t\""+module+"/reload\"", "use()", "type T struct {\n"+fields+"}\n"+keepsValues),
+		}
+	}
+	s := startFlags(t, prog("\tA string\n\tB int\n"), structFields)
+	first := s.Body("/") // with the process id
+	pid := strings.TrimSuffix(strings.TrimPrefix(first, `{"A":"`), `","B":7} 1000 <nil>`+"\n")
+	if strings.ContainsAny(pid, `"{} `) {
+		t.Fatal(first)
+	}
+	change := func(name, fields, want string) {
+		t.Helper()
+		step(t, s, name, map[string]string{"main.go": prog(fields)["main.go"]}, Patched, want+" 1000 <nil>")
+	}
+	change("new field", "\tC []int\n\tA string\n\tB int\n", `{"C":null,"A":"`+pid+`","B":7}`)
+	change("removed", "\tB int\n\tA string\n", `{"B":7,"A":"`+pid+`"}`)
+}
+
 func TestBeforeTypeChange(t *testing.T) {
 	const module = "github.com/hamdiwanis/hotgraft"
 	prog := func(fields, hooks string) map[string]string {

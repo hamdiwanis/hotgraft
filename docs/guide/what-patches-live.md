@@ -345,11 +345,47 @@ The rest of the program runs meanwhile, so use a lock or an atomic value. If the
 
 A package can also keep what it knows about a type at a place that it computes from the type's address, as `goccy/go-json` did before v0.11. hgo knows that one, but **it can't see such a cache in another package**, and new code would then read or write the wrong fields. If you know of one, please [report it](https://github.com/hamdiwanis/hotgraft/issues), and empty it with `reload.BeforeTypeChange`.
 
+### Keeping values
+
+To keep what is in a cache, write it down in a form that doesn't depend on the type before the change, and read it with the new code after. `reload.OnPatch` calls a function then:
+
+```go
+var (
+	mu    sync.Mutex
+	users = map[int]*User{} // nil while hgo changes the type
+	saved []byte
+)
+
+func init() {
+	reload.BeforeTypeChange(save)
+	reload.OnPatch(func(reload.Patch) { load() })
+}
+
+func save() {
+	mu.Lock()
+	defer mu.Unlock()
+	if users != nil { // it can be called several times
+		saved, _ = json.Marshal(users)
+		users = nil
+	}
+}
+
+func load() {
+	mu.Lock()
+	defer mu.Unlock()
+	if users == nil {
+		_ = json.Unmarshal(saved, &users)
+	}
+}
+```
+
+The rules of the encoding decide what happens to the values. With JSON, a new field is zero, one that is gone is dropped, a renamed one is lost unless `load` handles it, and unexported fields are not kept. Two pointers to one value become pointers to two. Between the two calls, `users` is nil: other code has to do without it and must not make a new map. If the program restarts after all, the values are gone, unless `save` writes them to a file.
+
 ### Other tools
 
 | Tool | Changed fields |
 |---|---|
-| hotgraft, `-struct-fields` | live, if no old value is in use |
+| hotgraft, `-struct-fields` | live, if no old value is in use. The program can [keep its values](#keeping-values) itself |
 | [JRebel](https://www.jrebel.com/jrebel/learn/faq) (Java, commercial) | live. Objects that exist stay, and a new field in them is not initialized |
 | [HotswapAgent](https://hotswapagent.org/) with the JetBrains Runtime (Java) | live |
 | [.NET Hot Reload](https://github.com/dotnet/roslyn/blob/main/docs/wiki/EnC-Supported-Edits.md) (C#) | a new field is live, a deleted one is not |
@@ -357,7 +393,7 @@ A package can also keep what it knows about a type at a place that it computes f
 | [Visual C++ Edit and Continue](https://learn.microsoft.com/en-us/visualstudio/debugger/supported-code-changes-cpp) | not supported |
 | Air, wgo and others that restart Go programs | restart |
 
-Java and .NET can keep the old objects because their runtime knows where every reference to one is, or keeps new fields somewhere else. In Go, a pointer can lead into the middle of a value, and compiled code has the offsets of the fields, as in C++. So hotgraft doesn't convert values: it patches when there are none, and restarts when there are.
+Java and .NET can keep the old objects because their runtime knows where every reference to one is, or keeps new fields somewhere else. In Go, a pointer can lead into the middle of a value, and compiled code has the offsets of the fields, as in C++. So hotgraft doesn't convert values by itself: it patches when there are none, and restarts when there are.
 
 ## Types inside functions
 
