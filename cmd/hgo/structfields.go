@@ -26,7 +26,7 @@ func (f *buildFlags) past() *pastCode {
 	if !f.structs {
 		return nil
 	}
-	return &pastCode{funcs: map[string]bool{}, constants: map[string]bool{}}
+	return &pastCode{funcs: map[string]bool{}, constants: map[string]bool{}, raw: map[string]bool{}}
 }
 
 // forStructFields tells the agent to note the types of values.
@@ -40,6 +40,18 @@ type pastCode struct {
 	// constants are the type symbols of which it may have put a constant value
 	// into an interface.
 	constants map[string]bool
+	// raw are the names in files that used unsafe.Pointer, see diff.RawNames.
+	raw map[string]bool
+}
+
+// replaced records that sources are no longer those of the running code.
+func (p *pastCode) replaced(sources map[string][]byte) {
+	if p == nil {
+		return
+	}
+	for _, name := range diff.RawNames(sources) {
+		p.raw[name] = true
+	}
 }
 
 // add records that the code d compares with the one before it now runs.
@@ -164,6 +176,12 @@ func structFields(edits []edit, left map[string]string, sessions map[string]*ses
 		for name := range changed {
 			if s.structs.constants["type:"+name] {
 				restart("an earlier version of " + pkg + " may have put a constant one into an interface")
+				break
+			}
+		}
+		for name := range changed {
+			if s.structs.raw[name[strings.LastIndex(name, ".")+1:]] {
+				restart("an earlier version of " + pkg + " may have made one with unsafe, outside the heap")
 				break
 			}
 		}

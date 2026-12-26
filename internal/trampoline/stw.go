@@ -22,3 +22,10 @@ func stopTheWorld(reason stwReason) worldStop
 
 //go:linkname startTheWorld runtime.startTheWorld
 func startTheWorld(w worldStop)
+
+// Stopped calls f while the world is stopped. f may not allocate or block.
+func Stopped(f func()) {
+	w := stopTheWorld(0)
+	defer startTheWorld(w)
+	f()
+}

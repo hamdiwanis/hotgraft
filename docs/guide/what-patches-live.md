@@ -303,7 +303,7 @@ hgo run -struct-fields ./cmd/server
 hgo test -struct-fields ./store
 ```
 
-It covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml` and `encoding/binary` see the new fields and tags.
+It covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml`, `encoding/binary` and `encoding/gob` see the new fields and tags, and so do `yaml.v2` and `yaml.v3`, `validator` (also in `gin`), `sqlx`, and `goccy/go-json` before v0.11.
 
 A type whose values the program keeps still restarts it: a cache, the server with all its settings, a value in a global. hgo names the reason:
 
@@ -317,14 +317,32 @@ It also restarts, to be on the safe side, if
 - a goroutine is in a function that uses the type, and stays there. For `main` that is always so;
 - [closures](#closures) go on with their old code, since this save or an earlier one;
 - a package-level variable had a value of the type from the start, or the value is a constant one that is in an interface. A variable or such a constant that an earlier save removed counts too;
-- something may have noted what the fields are, such as a cache with `reflect.Type` keys. That goes for tags too. `encoding/gob` has one, and so do many libraries: `validator` (which `gin` uses), `sqlx` and `yaml.v3`, for example. A type that went through one of those restarts the program;
+- something may have noted what the fields are, such as a cache with `reflect.Type` keys. That goes for tags too. hgo empties those of the packages above. Others restart the program, unless it [empties them itself](#emptying-a-cache);
 - the values are too small to find: less than 16 bytes without a pointer, or nothing but one string or slice. The same goes for slices of a type without pointers;
-- the type is generic, or is declared inside a function, or a package that uses it has assembly or C code;
+- the type is generic, or is declared inside a function, or a package that uses it has assembly or C code, or turns an `unsafe.Pointer` into one: that value can be outside the Go heap, in memory from `mmap` for example;
 - the `init` of a package may have made a value before hotgraft was there.
 
 When requests come in all the time, one is always being answered and has a value. hgo tries again for about two seconds and then restarts.
 
 The program needs more memory with this flag, up to twice as much, since the agent notes the type of each value. The search stops the program for a moment, only when the fields of a type changed: about 0.6 s with 16 million values (770 MB) on the heap, and the garbage collector ran for 2 s before that. With a small heap it is not noticeable.
+
+### Emptying a cache
+
+`reload.BeforeTypeChange` registers a function to be called right before the fields or tags of a type change. It can drop what would restart the program: values that can be made again, and what was noted about a type.
+
+```go
+import "github.com/hamdiwanis/hotgraft/reload"
+
+var users sync.Map // the last users that were loaded: map[int]*store.User
+
+func init() {
+	reload.BeforeTypeChange(users.Clear)
+}
+```
+
+The rest of the program runs meanwhile, so use a lock or an atomic value. If the cache has a value again before the save is patched, hgo tries again, so the function can be called several times. The program may still restart, for another reason. If the function takes longer than two seconds, it does.
+
+A package can also keep what it knows about a type at a place that it computes from the type's address, as `goccy/go-json` did before v0.11. hgo knows that one, but **it can't see such a cache in another package**, and new code would then read or write the wrong fields. If you know of one, please [report it](https://github.com/hamdiwanis/hotgraft/issues), and empty it with `reload.BeforeTypeChange`.
 
 ### Other tools
 

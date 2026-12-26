@@ -274,21 +274,7 @@ func (s *Search) Gone() bool {
 			}
 		}
 	}
-	for i := range table {
-		if table[i] == nil {
-			continue
-		}
-		base := uintptr(i) << chunkBits
-		for p := base; p < base+chunkSize; {
-			span := spanOfHeap(p)
-			if span == nil {
-				p += pageSize
-				continue
-			}
-			s.span(span)
-			p = span.start + span.pages*pageSize
-		}
-	}
+	eachSpan(s.span)
 	return s.Count == 0
 }
 

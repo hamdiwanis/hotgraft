@@ -191,6 +191,18 @@ func instance2(p *lib.T)`; got != want {
 	}
 }
 
+func TestRawNames(t *testing.T) {
+	got := RawNames(map[string][]byte{
+		"a.go": []byte("package p\n\nimport \"unsafe\"\n\nvar x = (*T)(unsafe.Pointer(y))\n"),
+		"b.go": []byte("package p\n\nimport u \"unsafe\"\n\nvar z = u.Sizeof(v)\n"),
+		"c.go": []byte("package p\n\nimport \"unsafe\"\n\nvar size = unsafe.Sizeof(S{})\n"),
+		"d.go": []byte("package p\n\n// unsafe.Pointer\nvar other W\n"),
+	})
+	if want := "Pointer Sizeof T p u unsafe v x y z"; strings.Join(got, " ") != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestHiddenStructs(t *testing.T) {
 	for _, tc := range []struct{ decl, want string }{
 		{"type T struct{ a, b int }\nvar x *T", ""},
@@ -203,6 +215,10 @@ func TestHiddenStructs(t *testing.T) {
 		{"type T struct{ a [1][]byte }\nvar x *T", "too small to find: p.T"},
 		{"type T struct{ a *int }\nvar x *T", ""},
 		{"type T struct{}\nvar x *T", "too small to find: p.T"},
+		{"import \"unsafe\"\ntype T struct{ a, b int }\nfunc f(p unsafe.Pointer) { _ = (*T)(p) }", "made with unsafe may be outside the heap: p.T"},
+		{"import \"unsafe\"\ntype T struct{ a, b int; s string }\ntype C struct{ t T }\nfunc f(p []byte) { _ = *(*[1 << 10]C)(unsafe.Pointer(&p[0])) }", "made with unsafe may be outside the heap: [1024]p.C"},
+		{"import \"unsafe\"\ntype T struct{ a, b int; s string }\ntype list []T\nvar x = *(*list)(unsafe.Pointer(new([3]int)))", "made with unsafe may be outside the heap: p.T"},
+		{"import \"unsafe\"\ntype T struct{ a, b int }\ntype C struct{ t *T }\nfunc f(p unsafe.Pointer, t *T) { _, _, _ = (*C)(p), uintptr(p), unsafe.Pointer(t) }", ""},
 	} {
 		uses, err := StructsIn(map[string][]byte{"p.go": []byte("package p\n\n" + tc.decl)}, "p", nil, map[string]bool{"p.T": true})
 		if err != nil {
