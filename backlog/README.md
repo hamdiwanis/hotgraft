@@ -4,5 +4,6 @@ What is planned for hotgraft and not started, most useful first. One file for ea
 
 | Task | |
 |---|---|
+| [Make `-struct-fields` useful with common libraries](struct-fields.md) | First. Most types of a gin or sqlx program restart now |
 | [Publish the VS Code extension on the Marketplace](vscode-marketplace.md) | Needs the maintainer's publisher account |
 | [Support the final Go 1.28](go-1.28.md) | When it is out, around February 2027 |
