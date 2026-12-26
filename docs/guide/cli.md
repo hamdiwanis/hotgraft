@@ -11,6 +11,7 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | Flag | Default | Meaning |
 |---|---|---|
 | `-go CMD` | `go` | Go command to build and patch with. Use it to pick a toolchain, e.g. `-go go1.26.12`. |
+| `-struct-fields` | | Experimental, off by default: patch changed struct fields and tags without a restart, if the program has no value of the old type in use. See [Struct fields](what-patches-live.md#struct-fields). |
 | `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable, and on Linux show patched functions to Delve ([Debugging](debugging.md)). `-gcflags='all=-N -l'` is the same. |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
 | `-on-patch CMD` | | Shell command to run after each save that is live. See [below](#on-patch). |
@@ -80,6 +81,7 @@ Restart reasons:
 | `signature changed: F, ...` | A function's or method's parameter, result or receiver types changed, and the rest of the line says how something could still call the old version. See [Signatures](what-patches-live.md#signatures). |
 | `signature changed: F` | A constant in the signature changed (the `n` of `[n]int`). |
 | `type changed: T` | A type's layout changed, or fields were reordered. A generic type counts if the program may have an instance of it, also if only a constant changed that is the length of an array in it. |
+| `type changed: T, and ...`, `type changed: T, which ...` | Only with `-struct-fields`: why this change of `T` could not be patched. See [Struct fields](what-patches-live.md#struct-fields). |
 | `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
 | `constants renumbered: A was 1, which is B now` | A constant of an `iota` block, or of a type like `type Status int`, lost its value to another name, and the program may have stored it. See [Renumbered constants](what-patches-live.md#renumbered-constants). |
 | `global changed type: V` | A package-level variable has another type. |
@@ -211,7 +213,7 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 |---|---|---|
 | `building` | `package`, `dir` | The program is being built, at the start or for a restart. The old one runs meanwhile. `package` is as in the messages, `dir` its folder. |
 | `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
-| `patched` | `functions`, `variables`, `duration_ms`, `kept_closures`, `startup_only` | A save is live. `functions` has all patched functions by full name, `variables` those that got an initial value, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures), `startup_only` those that [only ran at startup](what-patches-live.md#what-was-made-at-startup), so that nothing calls the new code. |
+| `patched` | `functions`, `variables`, `duration_ms`, `kept_closures`, `startup_only` | A save is live. `functions` has all patched functions by full name (or, if there are none, the types that got other fields or tags), `variables` those that got an initial value, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures), `startup_only` those that [only ran at startup](what-patches-live.md#what-was-made-at-startup), so that nothing calls the new code. |
 | `still_running` | `functions` | About 2 seconds after `patched`: these functions [run on with their old code](what-patches-live.md#when-does-new-code-run), such as a loop in `main`. Those in `startup_only` are left out. The new code is used the next time they are called. It comes once for a patch, and not if something was saved meanwhile. |
 | `unchanged` | | A save changed no function and no embedded file. |
 | `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
@@ -260,7 +262,7 @@ Runs the tests of `PKG`, or of the package in the current folder, and again afte
 | `-fresh` | Run `go test` itself after each save, with any of its flags and packages: slower, but nothing that an earlier run or the setup left behind can change a result. |
 | `-run`, `-skip`, `-v`, `-json`, `-count`, `-short`, `-failfast`, `-timeout`, `-parallel`, `-cpu`, `-shuffle`, `-fullpath` | As for `go test`. `-timeout` holds for each run. `-json` writes the events of `go test -json`, not those of [`hgo run -json`](#json). |
 | `-args ARGS...` | What follows is for the tests. |
-| `-go`, `-poll`, `-debug` | As for [`hgo run`](#hgo-run). |
+| `-go`, `-poll`, `-debug`, `-struct-fields` | As for [`hgo run`](#hgo-run). |
 | `-tags`, `-ldflags`, `-mod`, ... | The [flags of `go build`](#build-flags), as for `hgo run`, except `-overlay`, which is refused. |
 | `-bench`, `-cpuprofile` and other profiles, `-coverprofile`, `-fuzz`, `-vet`, `-c`, `-list`, `-artifacts` | Refused, with the reason. They work with `-fresh`. |
 

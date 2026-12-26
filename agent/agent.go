@@ -66,6 +66,7 @@ var (
 
 func init() {
 	forTests()
+	forLayouts()
 	if os.Getenv("HOTGRAFT") == "off" {
 		return
 	}
@@ -259,13 +260,19 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	types, err := prepareLayouts(req.Layouts)
+	if err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
 	made, names, err := checkInits(computed)
 	if err != nil {
 		resp = fail(err)
 		resp.NeedsRestart = true
 		return resp
 	}
-	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 {
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 {
 		return live()
 	}
 
@@ -277,7 +284,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			step("%d functions are not in the program", n-len(funcs))
 		}
 	}
-	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 {
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 {
 		return live()
 	}
 
@@ -297,6 +304,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		delete(symPtr, name)
 	}
 	maps.Copy(symPtr, shared)
+	types.drop(symPtr)
 	// Functions earlier patches added (the binary has no copy): a patch of
 	// another package may call them. Any copy will do, since patching one
 	// redirects them all.
@@ -315,7 +323,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 
-	load := slices.Clone(funcs)
+	load := append(slices.Clone(funcs), types.load()...)
 	for _, v := range values {
 		load = append(load, goloader.ValueOf(v.name))
 	}
@@ -347,6 +355,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	if len(needInit) > 0 && os.Getenv("HOTGRAFT_NO_INIT") != "" {
 		resp = fail(fmt.Errorf("uses packages whose initialization never ran in this process: %v", needInit))
+		resp.NeedsRestart = true
+		return resp
+	}
+	if types.relaid && len(needInit)+len(computed) > 0 {
+		// It could make values with the new layout while the type has the old one.
+		resp = fail(types.fail("and new code has to be initialized before"))
 		resp.NeedsRestart = true
 		return resp
 	}
@@ -487,6 +501,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 		sets = append(sets, vs...)
 	}
+	relaid, err := types.place(mod)
+	if err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
+	sets = append(sets, relaid...)
 	// All of them or none, and in one moment. With values, it is one at which
 	// the callers are left already (signatures.go).
 	leave := maps.Clone(out)
@@ -497,7 +518,17 @@ func Apply(req proto.Request) (resp proto.Response) {
 	if req.Main {
 		main = trampoline.MainStack(hostSyms["runtime.main"])
 	}
-	patches, err := trampoline.RedirectAllLeft(jumps, entries(leave), patience, sets...)
+	patches, err := types.redirect(func() ([]*trampoline.Patch, error) {
+		return trampoline.RedirectAllLeft(jumps, entries(leave), patience, sets...)
+	})
+	le := (*layoutError)(nil)
+	if errors.As(err, &le) {
+		maps.DeleteFunc(mod.Types, func(name string, _ uintptr) bool { return news.in(name) })
+		record(mod.Types)
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
 	in, ve := (*trampoline.StillInError)(nil), (*trampoline.ValueError)(nil)
 	switch {
 	case errors.As(err, &in) && out[in.Entry] == "":
@@ -543,7 +574,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return resp
 	}
 	recordVars()
+	types.drop(shared)
 	record(mod.Types)
+	for _, l := range types.list {
+		step("%s: new layout", l.name)
+	}
 	defer func() { resp.Main = frames(main) }()
 	for _, f := range funcs {
 		n := len(targets[f])

@@ -12,5 +12,5 @@ import "embed"
 // (internal/build, internal/diff) are left out. The agent has no module
 // dependencies, so there is no go.sum to carry.
 //
-//go:embed go.mod agent internal/goloader internal/onpatch internal/proto internal/trampoline reload
+//go:embed go.mod agent internal/goloader internal/heap internal/onpatch internal/proto internal/trampoline reload
 var Source embed.FS

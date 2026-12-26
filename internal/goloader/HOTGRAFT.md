@@ -43,6 +43,12 @@ Go 1.28 release candidate.
   `debug/elf` / `debug/macho` instead of `cmd/internal/objfile`.
 - `link/hostsyms.go` `HostCode`: the program's code as it is in its file, to
   tell what a debugger changed in memory. `regSymbol` notes where it is.
+- `link/layout.go`: gives a type of the program another layout in place, for
+  `-struct-fields`. `link/value.go` loads the new descriptor as data, and
+  `link/methods.go` takes the types it refers to from the objects. The size of
+  a map's descriptor is `mapTypeSize` in `link/module.1.*.go`. Also what
+  `internal/heap` needs to know about the program's types.
+- `link/hotgraft.go` `ReadObjSymbols` keeps the names of a function's funcdata.
 - `link/debug.go` `Bases`: where a module's code and types start, for debug
   information (`internal/debuginfo`).
 - `obj/abi.go`: the three ABI numbers previously taken from

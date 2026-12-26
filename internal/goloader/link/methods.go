@@ -101,6 +101,17 @@ func (linker *Linker) completeTypes(symPtr map[string]uintptr) error {
 
 // symbol looks at one that is part of the patch.
 func (w *typeWalk) symbol(name string, sym *obj.Sym) error {
+	if strings.HasPrefix(name, layoutPrefix) {
+		// The program may have converted values of the type to an interface,
+		// and reflection gets from there to the new fields.
+		for _, r := range sym.Reloc {
+			if isTypeName(r.SymName) {
+				if err := w.objectType(r.SymName); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if isTypeName(name) {
 		// A type assertion to a new interface type calls no method, but it
 		// needs to know the types of those that a value has.

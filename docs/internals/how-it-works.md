@@ -179,6 +179,19 @@ With `hgo run -debug` on Linux, a debugger sees patched functions. The compiler 
 
 If the files can't be made, hgo hides the packages that changed instead, and says so. The patch doesn't wait for any of this: it is live before hgo begins. All this reads what the compiler and the linker wrote for themselves, so a mistake can be a panic. hgo catches it, since it would end the program too. It empties the list then, which hides all of the program's own packages from debuggers that attach later, and leaves it at that until the program restarts.
 
+## Struct fields (`-struct-fields`)
+
+The experimental flag [`-struct-fields`](../guide/what-patches-live.md#struct-fields) lets a type get another layout. The type stays the same one: its descriptor gets the new contents where it is (`internal/goloader/link/layout.go`), so interface values, maps of types and all code that refers to it go on with the same address. That happens in the same stop of the world as the redirects, and is right as long as nothing with the old layout is left. Four things together tell that:
+
+- **Code.** Old code has the old offsets, and each function that did has other code now, or is gone. So no goroutine may be in one, as with [signatures](signatures.md). hgo also names those with a value of the type in a variable or an expression, which it finds in the source with `go/types` (`internal/diff/structuses.go`): then none is on a stack. Since old values could come from anywhere, functions that earlier saves patched count too.
+- **Variables.** hgo finds package-level variables that had a value from the start, in the source too.
+- **The heap.** With the flag, the agent redirects a function that the runtime calls after each allocation if `GODEBUG` settings ask for it, and notes the type (`internal/heap`). In the stop, it looks at all blocks in use, for one of a type that has the changed one in it. It runs the garbage collector before, and tries again a few times.
+- **What is known of the fields.** `encoding/json` and others keep what they found out with `reflect`. The caches of the standard library are emptied. Any other word in the heap or in a variable that is the address of the type, or of one made of it, such as `*T` or `map[string]T`, counts as such a cache. Only what says what is in an interface doesn't.
+
+If only tags or the names of fields change, the values are fine, and only the last one is looked at.
+
+What escapes this is a reason to restart, and hgo decides that before it asks the agent: see `cmd/hgo/structfields.go`.
+
 ## Where things live
 
 | Path | Role |
@@ -189,6 +202,7 @@ If the files can't be made, hgo hides the packages that changed instead, and say
 | `internal/build` | Package compiles, what `go list` says about packages, embed and language settings. |
 | `internal/diff` | Object diff, closure matching and the "needs restart" rules. |
 | `internal/trampoline` | Writing the jump on each platform. |
+| `internal/heap` | Finds values by their type, for `-struct-fields`. |
 | `internal/debuginfo` | Debug information for loaded code, for `hgo run -debug`. |
 | `internal/goloader` | The modified loader, with a generated slice of the Go toolchain's object reader. |
 | `internal/testprog` | Code for the agent's tests to patch. |

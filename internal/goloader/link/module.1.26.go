@@ -9,6 +9,9 @@ import (
 
 const magic uint32 = 0xFFFFFFF1
 
+// mapTypeSize is the size of internal/abi.MapType (a hotgraft addition).
+const mapTypeSize = 112
+
 // pcHeader holds data used by the pclntab lookups.
 type pcHeader struct {
 	magic      uint32 // 0xFFFFFFF1

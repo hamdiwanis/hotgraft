@@ -96,6 +96,7 @@ func testCmd(args []string) error {
 	poll := fs.Duration("poll", 20*time.Millisecond, "how often to check files for changes")
 	fresh := fs.Bool("fresh", false, "run go test itself for each save, with any of its flags and packages: slower, but nothing that an earlier run or the setup left behind can change a result")
 	flags := newBuildFlags(fs)
+	flags.structFieldsFlag(fs)
 	fs.BoolVar(&flags.debug, "debug", false, "turn off optimizations, for debuggers; -gcflags='all=-N -l' is the same")
 	line := map[string]string{}
 	for _, f := range testFlags {
@@ -118,6 +119,9 @@ func testCmd(args []string) error {
 	}
 	if *poll <= 0 {
 		return fmt.Errorf("-poll must be positive, not %v", *poll)
+	}
+	if *fresh && flags.structs {
+		return errors.New("-struct-fields is for patches, and -fresh makes none")
 	}
 	if *fresh {
 		return newFreshTests(*goBin, flags, line, pkgs, rest, *poll).run()
