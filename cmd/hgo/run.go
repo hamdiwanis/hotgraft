@@ -380,7 +380,9 @@ func (r *runner) patch(dirs []string) {
 	clear(r.pending)
 	var old []string
 	for _, e := range edits {
-		old = append(old, e.d.Kept...)
+		if len(e.c.relayout.Relaid()) == 0 { // the agent has found none then
+			old = append(old, e.d.Kept...)
+		}
 		r.embeds.patched(e.c.s.dir, r.builder.Embeds(e.c.s.dir), e.c.began)
 	}
 	r.signatures.patched(w.replaced, edits)

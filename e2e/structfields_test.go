@@ -91,6 +91,63 @@ func All() []User {
 		page(`{"Name":"ann","Age":7,"Mail":"ann@example.com"}`, `{"Name":"bob","Age":7,"Mail":"bob@example.com"}`))
 }
 
+// TestStructFieldsGeneric uses the type with generic code, of the program and of
+// the standard library. What that has of it, closures too, is gone after each
+// request.
+func TestStructFieldsGeneric(t *testing.T) {
+	prog := func(fields string) map[string]string {
+		return map[string]string{"main.go": serve("\t\"iter\"\n\t\"maps\"\n\t\"slices\"", "use()", "type T struct {\n"+fields+`}
+
+type Box[E any] struct {
+	N int
+	V E
+}
+
+func (b *Box[E]) Get() E { return b.V }
+
+func filter[E any](seq iter.Seq[E], ok func(E) bool) iter.Seq[E] {
+	return func(yield func(E) bool) {
+		for e := range seq {
+			if ok(e) && !yield(e) {
+				return
+			}
+		}
+	}
+}
+
+func second[E any](a, b E) E { return b }
+
+func use() string {
+	users := map[string]T{"ann": {A: "ann", B: 1}, "bob": {A: "bob", B: 2}, "cid": {A: "cid", B: 3}}
+	out := ""
+	if slices.Contains([]string{"ann"}, second(users["bob"], users["ann"]).A) {
+		out = "2 "
+	}
+	for _, name := range slices.Sorted(maps.Keys(users)) {
+		b := Box[T]{V: users[name]}
+		out += b.Get().A
+	}
+	odd := slices.Collect(filter(maps.Values(users), func(t T) bool { return t.B%2 == 1 }))
+	slices.SortFunc(odd, func(a, b T) int { return a.B - b.B })
+	next, stop := iter.Pull(slices.Values(odd))
+	defer stop()
+	first, _ := next()
+	return fmt.Sprintf("%s %+v %v", out, first, len(odd))
+}
+`)}
+	}
+	s := startFlags(t, prog("\tA string\n\tB int\n"), structFields)
+	if got := s.Body("/"); got != "2 annbobcid {A:ann B:1} 2\n" {
+		t.Fatal(got)
+	}
+	step(t, s, "in front", prog("\tC []int\n\tA string\n\tB int\n"), Patched, "2 annbobcid {C:[] A:ann B:1} 2")
+	step(t, s, "another order", prog("\tB int\n\tA string\n"), Patched, "2 annbobcid {B:1 A:ann} 2")
+	step(t, s, "back", prog("\tA string\n\tB int\n"), Patched, "2 annbobcid {A:ann B:1} 2")
+	if strings.Contains(s.Log(), "keep their old code") {
+		t.Errorf("hgo tells about closures that are gone:\n%s", s.Log())
+	}
+}
+
 // TestStructFieldsRestart has a case for each place where a value with the old
 // fields can be, or what is known of them.
 func TestStructFieldsRestart(t *testing.T) {
@@ -111,7 +168,10 @@ func TestStructFieldsRestart(t *testing.T) {
 		{"captured", "", "len(kept)", "var kept = make([]func() string, 1)\n\nfunc keep(t T) { kept[0] = func() string { return t.A } }\n\nfunc init() { go keep(T{A: \"x\"}) }\n",
 			"type changed: main.T, and a value of a closure that has one is in use"},
 		{"captured by generic code", "", "len(kept)", "var kept = make([]func() any, 1)\n\nfunc keep[E any](e E) { kept[0] = func() any { return e } }\n\nfunc init() { go keep(T{A: \"x\"}) }\n",
-			"type changed: main.T, and closures keep their old code: main.keep[go.shape."},
+			"type changed: main.T, and a value of a closure that has one is in use"},
+		{"an iterator", "\t\"iter\"", "len(kept)", "var kept = make([]iter.Seq[*T], 1)\n\nfunc keep(ts []T) { kept[0] = pointers(ts) }\n\nfunc pointers[E any](es []E) iter.Seq[*E] {\n\treturn func(yield func(*E) bool) {\n\t\tfor i := range es {\n\t\t\tif !yield(&es[i]) {\n\t\t\t\treturn\n\t\t\t}\n\t\t}\n\t}\n}\n\nfunc init() { go keep(nil) }\n",
+			"type changed: main.T, and a closure that is in use keeps its old code: main.pointers[...].func1"},
+		{"a function value", "", "len(kept)", "var kept = make([]any, 1)\n\nfunc keep() { kept[0] = func(struct{ n int }) any { return new(T) } }\n\nfunc init() { go keep() }\n", "type changed: main.T, and closures keep their old code: main.keep"},
 		{"on a stack", "\t\"time\"", "1", "func loop() {\n\tt := T{A: \"x\"}\n\tfor len(t.A) > 0 {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n\nfunc init() { go loop() }\n",
 			"type changed: main.T, and main.loop, which uses it, is still running"},
 		{"in a variable", "", "kept.A", "var kept T\n", "global changed type: main.kept"},
@@ -184,6 +244,16 @@ func TestStructFieldsEarlier(t *testing.T) {
 		step(t, s, "no longer added", prog(one, less, "\tlib.Add()\n"+wait), Patched, "x")
 		step(t, s, "change", prog(two, less, "\tlib.Add()\n"+wait), Restart, "x")
 		says(t, s, "type changed: lib.T, and an earlier version of lib may have put a constant one into an interface")
+	})
+	t.Run("closure", func(t *testing.T) {
+		t.Parallel()
+		keep := func(n, use string) string {
+			return "\nvar f func() any\n\nfunc Keep() {\n\tn := " + n + "\n\tf = func() any { Kept = nil; " + use + "; return New() }\n}\n"
+		}
+		s := startFlags(t, prog(one, keep("len(Kept)", "n++"), "\tlib.Keep()\n"+wait), structFields)
+		step(t, s, "captures something else", prog(one, keep("string(rune(len(Kept)))", "n += n"), "\tlib.Keep()\n"+wait), Patched, "x")
+		step(t, s, "change", prog(two, keep("string(rune(len(Kept)))", "n += n"), "\tlib.Keep()\n"+wait), Restart, "x")
+		says(t, s, "type changed: lib.T, and a closure that is in use keeps its old code: example.com/app/lib.Keep.func1")
 	})
 	t.Run("unsafe", func(t *testing.T) {
 		t.Parallel()

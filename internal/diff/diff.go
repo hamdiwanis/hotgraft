@@ -155,6 +155,9 @@ type Result struct {
 	// Kept are the functions with such closures that can outlive the call
 	// that made them: those keep their old code.
 	Kept []string
+	// KeptFixed are those among them with such a closure that captures nothing:
+	// it is not on the heap, but where the linker put it.
+	KeptFixed []string
 	// Gone and Remains are for the next comparison, when the new object is the
 	// old one.
 	Gone    Gone
@@ -327,6 +330,14 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	// it is redirected too. The closure of an init function (a handler
 	// registered there) has no other way to change: init never runs again.
 	kept := map[string]bool{}
+	fixed := map[string]bool{} // function values that are referred to
+	for _, s := range oldSyms {
+		for _, r := range s.Reloc {
+			if strings.HasSuffix(r.SymName, "·f") {
+				fixed[r.SymName] = true
+			}
+		}
+	}
 	pairs := map[string]string{} // all of matchClosures
 	for root := range o.tree.children {
 		if _, ok := o.tree.parent[root]; ok {
@@ -341,7 +352,12 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 				res.Closures[a] = b
 			}
 			if b == "" {
-				kept[root] = kept[root] || o.captures().lasting(oldSyms[a])
+				if o.captures().lasting(oldSyms[a]) {
+					kept[root] = true
+					if fixed[a+"·f"] {
+						res.KeptFixed = append(res.KeptFixed, root)
+					}
+				}
 			} else if !same(o, n, a, b) {
 				// Its own code can be the same, and only the call of a defer
 				// or go statement in it another one: the compiler makes a
@@ -356,6 +372,8 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		}
 	}
 	slices.Sort(res.Kept)
+	slices.Sort(res.KeptFixed)
+	res.KeptFixed = slices.Compact(res.KeptFixed)
 	replaced.leave(o, n, prefix, pairs, res, changed)
 	res.Inside = inside(o, n, res.Closures, changed)
 	for name, s := range newSyms {

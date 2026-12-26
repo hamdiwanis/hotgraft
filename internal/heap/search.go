@@ -32,17 +32,22 @@ type Search struct {
 	hchan    uintptr // the type of channels, if their buffer can have pointers
 	elemType uintptr // the offset of runtime.hchan.elemtype
 
+	// Closures are the entries of functions, sorted. A closure on the heap that
+	// runs one counts.
+	Closures []uintptr
+
 	Skip [][2]uintptr // parts of the heap that say nothing: lists of all types
 
 	// What was found: values of a type, or if there are none, something that is
 	// about one, at At. In is the type of what that is in, 0 if it is a variable
 	// or not known, or the type of channels if it is one for values of Type.
-	Type  Type
-	Count int
-	About bool
-	In    Type
-	At    uintptr
-	Busy  bool // a goroutine was allocating, or using reflect with one of the types
+	Type    Type
+	Count   int
+	About   bool
+	In      Type
+	At      uintptr
+	Closure uintptr // the entry of one of Closures, 0 if there was none
+	Busy    bool    // a goroutine was allocating, or using reflect with one of the types
 }
 
 // Type is the address of a type's descriptor. The search passes over values
@@ -111,6 +116,17 @@ func (t *rtype) runtimes() bool {
 	pkg := (*structType)(unsafe.Pointer(t)).pkgPath // an internal/abi.Name
 	const name = "runtime"
 	return pkg != nil && pkg[1] == uint8(len(name)) && string(pkg[2:2+len(name)]) == name
+}
+
+// closure reports whether the compiler made the type for closures: a struct that
+// begins with F uintptr, the code.
+func (t *rtype) closure() bool {
+	if t.Kind() != reflect.Struct || len(t.fields()) == 0 {
+		return false
+	}
+	f := t.fields()[0]
+	name := *(**[3]byte)(unsafe.Pointer(&f.name)) // an internal/abi.Name
+	return f.typ.Kind() == reflect.Uintptr && name[1] == 1 && name[2] == 'F'
 }
 
 func at(p uintptr) *rtype { return *(**rtype)(unsafe.Pointer(&p)) }
@@ -257,7 +273,7 @@ const pageSize = 8192
 
 // Gone reports whether nothing is left. The world has to be stopped.
 func (s *Search) Gone() bool {
-	s.Type, s.Count, s.About, s.In, s.Busy = 0, 0, false, 0, gcphase != 0
+	s.Type, s.Count, s.About, s.In, s.Closure, s.Busy = 0, 0, false, 0, 0, gcphase != 0
 	if s.Busy {
 		return false
 	}
@@ -275,7 +291,7 @@ func (s *Search) Gone() bool {
 		}
 	}
 	eachSpan(s.span)
-	return s.Count == 0
+	return s.Count == 0 && s.Closure == 0
 }
 
 func (s *Search) span(span *mspan) {
@@ -291,6 +307,18 @@ func (s *Search) span(span *mspan) {
 		}
 		if t == unknown && size > 512 && size <= 32<<10 {
 			t = word(p) // from before Start
+		}
+		if t != untyped && len(s.Closures) > 0 && (t == unknown || at(t).closure()) {
+			q := p
+			if headed(p, size) {
+				q += 8
+			}
+			// The code is what a closure begins with.
+			if w := word(q); w >= s.Closures[0] && w <= s.Closures[len(s.Closures)-1] {
+				if _, ok := slices.BinarySearch(s.Closures, w); ok {
+					s.Closure = w
+				}
+			}
 		}
 		if t == untyped {
 			// Bytes, or the hash of something. Or a channel whose buffer has no

@@ -381,16 +381,45 @@ func (r *Result) uses(name string, uses *StructUses) bool {
 }
 
 // Resizes returns those of the names in r.Resized whose signature has a changed
-// type in it.
-func (r *Result) Resizes(uses *StructUses) (known, other []string) {
+// type in it. changed are those types, by symbol name without the "type:". All
+// that calls such a function knows the type, and so does what calls an instance
+// of a generic function for it.
+func (r *Result) Resizes(uses *StructUses, changed map[string]bool) (known, other []string) {
 	for _, name := range r.Resized {
-		if uses.Signatures[position(r.old.syms[name])] || uses.Signatures[position(r.new.syms[name])] {
+		if instanceFor(name, changed) || uses.Signatures[position(r.old.syms[name])] || uses.Signatures[position(r.new.syms[name])] {
 			known = append(known, name)
 		} else {
 			other = append(other, name)
 		}
 	}
 	return known, other
+}
+
+// instanceFor reports whether one of the types is a type argument in the name of
+// a function, or in one.
+func instanceFor(name string, types map[string]bool) bool {
+	i := strings.Index(name, "[")
+	if i < 0 {
+		return false
+	}
+	for t := range types {
+		for rest := name[i:]; ; {
+			j := strings.Index(rest, t)
+			if j < 0 {
+				break
+			}
+			before, after := rest[j-1], rest[j+len(t):]
+			if strings.IndexByte("[]*, (", before) >= 0 && (after == "" || strings.IndexByte("[],) ;", after[0]) >= 0) {
+				return true
+			}
+			rest = after
+			if rest == "" {
+				break
+			}
+			rest = "." + rest
+		}
+	}
+	return false
 }
 
 // Declared returns the types in r.Layouts that the source of the package names.

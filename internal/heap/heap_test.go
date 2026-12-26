@@ -254,3 +254,25 @@ func TestValues(t *testing.T) {
 	}
 	runtime.KeepAlive(kept)
 }
+
+func TestClosures(t *testing.T) {
+	start(t)
+	n, large := 1, [100]int{}
+	for name, f := range map[string]func() int{
+		"small": func() int { n++; return n },
+		"large": func() int { return large[n%len(large)] },
+	} {
+		kept := []any{f, []uintptr{**(**uintptr)(unsafe.Pointer(&f)) + 1, 2, 3}} // only the first is a closure
+		s := users(false)
+		code := **(**uintptr)(unsafe.Pointer(&f))
+		s.Closures = []uintptr{code - 1, code, code + 1}
+		if search(s) || s.Closure != code {
+			t.Errorf("%s: found %#x, want %#x", name, s.Closure, code)
+		}
+		s.Closures = []uintptr{code - 1, code + 1}
+		if !search(s) {
+			t.Errorf("%s: found %#x", name, s.Closure)
+		}
+		runtime.KeepAlive(kept)
+	}
+}
