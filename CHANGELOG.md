@@ -2,6 +2,11 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Fixed
+- On Linux and macOS, the program ends if hgo is killed (`kill -9`, or by the system when memory runs out). It kept running, and could keep its port. So do the command of `-on-patch`, with what it left in the background, and the tests of `hgo test`. [More](https://hamdiwanis.github.io/hotgraft/internals/platforms#if-hgo-is-killed)
+
 ## v0.6.0 — 2026-12-25
 
 ### Added

@@ -44,7 +44,7 @@ For a plugin:
   | `waiting_for_debugger`, `refused` | A debugger holds the program, or has a breakpoint in the way. |
 
 - **Keep the list of compile errors** from the last `compile_error`. They are fixed with the next `patched`, `unchanged` or `watching`. `column` counts bytes; many editors count characters or UTF-16 units.
-- **Stop it** on Linux and macOS with `SIGTERM` to hgo, which stops the program too and kills it after 5 seconds, or on a second signal. Don't kill hgo there: the program would keep running. On Windows end the hgo process; the system ends the program with it.
+- **Stop it** on Linux and macOS with `SIGTERM` to hgo, which stops the program too and kills it after 5 seconds, or on a second signal. If hgo itself is killed, the program still ends, but that can take a few seconds longer, and hgo leaves its temporary folder. On Windows end the hgo process; the system ends the program with it.
 - **If the editor crashes**, hgo notices that nobody reads the events, and stops the program (on Windows with the next event).
 
 The first build can fail, and then hgo exits: start it again when something is saved, or let the user do it. If the build for a restart fails, hgo keeps the old program and tries again with the next save itself. After a crash it stays too, and starts the program again with the next save. A command that restarts the program doesn't have to stop hgo: `hgo restart PID` does it, with the process id of hgo or of the program, and works in all of these cases.

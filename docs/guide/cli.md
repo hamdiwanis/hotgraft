@@ -184,7 +184,7 @@ It also runs **after a restart**, since that makes a save live as well, and what
 | `HOTGRAFT_FUNCS` | The patched functions by full name (`main.render`, `example.com/app/store.(*DB).Get`), one per line. After a restart, those patched since, usually none. Longer than 16 KiB, it is cut and the last line is `...`. |
 | `HOTGRAFT_VARS` | The variables that got an initial value (`main.limits`), likewise. |
 
-hgo doesn't wait for the command. If more is saved while it runs, it runs once more when it is done, for all of that together. If it fails, hgo prints a warning (`hgo ! -on-patch: exit status 1`) and carries on. What it prints goes to standard error. When hgo exits, it ends the command and whatever the command left in the background. On Linux and macOS it can't if it is killed itself (`kill -9`).
+hgo doesn't wait for the command. If more is saved while it runs, it runs once more when it is done, for all of that together. If it fails, hgo prints a warning (`hgo ! -on-patch: exit status 1`) and carries on. What it prints goes to standard error. When hgo exits, it ends the command and whatever the command left in the background. That happens even if hgo is [killed itself](#stopping-and-exit-codes).
 
 For code of the program itself that should run after a patch, there is [`reload.OnPatch`](what-patches-live.md#what-was-made-at-startup).
 
@@ -226,6 +226,8 @@ After `compile_error`, `refused` and `error` the program keeps running the last 
 ### Stopping and exit codes
 
 Ctrl-C stops the program and then hgo. In a terminal the program gets Ctrl-C directly, as it would under `go run`; hgo doesn't send it a second one. A `SIGTERM` sent to hgo is passed on to the program, and `SIGHUP` (the terminal was closed) ends it too, unless hgo was started with `nohup`. If the program hasn't exited after 5 seconds, or on a second Ctrl-C, hgo kills it.
+
+If hgo itself is killed (`kill -9`), the program is asked to end too, and killed after 5 seconds. So is what `-on-patch` and `hgo test` started. [Platforms](../internals/platforms.md#if-hgo-is-killed) says how.
 
 When the program ends by itself, hgo exits with its exit code, or 128 plus the signal number if a signal ended it, so scripts see what they would see without hgo. That goes for a program that ends while hgo builds the next one, too.
 

@@ -18,6 +18,9 @@ import (
 // there. While there is a file hold, it stays and lets the file alive grow. With
 // HGO_TEST_PARENT it starts another one that does so, and waits for it.
 func TestMain(m *testing.M) {
+	if os.Getenv("HGO_TEST_KILLED") != "" {
+		killedHgo()
+	}
 	dir := os.Getenv("HGO_TEST_HOOK")
 	if dir == "" {
 		os.Exit(m.Run())
