@@ -202,7 +202,38 @@ func compileWith(t *testing.T, dir, name, pkgPath, src, importcfg string) Object
 		}
 	}
 	caps, leaks := r.Parse(map[string][]byte{f: []byte(src)})
-	return Object{File: out, Captures: func() Captures { return caps }, Leaks: func() Leaks { return leaks }}
+	return Object{File: out, Captures: func() Captures { return caps }, Leaks: func() Leaks { return leaks }, Export: func(pkgPath string) ([]byte, error) {
+		cfg, err := os.ReadFile(importcfg)
+		if err != nil {
+			return nil, err
+		}
+		_, file, _ := strings.Cut(string(cfg), "packagefile "+pkgPath+"=")
+		file, _, _ = strings.Cut(file, "\n")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		// It is the first member, as in build.ExportData.
+		var size int
+		if _, err := fmt.Sscan(string(data[56:66]), &size); err != nil {
+			return nil, err
+		}
+		return data[68:][:size], nil
+	}}
+}
+
+// importcfgWith adds a package to a copy of an importcfg.
+func importcfgWith(t *testing.T, importcfg, pkgPath, file string) string {
+	t.Helper()
+	cfg, err := os.ReadFile(importcfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(t.TempDir(), "importcfg")
+	if err := os.WriteFile(f, fmt.Appendf(cfg, "packagefile %s=%s\n", pkgPath, file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return f
 }
 
 func objects(t *testing.T, pkgPath, before, after string) *Result {

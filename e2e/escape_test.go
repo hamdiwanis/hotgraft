@@ -141,6 +141,131 @@ func request() (wrong int) {
 	}
 }
 
+// TestEscapeGeneric edits generic functions while a loop, and a closure from
+// before the last patch, go on calling them. The compiler makes their code in
+// the package that calls them, and says less about them than about others.
+func TestEscapeGeneric(t *testing.T) {
+	lib := func(each, conv, add string) map[string]string {
+		return map[string]string{"lib/lib.go": `package lib
+
+import "sync"
+
+var Calls int
+
+func Each[T any](xs []T, f func(T)) {
+	` + each + `
+	for _, x := range xs {
+		f(x)
+	}
+}
+
+func Convert[T, U any](xs []T, f func(T) U) (out []U) {
+	` + conv + `
+	for _, x := range xs {
+		out = append(out, f(x))
+	}
+	return out
+}
+
+type Log[T any] struct {
+	mu   sync.Mutex
+	Kept []*T
+	last *T
+}
+
+func (l *Log[T]) Add(p *T) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	` + add + `
+}
+
+func (l *Log[T]) All() []*T {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Kept
+}
+`}
+	}
+	main := func(version, captured string) map[string]string {
+		return map[string]string{"main.go": serve("\t\"runtime\"\n\t\"time\"\n\n\t\"example.com/app/lib\"\n", `check("`+version+`")`, `
+type T struct {
+	n, seven int
+	pad      [6]int
+}
+
+var log, other lib.Log[T]
+
+func use(i int, log *lib.Log[T]) {
+	x := T{n: i, seven: 7 * i}
+	lib.Each([]int{1, 2}, func(n int) { x.pad[n] = i })
+	log.Add(&x)
+	y := T{n: i}
+	for _, p := range lib.Convert([]int{7}, func(n int) *T { y.seven = n * i; return &y }) {
+		log.Add(p)
+	}
+}
+
+func loop() {
+	for i := 1; ; i++ {
+		x := T{n: i, seven: 7 * i}
+		lib.Each([]int{1, 2}, func(n int) { x.pad[n] = i })
+		log.Add(&x)
+		for _, p := range lib.Convert([]int{7}, func(n int) T { return T{n: i, seven: n * i} }) {
+			log.Add(&p)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func newJob(a, b int) func() {
+	return func() {
+		x := T{n: 1, seven: 7}
+		lib.Each([]int{1, 2}, func(n int) { x.pad[n] = `+captured+` })
+		other.Add(&x)
+	}
+}
+
+var job = newJob(1, 2)
+
+func init() { go loop() }
+
+func check(version string) string {
+	for range 10 {
+		job()
+		use(1, &other)
+	}
+	time.Sleep(20 * time.Millisecond)
+	runtime.GC()
+	all, wrong := append(log.All(), other.All()...), 0
+	for _, p := range all {
+		if p.seven != 7*p.n {
+			wrong++
+		}
+	}
+	return fmt.Sprint(version, " ", len(all) > 0, " ", wrong)
+}
+`)}
+	}
+	const (
+		cp   = "q := *p; l.last = &q; l.Kept = append(l.Kept, &q)"
+		keep = "q := *p; l.last = &q; l.Kept = append(l.Kept, p)" // the copy is for the same uses of T
+	)
+	files := lib("", "", cp)
+	files["main.go"] = main("v1", "a")["main.go"]
+	s := startOne(t, files)
+	step(t, s, "a closure keeps its old code", main("v2", "a + b"), Patched, "v2 true 0")
+	step(t, s, "one that calls what it is passed", lib("Calls++", "", cp), Patched, "v2 true 0")
+	step(t, s, "one that uses what that returns", lib("Calls++", "Calls++", cp), Patched, "v2 true 0")
+	step(t, s, "a method that keeps a copy", lib("Calls++", "Calls++", "Calls++; "+cp), Patched, "v2 true 0")
+	step(t, s, "a method that keeps its parameter", lib("Calls++", "Calls++", keep), Restart, "v2 true 0")
+	for _, why := range []string{" now keeps p, which can be on the stack of main.newJob.func1's old code", " now keeps p, which can be on the stack of main.loop, which is still running"} {
+		if strings.Contains(s.Log(), why) {
+			return
+		}
+	}
+	t.Errorf("hgo did not say why:\n%s", s.Log())
+}
+
 // TestStringBytes makes a function write to a []byte that its caller made of a
 // constant string, which is in memory that can't be written.
 func TestStringBytes(t *testing.T) {

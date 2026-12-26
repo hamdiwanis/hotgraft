@@ -30,14 +30,18 @@ type Object struct {
 	// that is unknown. It is called only if closures may have changed.
 	Captures func() Captures
 	Leaks    func() Leaks // where its parameters go (Report), nil if that is unknown
-	Gone     Gone         // for the old object: what the process has besides it
-	Remains  Remains      // for the old object: what code older than it calls
-	Replaced *Replaced    // for the new one: what Replace returned, if signatures changed
+	// Export returns the export data of a package that it was compiled with
+	// (build.ExportData). It is for the new object, and only called if old code
+	// calls a generic function that changed; nil if there is none.
+	Export   func(pkgPath string) ([]byte, error)
+	Gone     Gone      // for the old object: what the process has besides it
+	Remains  Remains   // for the old object: what code older than it calls
+	Replaced *Replaced // for the new one: what Replace returned, if signatures changed
 }
 
 func (o Object) leaks() Leaks {
 	if o.Leaks == nil {
-		return nil
+		return Leaks{}
 	}
 	return o.Leaks()
 }
@@ -173,6 +177,7 @@ type Result struct {
 	prefix             string // of the package's symbols
 	old, new           *side
 	oldLeaks, newLeaks func() Leaks
+	export             func(pkgPath string) ([]byte, error)
 	pairs              map[string]string // all of matchClosures
 	replaced           Remains           // the old code that the patch replaces
 }
@@ -213,7 +218,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	}
 
 	changed := map[string]bool{}
-	res := &Result{Closures: map[string]string{}, Gone: Gone{}, prefix: prefix, old: o, new: n, oldLeaks: oldObj.leaks, newLeaks: newObj.leaks}
+	res := &Result{Closures: map[string]string{}, Gone: Gone{}, prefix: prefix, old: o, new: n, oldLeaks: oldObj.leaks, newLeaks: newObj.leaks, export: newObj.Export}
 	for name, d := range oldObj.Gone {
 		if _, ok := newSyms[name]; !ok {
 			if replaced.has(name) {

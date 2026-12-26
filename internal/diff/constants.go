@@ -92,11 +92,14 @@ func openArchive(file string) (io.ReadCloser, error) {
 	}
 	head := make([]byte, 4096) // the mark is near the beginning
 	n, _ := io.ReadFull(f, head)
-	head = bytes.Replace(head[:n], []byte("\n$$B\np"), []byte("\n$$B\nu"), 1)
 	return struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), f), f}, nil
+	}{io.MultiReader(bytes.NewReader(readable(head[:n])), f), f}, nil
+}
+
+func readable(export []byte) []byte {
+	return bytes.Replace(export, []byte("\n$$B\np"), []byte("\n$$B\nu"), 1)
 }
 
 // noImports is an importer without any packages.
