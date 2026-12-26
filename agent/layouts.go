@@ -61,6 +61,7 @@ type layouts struct {
 	name   string // proto.Layouts.Name
 	list   []layout
 	relaid bool
+	called bool // functions of the program that may have dropped its values
 	search *heap.Search
 	// closures are those that keep their old code, by its address.
 	closures map[uintptr]string

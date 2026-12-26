@@ -58,6 +58,6 @@ func OnPatch(f func(Patch)) (remove func()) {
 // empties needs a lock or an atomic value, and can be filled again before the
 // save is patched. Then hgo tries again: f can be called several times for one
 // save. The program can also restart after the call. If f panics, the panic is
-// printed to standard error and hgo goes on; if it doesn't return within two
-// seconds, the program restarts.
+// printed to standard error and hgo goes on; if all functions together take
+// longer than two seconds, the program restarts.
 func BeforeTypeChange(f func()) (remove func()) { return onpatch.AddBefore(f) }

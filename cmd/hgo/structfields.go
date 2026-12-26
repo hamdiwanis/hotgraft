@@ -26,7 +26,7 @@ func (f *buildFlags) past() *pastCode {
 	if !f.structs {
 		return nil
 	}
-	return &pastCode{funcs: map[string]bool{}, constants: map[string]bool{}, raw: map[string]bool{}, methods: map[string]bool{}}
+	return &pastCode{funcs: map[string]bool{}, constants: map[string]bool{}, raw: map[string]bool{}, refs: map[string]map[string]bool{}, methods: map[string]bool{}}
 }
 
 // forStructFields tells the agent to note the types of values.
@@ -44,6 +44,8 @@ type pastCode struct {
 	constants map[string]bool
 	// raw are the names in files that used unsafe.Pointer, see diff.RawNames.
 	raw map[string]bool
+	// refs is what the types of earlier sources mention, see diff.AddTypeNames.
+	refs map[string]map[string]bool
 	// methods are the types that may have had methods, see diff.MethodNames.
 	methods map[string]bool
 }
@@ -56,9 +58,44 @@ func (p *pastCode) replaced(sources map[string][]byte) {
 	for _, name := range diff.RawNames(sources) {
 		p.raw[name] = true
 	}
+	diff.AddTypeNames(p.refs, sources)
 	for _, name := range diff.MethodNames(sources) {
 		p.methods[name] = true
 	}
+}
+
+// rawTypes returns p.raw with all that types of those names stand for or have in
+// them, in any package and at any time: type Alias = lib.T.
+func (p *pastCode) rawTypes(sessions map[string]*session) map[string]bool {
+	if len(p.raw) == 0 {
+		return nil
+	}
+	refs := map[string]map[string]bool{}
+	for _, s := range sessions {
+		diff.AddTypeNames(refs, s.sources)
+	}
+	out := map[string]bool{}
+	var add func(name string)
+	add = func(name string) {
+		if out[name] {
+			return
+		}
+		out[name] = true
+		for n := range refs[name] {
+			add(n)
+		}
+		for _, s := range sessions {
+			if s.structs != nil {
+				for n := range s.structs.refs[name] {
+					add(n)
+				}
+			}
+		}
+	}
+	for name := range p.raw {
+		add(name)
+	}
+	return out
 }
 
 // add records that the code d compares with the one before it now runs.
@@ -199,8 +236,9 @@ func structFields(edits []edit, left map[string]string, sessions map[string]*ses
 				break
 			}
 		}
+		raw := s.structs.rawTypes(sessions)
 		for name := range changed {
-			if s.structs.raw[name[strings.LastIndex(name, ".")+1:]] {
+			if raw[name[strings.LastIndex(name, ".")+1:]] {
 				restart("an earlier version of " + pkg + " may have made one with unsafe, outside the heap")
 				break
 			}

@@ -73,6 +73,7 @@ const maxObjects = 1024
 
 // forget empties all of them, and lets the program empty its own.
 func (ls *layouts) forget() error {
+	ls.called = ls.called || len(onpatch.Before()) > 0
 	if err := beforeTypeChange(); err != nil {
 		return ls.fail("and " + err.Error())
 	}
@@ -99,6 +100,7 @@ func (ls *layouts) forget() error {
 }
 
 // beforeTypeChange calls the functions registered with reload.BeforeTypeChange.
+// They have layoutLimit together: a restart is better than a longer wait.
 func beforeTypeChange() error {
 	done := make(chan struct{})
 	go func() {
@@ -121,7 +123,7 @@ func beforeTypeChange() error {
 	case <-done:
 		return nil
 	case <-time.After(layoutLimit):
-		return fmt.Errorf("a function registered with reload.BeforeTypeChange did not return within %v", layoutLimit)
+		return fmt.Errorf("the functions registered with reload.BeforeTypeChange did not return within %v", layoutLimit)
 	}
 }
 

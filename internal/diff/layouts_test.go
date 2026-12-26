@@ -2,6 +2,7 @@ package diff
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -219,6 +220,7 @@ func TestHiddenStructs(t *testing.T) {
 		{"type T[E any] struct{ a E }\nfunc f[E any]() any { return new(T[E]) }", "too small to find: p.T[E]"},
 		{"type T[E any] struct{ a []E; b E; n int }\nfunc f[E any]() any { return new(T[E]) }", ""},
 		{"type T struct{ a *int }\nvar x *T", ""},
+		{"import \"unsafe\"\ntype T struct{ a, b int }\ntype P *P\nfunc f(p unsafe.Pointer) { _ = P(p) }", ""},
 		{"type T struct{}\nvar x *T", "too small to find: p.T"},
 		{"import \"unsafe\"\ntype T struct{ a, b int }\nfunc f(p unsafe.Pointer) { _ = (*T)(p) }", "made with unsafe may be outside the heap: p.T"},
 		{"import \"unsafe\"\ntype T struct{ a, b int; s string }\ntype C struct{ t T }\nfunc f(p []byte) { _ = *(*[1 << 10]C)(unsafe.Pointer(&p[0])) }", "made with unsafe may be outside the heap: [1024]p.C"},
@@ -232,6 +234,18 @@ func TestHiddenStructs(t *testing.T) {
 		got := strings.Join(uses.Hidden, "; ")
 		if tc.want == "" && got != "" || !strings.HasSuffix(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.decl, got, tc.want)
+		}
+	}
+}
+
+func TestMethodOf(t *testing.T) {
+	types := map[string]bool{"main.T": true, "main.Page": true}
+	for name, want := range map[string]bool{
+		"main.T.f": true, "main.(*T).f": false, "main.Tx.f": false, "main.f": false, "main.Page[main.T].f": true, "main.Page[go.shape.string].f": true,
+		"main.(*Page[main.T]).f": false, "main.Pages[main.T].f": false,
+	} {
+		if got := methodOf(name, types); got != want {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }
@@ -261,5 +275,19 @@ func (D[T]) M() {}
 `)})
 	if want := []string{"A", "C", "D"}; !slices.Equal(got, want) {
 		t.Errorf("types that may have methods: %q, want %q", got, want)
+	}
+}
+
+func TestAddTypeNames(t *testing.T) {
+	refs := map[string]map[string]bool{}
+	AddTypeNames(refs, map[string][]byte{"a.go": []byte(`package a
+type A = lib.Box[string]
+type P *T
+type S struct { name T; p *U; list []V; more [2]W; in struct{ x X } }
+`)})
+	for name, want := range map[string]string{"A": "Box lib string", "P": "T", "S": "T W X"} {
+		if got := strings.Join(slices.Sorted(maps.Keys(refs[name])), " "); got != want {
+			t.Errorf("%s mentions %q, want %q", name, got, want)
+		}
 	}
 }

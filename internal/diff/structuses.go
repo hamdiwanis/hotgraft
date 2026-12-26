@@ -237,7 +237,11 @@ func (x *structUses) raw(n *ast.CallExpr) {
 		return
 	}
 	t := x.info.TypeOf(n.Fun)
-	for !x.holds(t) {
+	for seen := map[types.Type]bool{}; !x.holds(t); {
+		if seen[t] {
+			return // type P *P
+		}
+		seen[t] = true
 		switch u := t.Underlying().(type) {
 		case *types.Pointer:
 			t = u.Elem()
@@ -279,6 +283,48 @@ func RawNames(files map[string][]byte) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// AddTypeNames adds to refs what the declaration of each type in the files
+// mentions, by the name of the type. What a struct only refers to, with a
+// pointer for example, is not in it.
+func AddTypeNames(refs map[string]map[string]bool, files map[string][]byte) {
+	for name, src := range files {
+		f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+		if err != nil {
+			continue // it was compiled
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if t, ok := n.(*ast.TypeSpec); ok {
+				if refs[t.Name.Name] == nil {
+					refs[t.Name.Name] = map[string]bool{}
+				}
+				var visit func(n ast.Node) bool
+				in := false // a struct
+				visit = func(n ast.Node) bool {
+					switch n := n.(type) {
+					case *ast.StructType:
+						was := in
+						in = true
+						for _, f := range n.Fields.List {
+							ast.Inspect(f.Type, visit)
+						}
+						in = was
+						return false
+					case *ast.StarExpr, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType:
+						return !in
+					case *ast.ArrayType:
+						return !in || n.Len != nil
+					case *ast.Ident:
+						refs[t.Name.Name][n.Name] = true
+					}
+					return true
+				}
+				ast.Inspect(t.Type, visit)
+			}
+			return true
+		})
+	}
 }
 
 // MethodNames returns the names of the types in the files whose values may have

@@ -279,6 +279,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 	defer func() {
 		if !resp.OK {
 			undo()
+			if types.called && !resp.NeedsRestart {
+				// They won't be made again without a patch.
+				resp.Error += ", and reload.BeforeTypeChange may have dropped values already"
+				resp.NeedsRestart, resp.Breakpoints = true, nil
+			}
 		}
 	}()
 	made, names, err := checkInits(computed)
