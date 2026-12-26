@@ -55,7 +55,7 @@ func findStub(entry uintptr, b []byte) (s stub, ok bool) {
 			if !isRel || s.lo == 0 || uintptr(int64(next)+int64(rel)) != entry {
 				return stub{}, false
 			}
-			s.hi = next
+			s.start, s.back, s.hi = start, pc, next
 			return s, true
 		case x86asm.RET:
 			return stub{}, false

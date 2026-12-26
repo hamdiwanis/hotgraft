@@ -15,7 +15,7 @@ func makeThunk(entry uintptr, o *original, n int, at uintptr) (thunk []byte, fro
 		return nil, 0, nil, 0
 	}
 	back := jumpTo(at+4, entry+4)
-	from = o.stub.hi - 4 // the stub's B
+	from = o.stub.back
 	jump = jumpTo(from, at)
 	if len(back) != 4 || len(jump) != 4 {
 		return nil, 0, nil, 0

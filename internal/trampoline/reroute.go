@@ -9,8 +9,8 @@ import (
 
 // Waiting until no goroutine is stopped in the old version's stub (stub.go)
 // can take forever: stopping the world is itself what makes a goroutine that
-// calls the function in a loop stop there. So the stub is changed first. The
-// jump at its end, back to the entry, goes to a thunk instead:
+// calls the function in a loop stop there. So the stub is changed first. It
+// doesn't go back to the entry, but to a thunk:
 //
 //	the entry's first instructions, those the redirect will replace
 //	jump to the instruction after them
@@ -79,8 +79,10 @@ func reroute(entry uintptr, o *original, n int) *stubWrite {
 	}
 	old := o.code[from-entry:]
 	r := &stubWrite{o: o, moved: moved, thunk: useThunk(thunk), jump: &write{addr: from, b: jump, want: old[:len(jump)]}}
-	if covers(old, len(jump)) {
-		r.jump.g.lo, r.jump.g.hi = from, from+uintptr(len(jump))
+	if o.stub.back != o.stub.lo {
+		// A goroutine that is stopped behind the call goes on in the thunk,
+		// but one that is behind the NOP there would go to the entry.
+		r.jump.g.lo, r.jump.g.hi = o.stub.lo, o.stub.hi
 	}
 	return r
 }

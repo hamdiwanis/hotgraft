@@ -2,6 +2,7 @@ package link
 
 import (
 	"github.com/hamdiwanis/hotgraft/internal/goloader/toolchain/sys"
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"runtime"
@@ -62,11 +63,21 @@ func bytearrayAlign(b *[]byte, align int) {
 	}
 }
 
-func bytearrayAlignNops(arch *sys.Arch, b *[]byte, align int) {
+func bytearrayAlignCode(arch *sys.Arch, b *[]byte, align int) {
 	length := len(*b)
 	if length%align != 0 {
-		*b = append(*b, createArchNops(arch, align-length%align)...)
+		*b = append(*b, createPadding(arch, align-length%align)...)
 	}
+}
+
+// hotgraft: createPadding fills up behind a function: on amd64 with INT3, as
+// the Go linker does, so that internal/trampoline can tell it from the
+// function's instructions (hide_amd64.go).
+func createPadding(arch *sys.Arch, size int) []byte {
+	if isX86_64(arch.Name) {
+		return bytes.Repeat([]byte{0xCC}, size)
+	}
+	return createArchNops(arch, size)
 }
 
 func createArchNops(arch *sys.Arch, size int) []byte {
