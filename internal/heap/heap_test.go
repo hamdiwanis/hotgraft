@@ -150,6 +150,29 @@ func TestSearch(t *testing.T) {
 	runtime.KeepAlive(keep)
 }
 
+// The runtime rounds the size of a value up and doesn't clear what that adds, so
+// the address of a type can be there from an earlier value.
+func TestRoundedUp(t *testing.T) {
+	start(t)
+	for _, v := range []any{new([27]*byte), new([75]*byte)} { // the second one has its type in front
+		p, size := reflect.ValueOf(v).Pointer(), reflect.TypeOf(v).Elem().Size()
+		if s := spanOfHeap(p); objBase(s, p)+s.size < p+size+8 {
+			t.Fatalf("%T: nothing behind it in a block of %d bytes", v, s.size)
+		}
+		last := func(off uintptr) *uintptr { return (*uintptr)(unsafe.Add(reflect.ValueOf(v).UnsafePointer(), off)) }
+		*last(size) = uintptr(TypeOf(reflect.TypeFor[user]()))
+		if s := users(true); !search(s) {
+			t.Errorf("%T: found what is behind it", v)
+		}
+		*last(size), *last(size - 8) = 0, uintptr(TypeOf(reflect.TypeFor[user]()))
+		if s := users(true); search(s) || !s.About {
+			t.Errorf("%T: did not find its last word", v)
+		}
+		*last(size - 8) = 0
+		runtime.KeepAlive(v)
+	}
+}
+
 func TestAbout(t *testing.T) {
 	start(t)
 	ptr := reflect.TypeFor[*user]()

@@ -337,7 +337,17 @@ func (s *Search) span(span *mspan) {
 				continue
 			}
 		}
-		for q := p; q+8 <= p+size; q += 8 {
+		end := p + size
+		if typ != nil && typ.size > 0 {
+			// The runtime rounds the size up, and doesn't clear what that adds:
+			// it can have the address of a type from an earlier value.
+			at := p
+			if headed(p, size) {
+				at += 8
+			}
+			end = at + (end-at)/typ.size*typ.size
+		}
+		for q := p; q+8 <= end; q += 8 {
 			if w := word(q); s.isAbout(w) && !s.boxed(typ, p, q, size) && !s.isBeside(p, size) {
 				s.found(Type(w), true, Type(unsafe.Pointer(typ)), q)
 			}
@@ -391,8 +401,8 @@ func (s *Search) boxed(t *rtype, p, q, size uintptr) bool {
 	if t == nil || t.size == 0 || at(word(q)).direct() && at(word(q)).Kind() != reflect.Pointer && s.values {
 		return false
 	}
-	if size > 512 && p%pageSize != 0 || size > 512 && size < 32<<10 {
-		p += 8 // see noted
+	if headed(p, size) {
+		p += 8
 	}
 	if q < p {
 		return true // the runtime's own
@@ -421,6 +431,12 @@ func (s *Search) boxed(t *rtype, p, q, size uintptr) bool {
 			return false
 		}
 	}
+}
+
+// headed reports whether the runtime puts the type in front of the value in the
+// block at p, see noted.
+func headed(p, size uintptr) bool {
+	return size > 512 && p%pageSize != 0 || size > 512 && size < 32<<10
 }
 
 // direct reports whether an interface has a value of the type itself, which is
