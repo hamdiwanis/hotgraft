@@ -52,7 +52,7 @@ Restart-on-save tools rebuild and restart your program on every change. That's s
 | Save to running new code | a full build and startup | **40–100 ms** typical |
 | In-memory state, connections, goroutines | lost | **kept** |
 | Process | new PID | **same PID** |
-| Changes it can't patch (a struct's layout) | restart | restart, automatically |
+| Changes it can't patch (a global's type) | restart | restart, automatically |
 
 ## Features
 
@@ -101,7 +101,8 @@ hgo run ./examples/life
 | Function signatures, with all callers updated in the same save | ✅ live, unless something could still call the old one |
 | A global's initial value, such as a row in a table, if startup didn't use it and the program didn't change it | ✅ live |
 | Code in any package of your module or workspace | ✅ live |
-| New or changed struct fields, renumbered `iota` constants, globals' types, new values for globals that are computed, `init` code, embedded files, assembly, C code | 🔄 automatic restart |
+| New or changed struct fields | 🔄 automatic restart, or ✅ live with the experimental `-struct-fields` if the program has no old value in use |
+| Renumbered `iota` constants, globals' types, new values for globals that are computed, `init` code, embedded files, assembly, C code | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).
@@ -151,7 +152,7 @@ Bug reports, fixes and tests are welcome. Questions and ideas go in [Discussions
 
 ```sh
 go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/mmap ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest
-go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/trampoline
+go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/heap ./internal/trampoline
 go test -timeout 30m -tags e2e -v ./e2e      # end to end: real programs, real edits
 ```
 

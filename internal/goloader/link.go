@@ -2,6 +2,7 @@ package goloader
 
 import (
 	"io"
+	"reflect"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/link"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/mmap"
@@ -131,3 +132,29 @@ func HostData(symPtr map[string]uintptr) ([][2]uintptr, error) { return link.Hos
 func (codeModule *CodeModule) Data() (start, end uintptr) {
 	return (*link.CodeModule)(codeModule).Data()
 }
+
+// LayoutOf, Layout, OwnTypes, NewLayout, UnprotectTypes, EachHostType, TypeName, InitedBefore,
+// ModuleData and TypeLists are hotgraft additions; see link/layout.go.
+func LayoutOf(name string) string { return link.LayoutOf(name) }
+
+func (codeModule *CodeModule) Layout(name string) uintptr {
+	return (*link.CodeModule)(codeModule).Layout(name)
+}
+
+func OwnTypes() []reflect.Type { return append(link.OwnTypes(), reflect.TypeFor[CodeModule]()) }
+
+func NewLayout(old, new uintptr) ([]uintptr, bool) { return link.NewLayout(old, new) }
+
+func UnprotectTypes(at []uintptr) (func() error, error) { return link.UnprotectTypes(at) }
+
+func EachHostType(f func(typ uintptr)) { link.EachHostType(f) }
+
+func TypeName(typ uintptr) string { return link.TypeName(typ) }
+
+func InitedBefore(symPtr map[string]uintptr, pkg string) ([]string, bool) {
+	return link.InitedBefore(symPtr, pkg)
+}
+
+func ModuleData() [][2]uintptr { return link.ModuleData() }
+
+func TypeLists(symPtr map[string]uintptr) [][2]uintptr { return link.TypeLists(symPtr) }

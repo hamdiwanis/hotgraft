@@ -28,7 +28,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
 | The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface | <span class="chip restart">restart</span> |
 | A function that now keeps a pointer it only looked at before, if [a loop that is running passes it a variable on its stack](#pointers-to-the-stack) | <span class="chip restart">restart</span> |
-| New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B`. Those of a generic type can change as long as nothing uses it | <span class="chip restart">restart</span> |
+| New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B`. Those of a generic type can change as long as nothing uses it. With the experimental flag [`-struct-fields`](#struct-fields), some of these are live | <span class="chip restart">restart</span> |
 | A method that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | A new name in the middle of an `iota` block, or another edit after which [a value belongs to another name](#renumbered-constants) | <span class="chip restart">restart</span> |
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
@@ -291,6 +291,54 @@ It compares the constants of a `const` block that uses `iota`, and those of a ty
 A name that only counts, such as `numStatus` at the end of the block, is a name like the others: a new one in front of it restarts the program. A program can store it too, for "none" for example, and a new name in front of the last real one looks just the same to hgo. To add names live, count outside the block: `const numStatus = int(Done) + 1`. What the program made with the old count, such as a slice with an element for each name, keeps its size then.
 
 Values that depend on constants of other packages count as well. If hgo can't read the compiled package they come from, for example because it was compiled by a newer version of Go than hgo itself, it doesn't compare such a constant.
+
+## Struct fields
+
+A change to the fields of a struct restarts the program. The values that it holds are laid out in the old way, and Go code has the place of every field built in.
+
+With `-struct-fields`, hgo patches such a change **if the program has no value of the old type in use**. This is experimental and off by default:
+
+```sh
+hgo run -struct-fields ./cmd/server
+hgo test -struct-fields ./store
+```
+
+It covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json` and the others in the standard library see the new fields and tags.
+
+A type whose values the program keeps still restarts it: a cache, the server with all its settings, a value in a global. hgo names the reason:
+
+```console
+hgo ↻ restarting (state is lost)
+      type changed: store.User, and 12 values are in use, one is a value of it
+```
+
+It also restarts, to be on the safe side, if
+
+- a goroutine is in a function that uses the type, and stays there. For `main` that is always so;
+- [closures](#closures) go on with their old code, since this save or an earlier one;
+- a package-level variable had a value of the type from the start, or the value is a constant one that is in an interface. A variable or such a constant that an earlier save removed counts too;
+- something may have noted what the fields are, such as a cache with `reflect.Type` keys in a package outside the standard library. That goes for tags too;
+- the values are too small to find: less than 16 bytes without a pointer, or nothing but one string or slice. The same goes for slices of a type without pointers;
+- the type is generic, or is declared inside a function, or a package that uses it has assembly or C code;
+- the `init` of a package may have made a value before hotgraft was there.
+
+When requests come in all the time, one is always being answered and has a value. hgo tries again for about two seconds and then restarts.
+
+The program needs more memory with this flag, up to twice as much, since the agent notes the type of each value. The search stops the program for a moment, only when the fields of a type changed: about 0.6 s with 16 million values (770 MB) on the heap, and the garbage collector ran for 2 s before that. With a small heap it is not noticeable.
+
+### Other tools
+
+| Tool | Changed fields |
+|---|---|
+| hotgraft, `-struct-fields` | live, if no old value is in use |
+| [JRebel](https://www.jrebel.com/jrebel/learn/faq) (Java, commercial) | live. Objects that exist stay, and a new field in them is not initialized |
+| [HotswapAgent](https://hotswapagent.org/) with the JetBrains Runtime (Java) | live |
+| [.NET Hot Reload](https://github.com/dotnet/roslyn/blob/main/docs/wiki/EnC-Supported-Edits.md) (C#) | a new field is live, a deleted one is not |
+| [Live++](https://liveplusplus.tech/docs/documentation.html) (C++, commercial) | live, if the program converts its old objects itself |
+| [Visual C++ Edit and Continue](https://learn.microsoft.com/en-us/visualstudio/debugger/supported-code-changes-cpp) | not supported |
+| Air, wgo and others that restart Go programs | restart |
+
+Java and .NET can keep the old objects because their runtime knows where every reference to one is, or keeps new fields somewhere else. In Go, a pointer can lead into the middle of a value, and compiled code has the offsets of the fields, as in C++. So hotgraft doesn't convert values: it patches when there are none, and restarts when there are.
 
 ## Types inside functions
 

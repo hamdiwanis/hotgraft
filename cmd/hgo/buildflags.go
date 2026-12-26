@@ -35,6 +35,7 @@ type buildFlags struct {
 	other  map[string]string // for hgo test: the flags of go test in GOFLAGS
 	test   bool              // for a test binary
 
+	structs           bool // hgo -struct-fields
 	debug, debugGiven bool // hgo -debug, or -gcflags with -N; the first was on the command line
 }
 

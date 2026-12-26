@@ -35,6 +35,7 @@ func runCmd(args []string) error {
 	jsonOut := fs.Bool("json", false, "write events to standard output, one JSON object per line; the program's standard output goes to standard error")
 	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use, and what go build -v prints")
 	flags := newBuildFlags(fs)
+	flags.structFieldsFlag(fs)
 	fs.BoolVar(&flags.debug, "debug", false, "turn off optimizations, for debuggers: slower, but every variable can be inspected; -gcflags='all=-N -l' is the same")
 	fs.Usage = func() { flagUsage(fs, "hgo run [flags] PKG [ARGS...]", buildFlagUsage) }
 	_ = fs.Parse(args)
@@ -352,7 +353,7 @@ func (r *runner) patch(dirs []string) {
 	var patched, vars []string
 	var at []proto.Frame
 	if err == nil {
-		if patched, vars, at, err = apply(edits, r.affected(edits), w.left); err != nil {
+		if patched, vars, at, err = apply(edits, r.affected(edits), w.left, w.layouts); err != nil {
 			err = &refusedError{err}
 		}
 	}
@@ -429,7 +430,8 @@ type work struct {
 	// the functions that must not be running then (escapes).
 	replaced *diff.Replaced
 	left     map[string]string
-	types    genericTypes // of the program with the new code
+	types    genericTypes   // of the program with the new code
+	layouts  *proto.Layouts // nil if no type gets another layout
 }
 
 // compile compiles the packages in r.pending and those that depend on them,
@@ -546,6 +548,9 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	if w.replaced, err = r.signatures.replace(r.sessions, all); err != nil {
 		return nil, err
 	}
+	if err := r.relayout(all); err != nil {
+		return nil, err
+	}
 	diffs := make([]*diff.Result, len(all))
 	err = inOrder(w.ctx, limit, order, nil, saved, func(d string) (task, error) {
 		i := slices.IndexFunc(all, func(c *compiled) bool { return c.s.dir == d })
@@ -583,6 +588,9 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	var why []string
 	if w.left, why = escapes(edits, remains); len(why) > 0 {
 		return nil, needsRestart(why...)
+	}
+	if w.layouts, err = structFields(edits, w.left, r.sessions); err != nil {
+		return nil, err
 	}
 	for _, e := range edits {
 		if len(e.d.Values) == 0 {
@@ -799,7 +807,7 @@ func (r *runner) add(own map[string]string) {
 			continue
 		}
 		r.added++
-		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, instance: &r.app.instance, dir: d, builder: r.builder, importPath: pkg, added: true, interrupts: r.sigs, debugInfo: r.debugInfo,
+		r.sessions[d] = &session{pid: r.app.cmd.Process.Pid, instance: &r.app.instance, dir: d, builder: r.builder, importPath: pkg, added: true, interrupts: r.sigs, debugInfo: r.debugInfo, structs: r.flags.past(),
 			base: filepath.Join(r.tmp, fmt.Sprintf("added-%d.o", r.added))}
 		r.pending[d] = true
 		r.dirs = append(r.dirs, d)
@@ -1295,6 +1303,9 @@ func (r *runner) startOnce() error {
 	if r.tests != nil {
 		prepare = append(prepare, r.tests.attach)
 	}
+	if r.flags.structs {
+		prepare = append(prepare, forStructFields)
+	}
 	app, err := startProcess(r.bin, r.args, r.outlives, prepare...)
 	if err != nil {
 		return err
@@ -1425,7 +1436,7 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 		if err != nil {
 			return err
 		}
-		r.sessions[d] = &session{pid: app.cmd.Process.Pid, instance: &app.instance, dir: d, builder: r.builder, importPath: own[d], imports: imports, interrupts: r.sigs,
+		r.sessions[d] = &session{pid: app.cmd.Process.Pid, instance: &app.instance, dir: d, builder: r.builder, importPath: own[d], imports: imports, interrupts: r.sigs, structs: r.flags.past(),
 			base: filepath.Join(r.tmp, fmt.Sprintf("base-%d.o", i))}
 	}
 	overrides := map[string]string{}

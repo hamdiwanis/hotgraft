@@ -70,6 +70,9 @@ type Value struct {
 	// called while the world is stopped: it may not allocate or block. It can
 	// be nil, for memory that the Holds of another Value looks at.
 	Holds func() bool
+	// Type is set for a type descriptor instead of a variable. Code that refers
+	// to one doesn't read it, so a goroutine may stop there.
+	Type bool
 }
 
 // funcInfo mirrors runtime.funcInfo.
@@ -89,7 +92,7 @@ func funcname(f funcInfo) string
 var setting struct {
 	list    []Value
 	left    bool    // like write.left, for the values
-	lo, hi  uintptr // all variables are in [lo, hi)
+	lo, hi  uintptr // all variables are in [lo, hi), but not types
 	shrinks bool    // one of them does
 	changed string  // one that did not hold what was expected
 	busy    bool
@@ -110,8 +113,11 @@ func setValues(vs []Value) {
 	setting.list, setting.lo, setting.hi, setting.shrinks, setting.changed = vs, 0, 0, false, ""
 	setting.left, setting.by, setting.of = false, funcInfo{}, ""
 	clear(setting.memo[:])
-	for i, v := range vs {
-		if i == 0 || v.Addr < setting.lo {
+	for _, v := range vs {
+		if v.Type {
+			continue
+		}
+		if setting.hi == 0 || v.Addr < setting.lo {
 			setting.lo = v.Addr
 		}
 		setting.hi = max(setting.hi, v.Addr+v.Size)

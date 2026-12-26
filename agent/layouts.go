@@ -1,0 +1,345 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unsafe"
+
+	"github.com/hamdiwanis/hotgraft/internal/goloader"
+	"github.com/hamdiwanis/hotgraft/internal/heap"
+	"github.com/hamdiwanis/hotgraft/internal/proto"
+	"github.com/hamdiwanis/hotgraft/internal/trampoline"
+)
+
+// This file is for hgo's -struct-fields, which is experimental and off by
+// default. A struct type whose fields changed gets its new layout where its
+// descriptor is (internal/goloader/link/layout.go), in the same stop of the
+// world as the redirects. That is right as long as nothing with the old layout
+// is left, and the program restarts otherwise:
+//
+//   - a value on the heap (internal/heap);
+//   - one on a stack: hgo knows which functions can have one, and no goroutine
+//     may be in those (proto.Request.Left);
+//   - one in a package-level variable: hgo knows that from the source;
+//   - what some package has found out about the type with reflect and keeps.
+//
+// Values that nothing uses any more don't count, so the garbage collector has to
+// run first.
+
+// layoutErr is why the program can't be patched like that.
+var layoutErr = errors.New("and the program was not started with -struct-fields")
+
+// forLayouts notes the types of the values from now on, if hgo asks for it.
+func forLayouts() {
+	on := os.Getenv(proto.LayoutEnv)
+	_ = os.Unsetenv(proto.LayoutEnv)
+	if on != "" && os.Getenv("HOTGRAFT") != "off" {
+		if layoutErr = heap.Start(); layoutErr != nil {
+			layoutErr = fmt.Errorf("and -struct-fields does not work here: %w", layoutErr)
+		}
+	}
+}
+
+// layout is a descriptor to change.
+type layout struct {
+	name string // the symbol
+	typ  heap.Type
+	new  []heap.Type // the new contents; not all are types, but some are
+}
+
+// layouts is what a patch does to types.
+type layouts struct {
+	name   string // proto.Layouts.Name
+	list   []layout
+	relaid bool
+	search *heap.Search
+	stale  []string // descriptors of earlier patches that no code uses from now on
+}
+
+// prepareLayouts finds the descriptors that req is about.
+func prepareLayouts(req *proto.Layouts) (*layouts, error) {
+	if req == nil {
+		return &layouts{}, nil
+	}
+	ls := &layouts{name: req.Name, relaid: len(req.Relaid) > 0}
+	if layoutErr != nil {
+		return nil, ls.fail(layoutErr.Error())
+	}
+	if ls.relaid && len(req.Early) > 0 {
+		before, ok := goloader.InitedBefore(hostSyms, reflect.TypeFor[layouts]().PkgPath())
+		for _, pkg := range req.Early {
+			if !ok || slices.Contains(before, pkg) {
+				return nil, ls.fail("and the init of " + strings.ReplaceAll(pkg, "%2e", ".") + " may have made values before hotgraft was there")
+			}
+		}
+	}
+	known := map[heap.Type]bool{} // that are right, or will be
+	find := func(names []string, f func(name string, t heap.Type)) {
+		for _, name := range names {
+			for _, p := range []uintptr{goloader.HostType(name), shared[name]} {
+				if t := heap.Type(p); t != 0 && !known[t] {
+					known[t] = true
+					f(name, t)
+				}
+			}
+		}
+	}
+	find(req.Relaid, func(name string, t heap.Type) {
+		ls.list = append(ls.list, layout{name: name, typ: t})
+	})
+	find(req.Tags, func(name string, t heap.Type) { ls.list = append(ls.list, layout{name: name, typ: t}) })
+	find(req.Fit, func(string, heap.Type) {})
+
+	var own, made []heap.Type
+	for _, t := range append(goloader.OwnTypes(), reflect.TypeFor[trampoline.Value]()) {
+		own = append(own, heap.TypeOf(t))
+	}
+	// A pointer, slice or channel type that reflect made says nothing about
+	// the fields, and has to stay what it is.
+	for _, name := range []string{"ptrType", "sliceType", "chanType", "cacheKey"} {
+		if t := goloader.HostType("type:reflect." + name); t != 0 {
+			own = append(own, heap.Type(t))
+		}
+	}
+	for _, name := range []string{"type:*reflect.ptrType", "type:reflect.cacheKey"} { // in reflect.ptrMap and lookupCache
+		if t := goloader.HostType(name); t != 0 {
+			made = append(made, heap.Type(t))
+		}
+	}
+	var changed []heap.Type
+	for _, l := range ls.list {
+		changed = append(changed, l.typ)
+	}
+	if ls.relaid {
+		find(req.Shapes, func(_ string, t heap.Type) { changed = append(changed, t) })
+	}
+	ls.search = heap.NewSearch(changed, nil, ls.relaid, goloader.ModuleData(), own, made)
+	var err error
+	each := func(name string, t heap.Type) {
+		if !ls.search.Concerns(t) {
+			return
+		}
+		ls.search.Add(t)
+		k := reflect.Kind(0)
+		if ls.relaid && !known[t] {
+			k = ls.search.Kind(t)
+		}
+		if k != reflect.Struct && k != reflect.Array && k != reflect.Map {
+			return
+		}
+		if strings.HasPrefix(name, "type:noalg.") {
+			// Only code refers to one of those, and all that did is replaced.
+			ls.stale = append(ls.stale, name)
+		} else if err == nil {
+			err = ls.fail("and the new code no longer has " + goloader.TypeName(uintptr(t)))
+		}
+	}
+	goloader.EachHostType(func(p uintptr) { each("", heap.Type(p)) })
+	for name, p := range shared {
+		if strings.HasPrefix(name, "type:") {
+			each(name, heap.Type(p))
+		}
+	}
+	if err == nil {
+		err = ls.addMade()
+	}
+	return ls, err
+}
+
+// addMade adds the types that reflect made of the changed ones.
+func (ls *layouts) addMade() (err error) {
+	for _, name := range []string{"reflect.ptrMap", "reflect.lookupCache"} {
+		m := syncMap(name)
+		if m == nil {
+			continue
+		}
+		m.Range(func(_, v any) bool {
+			t := (*[2]heap.Type)(unsafe.Pointer(&v))[1]
+			if !ls.search.Concerns(t) {
+				return true
+			}
+			switch ls.search.Kind(t) {
+			case reflect.Struct, reflect.Array, reflect.Map:
+				if ls.relaid {
+					err = ls.fail("and reflect made " + goloader.TypeName(uintptr(t)))
+				}
+			}
+			ls.search.Add(t)
+			return true
+		})
+	}
+	return err
+}
+
+// syncMap returns a package-level variable of the program, nil if it has none
+// of that name.
+func syncMap(name string) *sync.Map {
+	p := variable(name)
+	return (*sync.Map)(*(*unsafe.Pointer)(unsafe.Pointer(&p)))
+}
+
+// load returns what to load for the new layouts.
+func (ls *layouts) load() []string {
+	var out []string
+	for _, l := range ls.list {
+		out = append(out, goloader.LayoutOf(l.name))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// layoutValue is the name of the trampoline.Values for descriptors.
+const layoutValue = "layout"
+
+// place returns what to write, from mod.
+func (ls *layouts) place(mod *goloader.CodeModule) ([]trampoline.Value, error) {
+	var vs []trampoline.Value
+	for i := range ls.list {
+		l := &ls.list[i]
+		p := mod.Layout(l.name)
+		if p == 0 {
+			return nil, fmt.Errorf("%s: missing from loaded module", l.name)
+		}
+		data, ok := goloader.NewLayout(uintptr(l.typ), p)
+		if !ok {
+			return nil, ls.fail("and not only its fields")
+		}
+		l.new = make([]heap.Type, len(data))
+		for i, w := range data {
+			l.new[i] = heap.Type(w)
+		}
+		clear(data)
+		v := trampoline.Value{Name: layoutValue, Addr: uintptr(l.typ), New: uintptr(unsafe.Pointer(&l.new[0])), Size: uintptr(len(data)) * 8, Type: true}
+		if i == 0 {
+			v.Holds = ls.search.Gone
+		}
+		vs = append(vs, v)
+	}
+	return vs, nil
+}
+
+// layoutCaches are the caches of the standard library that say where the fields
+// of a type are, by what they are. All are a sync.Map. What it has lost is
+// found out again.
+var layoutCaches = []string{
+	"reflect.layoutCache",
+	"encoding/binary.structSize",
+	"encoding/json.encoderCache", "encoding/json.fieldCache",
+	"encoding/json/v2.lookupArshalerCache", "encoding/json/v2.lookupMarshalerCache", "encoding/json/v2.lookupUnmarshalerCache",
+	"encoding/json/v2.structFieldsCache",
+	"encoding/xml.tinfoMap",
+}
+
+// How often to look again for values that were in use, and for how long.
+const (
+	layoutTries = 8
+	layoutLimit = 2 * time.Second
+)
+
+// redirect calls write, which is trampoline.RedirectAllLeft, until nothing with
+// an old layout is left.
+func (ls *layouts) redirect(write func() ([]*trampoline.Patch, error)) ([]*trampoline.Patch, error) {
+	if len(ls.list) == 0 {
+		return write()
+	}
+	var at []uintptr
+	for _, l := range ls.list {
+		at = append(at, uintptr(l.typ))
+	}
+	restore, err := goloader.UnprotectTypes(at)
+	clear(at) // or the search finds it
+	if err != nil {
+		return nil, ls.fail("and " + err.Error())
+	}
+	defer func() { _ = restore() }()
+	t0 := time.Now()
+	for i := 1; ; i++ {
+		for _, name := range layoutCaches {
+			if m := syncMap(name); m != nil {
+				m.Clear()
+			}
+		}
+		ls.search.Skip = goloader.TypeLists(hostSyms)
+		if err := ls.addMade(); err != nil {
+			return nil, err
+		}
+		// What is in a sync.Pool survives the first one.
+		runtime.GC()
+		runtime.GC()
+		ps, err := write()
+		ve := (*trampoline.ValueError)(nil)
+		if !errors.As(err, &ve) || ve.Name != layoutValue {
+			return ps, err
+		}
+		if i >= layoutTries || time.Since(t0) > layoutLimit {
+			return nil, ls.why()
+		}
+		time.Sleep(time.Duration(i) * 5 * time.Millisecond)
+	}
+}
+
+// layoutError is a reason for a restart.
+type layoutError struct{ msg string }
+
+func (e *layoutError) Error() string { return e.msg }
+
+// why says what the last search found.
+func (ls *layouts) why() error {
+	s := ls.search
+	switch {
+	case s.Busy, s.Count == 0:
+		return ls.fail("which was in use all the time")
+	case s.About:
+		in := variableAt(s.At)
+		if s.In != 0 {
+			in = "a value of type " + goloader.TypeName(uintptr(s.In))
+		}
+		return ls.fail("and a package may have noted its fields in " + in)
+	}
+	of := "it"
+	if name := goloader.TypeName(uintptr(s.Type)); strings.HasPrefix(name, "struct { F uintptr") {
+		of = "a closure that has one" // as the compiler lays it out
+	} else if name = strings.Replace(name, "map.group[", "map[", 1); name != ls.name {
+		of = name
+	}
+	if s.In != 0 {
+		of = "a channel for " + of
+	} else {
+		of = "a value of " + of
+	}
+	if s.Count == 1 {
+		return ls.fail("and " + of + " is in use")
+	}
+	return ls.fail(fmt.Sprintf("and %d values are in use, one is %s", s.Count, of))
+}
+
+func (ls *layouts) fail(why string) error {
+	return &layoutError{"type changed: " + ls.name + ", " + why}
+}
+
+// drop returns symbols without the descriptors that are out of date.
+func (ls *layouts) drop(symbols map[string]uintptr) {
+	maps.DeleteFunc(symbols, func(name string, _ uintptr) bool { return slices.Contains(ls.stale, name) })
+}
+
+// variableAt names the package-level variable at addr, as well as the symbols
+// tell.
+func variableAt(addr uintptr) string {
+	name, at := "a variable", uintptr(0)
+	for _, syms := range []map[string]uintptr{hostSyms, shared} {
+		for n, p := range syms {
+			if p <= addr && p > at && addr-p < 1<<16 {
+				name, at = strings.ReplaceAll(n, "%2e", "."), p
+			}
+		}
+	}
+	return name
+}

@@ -319,7 +319,8 @@ func (linker *Linker) HostUses(pkgs, made []string) []string {
 // and returns its symbols with relocation targets resolved to names, for
 // comparing two compilations of the same package. What that has no use for is
 // left out: the debug information, and of the functions' tables all but the
-// first file name. PCLine is a hash, which tells whether the lines are the same.
+// first file name and the names of the funcdata. PCLine is a hash, which tells
+// whether the lines are the same.
 func ReadObjSymbols(file, pkgPath string) (map[string]*obj.ObjSymbol, error) {
 	linker := initLinker()
 	if err := linker.readObj(file, pkgPath); err != nil {
@@ -375,6 +376,9 @@ func compact(syms map[string]*obj.ObjSymbol) map[string]*obj.ObjSymbol {
 		}
 		if f := s.Func; f != nil {
 			c.Func = &obj.FuncInfo{Args: f.Args, Locals: f.Locals, FuncID: f.FuncID, FuncFlag: f.FuncFlag, StartLine: f.StartLine}
+			for _, d := range f.FuncData {
+				c.Func.FuncData = append(c.Func.FuncData, clone(d))
+			}
 			if len(f.File) > 0 {
 				c.Func.File = []string{clone(f.File[0])}
 			}

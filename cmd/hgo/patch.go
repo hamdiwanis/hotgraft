@@ -112,7 +112,7 @@ func patchCmd(args []string) error {
 		}
 	}
 	t0 := time.Now()
-	patched, vars, _, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil)
+	patched, vars, _, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil, nil)
 	if err != nil {
 		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
 			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
@@ -167,6 +167,7 @@ type session struct {
 	behind     map[string]bool           // the variables that earlier code uses which can still run (diff.Result.Behind)
 	generics   *diff.Generics            // the generic types of the running code
 	types      genericTypes              // for hgo patch; hgo run has one for all packages
+	structs    *pastCode                 // nil without -struct-fields
 }
 
 // cachedBasePath is where hgo patch keeps the object of what it last patched
@@ -269,6 +270,9 @@ type compiled struct {
 	// and the functions for that.
 	inits      []proto.Init
 	initObject string
+	// relayout is what the save does to types, over all packages; nil without
+	// -struct-fields.
+	relayout *diff.Relayout
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
@@ -388,6 +392,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 		s.locals = map[string]diff.LocalType{}
 	}
 	maps.Copy(s.locals, c.locals) // and types
+	s.structs.add(d)
 	s.consts = s.consts.With(c.consts)
 	if s.pointers == nil {
 		s.pointers = diff.Pointers{}
@@ -507,7 +512,7 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		why = append(why, fmt.Sprintf("constants renumbered: %s was %s, which is %s now", shortName(in+name), value, shortName(in+owner)))
 	}
 	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Leaks: s.leaks, Gone: s.gone, Remains: s.remains},
-		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Export: c.export, Replaced: c.replaced}, c.res.PkgPath)
+		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Export: c.export, Replaced: c.replaced, Structs: c.relayout}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
@@ -566,16 +571,16 @@ func (e edit) quiet() bool {
 }
 
 // apply patches the edits into the process, all at once or, if it returns an
-// error, not at all. Then it records them as running. affected and left are as
-// in proto.Request. It returns the functions patched, and for a package without
+// error, not at all. Then it records them as running. affected, left and layouts
+// are as in proto.Request. It returns the functions patched, and for a package without
 // any, the packages whose init ran, as names does; the variables set; and where
 // main was (proto.Response.Main).
-func apply(edits []edit, affected []string, left map[string]string) (patched, vars []string, at []proto.Frame, err error) {
+func apply(edits []edit, affected []string, left map[string]string, layouts *proto.Layouts) (patched, vars []string, at []proto.Frame, err error) {
 	t0 := time.Now()
 	resp := &proto.Response{}
 	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
 	if !quiet {
-		req := proto.Request{Affected: affected, Left: left, Main: true}
+		req := proto.Request{Affected: affected, Left: left, Layouts: layouts, Main: true}
 		for _, e := range edits {
 			if len(e.d.Added) > 0 {
 				details("new: %s", names(e.d.Added))
@@ -638,8 +643,8 @@ func apply(edits []edit, affected []string, left map[string]string) (patched, va
 }
 
 // names returns the functions that d patches. If there are none, and no
-// variables, but the new code imports packages for their init, that is what
-// counts.
+// variables, but types got other fields, or the new code imports packages for
+// their init, that is what counts.
 func (c *compiled) names(d *diff.Result) []string {
 	if len(d.Changed) > 0 || len(d.Values) > 0 || len(c.inits) > 0 {
 		return d.Changed
@@ -651,6 +656,9 @@ func (c *compiled) names(d *diff.Result) []string {
 			return named
 		}
 		return d.Wrappers
+	}
+	if types := d.Declared(); len(types) > 0 {
+		return types
 	}
 	var names []string
 	for _, pkg := range c.init {

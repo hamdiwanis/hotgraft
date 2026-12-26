@@ -37,6 +37,7 @@ type Object struct {
 	Gone     Gone      // for the old object: what the process has besides it
 	Remains  Remains   // for the old object: what code older than it calls
 	Replaced *Replaced // for the new one: what Replace returned, if signatures changed
+	Structs  *Relayout // for the new one: how struct types change, if they may; nil otherwise
 }
 
 func (o Object) leaks() Leaks {
@@ -174,6 +175,22 @@ type Result struct {
 	// object.
 	Behind []string
 
+	// These are only set if Object.Structs is. Layouts are the types of the
+	// package that changed, without a warning if they can be patched. Outdated
+	// are the functions of the old code that changed or are gone: if a type is
+	// relaid, no goroutine may be in one. Resized are the functions that take
+	// other arguments, or return them, for which there is no warning either.
+	// Boxed may have put a value of a type where it can't be found, and
+	// FuncValues are functions that are gone but may still be called. Constants
+	// are the types for which the same as with Boxed goes for the code in
+	// Outdated, for a later comparison.
+	Layouts    []Layout
+	Outdated   []string
+	Resized    []string
+	Boxed      []string
+	FuncValues []string
+	Constants  []string
+
 	prefix             string // of the package's symbols
 	old, new           *side
 	oldLeaks, newLeaks func() Leaks
@@ -184,7 +201,7 @@ type Result struct {
 
 // Nothing reports whether there is nothing to patch.
 func (r *Result) Nothing() bool {
-	return len(r.Changed)+len(r.Wrappers)+len(r.Closures)+len(r.Values) == 0
+	return len(r.Changed)+len(r.Wrappers)+len(r.Closures)+len(r.Values)+len(r.Layouts) == 0
 }
 
 // Objects compares two objects of package pkgPath ("main" for a main package).
@@ -203,6 +220,12 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	oldHash, newHash := newHasher(oldSyms, prefix), newHasher(newSyms, prefix)
 	replaced := newObj.Replaced
 	newHash.replaced = replaced // so that whoever calls one has changed
+	relaid := newObj.Structs.Relaid()
+	var types []Layout
+	if newObj.Structs != nil {
+		oldHash.structs, newHash.structs = true, true
+		types, newHash.layouts = layouts(oldSyms, newSyms), relaid
+	}
 	oldFP := fingerprints(oldHash, prefix)
 	newFP := fingerprints(newHash, prefix)
 	o := &side{oldSyms, oldFP, oldObj.Captures, closures(oldFP, prefix)}
@@ -218,7 +241,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	}
 
 	changed := map[string]bool{}
-	res := &Result{Closures: map[string]string{}, Gone: Gone{}, prefix: prefix, old: o, new: n, oldLeaks: oldObj.leaks, newLeaks: newObj.leaks, export: newObj.Export}
+	res := &Result{Closures: map[string]string{}, Gone: Gone{}, prefix: prefix, old: o, new: n, oldLeaks: oldObj.leaks, newLeaks: newObj.leaks, export: newObj.Export, Layouts: types}
 	for name, d := range oldObj.Gone {
 		if _, ok := newSyms[name]; !ok {
 			if replaced.has(name) {
@@ -286,7 +309,11 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		if o.args(name) != n.args(name) && root == name {
 			// The source of the signature is the same (Signatures compares
 			// that), but not what it means.
-			res.Warnings = append(res.Warnings, "signature changed (a type or constant in it did): "+name)
+			if len(relaid) > 0 {
+				res.Resized = append(res.Resized, name)
+			} else {
+				res.Warnings = append(res.Warnings, "signature changed (a type or constant in it did): "+name)
+			}
 		}
 		// A changed closure is patched with the function it belongs to, so
 		// that function creates the new version from now on. But variables
@@ -332,7 +359,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	replaced.leave(o, n, prefix, pairs, res, changed)
 	res.Inside = inside(o, n, res.Closures, changed)
 	for name, s := range newSyms {
-		if _, own := newFP[name]; own || !symkind.IsText(s.Kind) || !isWrapper(name, prefix) || replaced.has(name) {
+		if _, own := newFP[name]; own || !symkind.IsText(s.Kind) || !isWrapper(name, prefix) && !(len(relaid) > 0 && comparison(name)) || replaced.has(name) {
 			continue
 		}
 		code := newHash.symbol(s)
@@ -392,6 +419,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			// running, or that this package does not hold, still passes the
 			// old one, which the new body would read past or misread.
 			res.Warnings = append(res.Warnings, "generic function uses its type parameters differently (not supported): "+strings.Replace(name, "..dict.", ".", 1))
+		case now.Kind == "type" && newObj.Structs != nil && patchable(name, oldSyms[name], newSyms[name]):
 		case now.Kind == "type":
 			res.Warnings = append(res.Warnings, "type changed (not supported): "+strings.TrimPrefix(name, "type:"))
 		case old.Kind == "func":
@@ -414,6 +442,9 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	slices.Sort(res.Warnings)
 	res.Warnings = slices.Compact(res.Warnings)
 	res.pairs = pairs
+	if newObj.Structs != nil {
+		res.structs(newObj.Structs)
+	}
 	res.replaced = res.replaces()
 	res.Remains = res.remains(oldObj.Remains, replaced)
 	slices.Sort(res.InInit)
@@ -485,6 +516,12 @@ func isWrapper(name, prefix string) bool {
 	return !strings.HasPrefix(name, "type:") && !strings.HasPrefix(name, prefix+"..")
 }
 
+// comparison reports whether name is a function that the compiler made to
+// compare or hash the values of a type.
+func comparison(name string) bool {
+	return strings.HasPrefix(name, "type:.eq.") || strings.HasPrefix(name, "type:.hash.")
+}
+
 // funcData reports whether name is data the compiler attaches to a function
 // (F.argliveinfo, F.stkobj, F.opendefer, F.arginfo1, ...): it changes with
 // the function's body and is loaded with it.
@@ -532,6 +569,10 @@ type hasher struct {
 	// replaced says which names stand for something else than in the code that
 	// this is compared with.
 	replaced *Replaced
+	// structs is whether Object.Structs is set, and layouts has its relaid
+	// types: the code that refers to one has changed.
+	structs bool
+	layouts map[string]uint64
 }
 
 // content is the hash of a symbol that is followed.
@@ -565,6 +606,19 @@ func (x *hasher) write(h hash.Hash, s *obj.ObjSymbol, follow func(name string)) 
 	binary.LittleEndian.PutUint64(buf[:], uint64(len(s.Data)))
 	h.Write(buf[:8])
 	h.Write(s.Data)
+	if x.structs && s.Func != nil {
+		// Where the function has pointers: that can be all that changes.
+		for _, name := range s.Func.FuncData {
+			if strings.HasPrefix(name, "gclocals·") {
+				h.Write([]byte(name))
+			} else if d := x.syms[name]; d != nil && strings.HasSuffix(name, ".stkobj") {
+				h.Write(d.Data)
+				for _, r := range d.Reloc {
+					h.Write([]byte(r.SymName))
+				}
+			}
+		}
+	}
 	for _, r := range s.Reloc {
 		binary.LittleEndian.PutUint64(buf[:], uint64(r.Offset))
 		binary.LittleEndian.PutUint64(buf[8:], uint64(r.Type)<<32|uint64(r.Size))
@@ -576,6 +630,9 @@ func (x *hasher) write(h hash.Hash, s *obj.ObjSymbol, follow func(name string)) 
 			h.Write([]byte(r.SymName))
 			if x.replaced.has(r.SymName) {
 				h.Write([]byte{1})
+			}
+			if _, ok := x.layouts[r.SymName]; ok && s.Func != nil {
+				h.Write([]byte{2})
 			}
 		}
 		h.Write([]byte{0})

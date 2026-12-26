@@ -1,0 +1,171 @@
+// These tests need the flags that hgo builds a program with:
+//
+//	go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./internal/heap
+package heap
+
+import (
+	"reflect"
+	"runtime"
+	"sync"
+	"testing"
+	"unsafe"
+)
+
+//go:linkname stopTheWorld runtime.stopTheWorld
+func stopTheWorld(reason uint8) worldStop
+
+//go:linkname startTheWorld runtime.startTheWorld
+func startTheWorld(w worldStop)
+
+type worldStop struct {
+	reason                                      uint8
+	startedStopping, finishedStopping, stopping int64
+}
+
+type user struct {
+	Name string
+	Age  int
+}
+
+type account struct {
+	id    int
+	owner user
+}
+
+type big struct {
+	users [100]user
+}
+
+func start(t *testing.T) {
+	t.Helper()
+	if err := Start(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type numbers struct{ a, b, c int }
+
+func search(s *Search) bool {
+	runtime.GC()
+	runtime.GC()
+	w := stopTheWorld(0)
+	ok := s.Gone()
+	startTheWorld(w)
+	return ok
+}
+
+func users(values bool, about ...reflect.Type) *Search {
+	var a []Type
+	for _, t := range about {
+		a = append(a, TypeOf(t))
+	}
+	return NewSearch([]Type{TypeOf(reflect.TypeFor[user]()), TypeOf(reflect.TypeFor[numbers]())}, a, values, nil, nil, nil)
+}
+
+func TestSpan(t *testing.T) {
+	start(t)
+	for _, v := range []any{new(user), new(account), new(big), new([5000]user), new([3]user), new([48]byte), new([20]*int)} {
+		p := reflect.ValueOf(v).Pointer()
+		s := spanOfHeap(p)
+		if s == nil {
+			t.Fatalf("%T: no span", v)
+		}
+		size := s.size
+		if base := objBase(s, p); base != s.start+(p-s.start)/size*size || p-base > 8 {
+			t.Errorf("%T at %#x in a span at %#x with %d of %d bytes, begins at %#x", v, p, s.start, s.count, size, base)
+		}
+		if want := reflect.TypeOf(v).Elem(); Type(typeAt(objBase(s, p))) != TypeOf(want) {
+			t.Errorf("%T: noted %#x, want %#x", v, typeAt(objBase(s, p)), TypeOf(want))
+		}
+	}
+}
+
+func TestSearch(t *testing.T) {
+	start(t)
+	if s := users(true); !search(s) {
+		t.Fatalf("found %d of %#x before there was one, about %v, busy %v", s.Count, s.Type, s.About, s.Busy)
+	}
+	for name, v := range map[string]any{
+		"value":       &user{"a", 1},
+		"in a struct": &account{},
+		"large":       new(big),
+		"huge":        make([]user, 10000),
+		"slice":       append([]user(nil), user{}),
+		"key":         map[user]int{{}: 1},
+		"map":         map[int]account{1: {}},
+		"large map": func() any {
+			m := map[int]user{}
+			for i := range 1000 {
+				m[i] = user{}
+			}
+			return m
+		}(),
+		"channel":                  make(chan user, 1),
+		"channel without a buffer": make(chan user),
+		"channel of numbers":       make(chan numbers, 3),
+		"closure":                  func() any { u := user{"b", 2}; return func() string { return u.Name } }(),
+		"interface":                any(user{"c", 3}),
+	} {
+		s := users(true)
+		if search(s) || s.About || s.Count == 0 || !s.Has(s.Type) {
+			t.Errorf("%s: found nothing: count %d, about %v", name, s.Count, s.About)
+		}
+		runtime.KeepAlive(v)
+	}
+	if s := users(true); !search(s) {
+		t.Errorf("found %d after they were gone, %#x", s.Count, s.Type)
+	}
+	keep := []any{new(*user), make([]*user, 3), make(chan *user), make(chan *user, 3), map[string]*user{"": nil}, []user{}, new(func(user))}
+	if s := users(true); !search(s) {
+		t.Errorf("found %d in pointers without a value", s.Count)
+	}
+	runtime.KeepAlive(keep)
+}
+
+func TestAbout(t *testing.T) {
+	start(t)
+	ptr := reflect.TypeFor[*user]()
+	if s := users(true, ptr); !search(s) {
+		t.Fatalf("found %d, %#x", s.Count, s.Type)
+	}
+	var m sync.Map
+	m.Store(ptr.Elem(), 1)
+	if s := users(true, ptr); search(s) || !s.About {
+		t.Error("did not find a type in a sync.Map")
+	}
+	m.Clear()
+	sink = map[uintptr]string{uintptr(TypeOf(ptr)): "x"}
+	if s := users(false, ptr); search(s) || !s.About {
+		t.Error("did not find the address of a type")
+	}
+	sink = nil
+	// A value in an interface says nothing about the fields.
+	boxes := map[string]any{"u": &user{"d", 4}, "v": user{"e", 5}}
+	if s := users(false, ptr); !search(s) {
+		t.Errorf("an interface counted, %d", s.Count)
+	}
+	runtime.KeepAlive(boxes)
+	var data = [2]uintptr{uintptr(TypeOf(ptr)), 0}
+	p := uintptr(unsafe.Pointer(&data))
+	s := NewSearch(nil, []Type{TypeOf(ptr)}, false, [][2]uintptr{{p, p + 16}}, nil, nil)
+	if search(s) {
+		t.Error("did not find a type in a variable")
+	}
+	runtime.KeepAlive(&data)
+}
+
+func BenchmarkAlloc(b *testing.B) {
+	b.Run("before", alloc)
+	if err := Start(); err != nil {
+		b.Fatal(err)
+	}
+	b.Run("after", alloc)
+}
+
+var sink any
+
+func alloc(b *testing.B) {
+	for range b.N {
+		sink = &user{"a", 1}
+	}
+}

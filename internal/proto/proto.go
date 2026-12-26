@@ -45,6 +45,8 @@ type Request struct {
 	// Values are package-level variables to give the initial value that they
 	// have in Object (values.go). See Response.Values.
 	Values []Value `json:"values,omitempty"`
+	// Layouts are the types whose fields changed, if there are any.
+	Layouts *Layouts `json:"layouts,omitempty"`
 	// Inits set the new variables whose initial value has to be computed. The
 	// agent calls them in this order, once, before the new code takes effect.
 	Inits []Init `json:"inits,omitempty"`
@@ -122,6 +124,25 @@ func (r Request) All() []Package {
 	}
 	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Values, r.Inits, r.Init}}, r.Packages...)
 }
+
+// Layouts are types that get another layout, in all packages of a patch. The
+// patch is only good if no value with the old one is left. Only a program that
+// started with LayoutEnv set can tell.
+type Layouts struct {
+	Name   string   `json:"name"`             // the type that the source changed, for messages
+	Tags   []string `json:"tags,omitempty"`   // type symbols of which only names or tags changed
+	Relaid []string `json:"relaid,omitempty"` // and the others
+	// Fit are types that have one of Relaid in them, but are as they were.
+	Fit []string `json:"fit,omitempty"`
+	// Shapes are types that no code uses from now on, but that values of
+	// Relaid may have.
+	Shapes []string `json:"shapes,omitempty"`
+	// Early are the packages, by symbol prefix, whose init can make a value.
+	Early []string `json:"early,omitempty"`
+}
+
+// LayoutEnv is the variable that tells the agent to be ready for Layouts.
+const LayoutEnv = "HOTGRAFT_STRUCT_FIELDS"
 
 // View is a change of the agent's list of files with debug information.
 type View struct {
