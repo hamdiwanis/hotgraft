@@ -145,6 +145,16 @@ func addLinkNameChecked(symPtr map[string]uintptr) (err error) {
 	return nil
 }
 
+// printed is what runtime.Func calls the function with this symbol name: it
+// leaves out type arguments (a hotgraft addition).
+func printed(name string) string {
+	from, to := strings.IndexByte(name, '['), strings.LastIndexByte(name, ']')
+	if from < 0 || to < from {
+		return name
+	}
+	return name[:from] + "[...]" + name[to+1:]
+}
+
 // checkRunningImage compares a sample of the file's Go functions with what
 // the runtime knows about the running image (a hotgraft addition). A rebuilt
 // file disagrees on most of them; a few odd names may differ in any build.
@@ -163,7 +173,7 @@ func checkRunningImage(symbols []hostSym, addrOff int64) error {
 			continue // not a Go function (cgo, assembly without metadata)
 		}
 		checked++
-		if name := strings.TrimSuffix(sym.Name, constants.ABI0_SUFFIX); f.Entry() != addr || f.Name() != name {
+		if name := printed(strings.TrimSuffix(sym.Name, constants.ABI0_SUFFIX)); f.Entry() != addr || f.Name() != name {
 			wrong++
 			if special {
 				wrong += 1000

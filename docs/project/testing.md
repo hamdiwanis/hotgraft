@@ -5,7 +5,7 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ## Running the tests
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/mmap ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest    # unit tests
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/link ./internal/goloader/mmap ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest    # unit tests
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/heap ./internal/trampoline
 go test -timeout 60m -tags e2e -v ./e2e                                # end to end
 GO=go1.26.12 go test -timeout 60m -tags e2e -v ./e2e                   # with another toolchain
