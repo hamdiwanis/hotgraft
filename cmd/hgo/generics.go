@@ -43,7 +43,7 @@ func (g *genericTypes) add(now genericTypes) {
 func (r *runner) genericTypes(all []*compiled) genericTypes {
 	pkgs := map[string]*diff.Generics{}
 	for _, s := range r.sessions {
-		if s.generics != nil { // with cgo, every change to what it imports restarts
+		if s.generics != nil { // with a build.CgoError, every change to what it imports restarts
 			pkgs[s.importPath] = s.generics
 		}
 	}

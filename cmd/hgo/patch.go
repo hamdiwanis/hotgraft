@@ -141,7 +141,8 @@ type session struct {
 	base       string            // object matching the code now running; "" if unknown
 	sources    map[string][]byte // of the running code (build.Result.Sources); nil if unknown
 	archives   map[string]string // build.Result.Archives of the running code
-	cgo        bool              // the package uses cgo: changes restart instead of patching
+	cgo        bool              // changes restart instead of patching, for how the package uses cgo
+	cgoWhy     string            // the reason (build.CgoError)
 	importPath string
 	pkgPath    string                    // as in build.Result: main for the main package
 	imports    []string                  // import paths, from the last compilation
@@ -154,6 +155,7 @@ type session struct {
 	leaks      func() diff.Leaks         // where the parameters of its functions go; nil if unknown
 	remains    diff.Remains              // what code older than the running code calls
 	asm        string                    // build.Result.Asm of the running code
+	c          string                    // and C
 	added      bool                      // new to the program: there is no running code yet
 	blank      []string                  // packages the running code imports as _ for what their init does
 	methods    methodSets                // for hgo patch; hgo run has one for all packages
@@ -184,7 +186,7 @@ type saved struct {
 	Locals   map[string]diff.LocalType
 	Captures diff.Captures
 	Gone     diff.Gone
-	Asm      string
+	Asm, C   string
 	Instance string
 	Blank    []string
 	Methods  map[string]methodSet
@@ -206,7 +208,7 @@ func (s *session) save() error {
 	if s.leaks != nil {
 		leaks = s.leaks()
 	}
-	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind, s.consts, s.types})
+	data, err := json.Marshal(saved{s.sigs, s.locals, caps, s.gone, s.asm, s.c, *s.instance, s.blank, s.methods.types, leaks, s.remains, s.pointers, s.behind, s.consts, s.types})
 	if err != nil {
 		return err
 	}
@@ -227,6 +229,7 @@ func (s *session) load() {
 		}
 		*s.instance = v.Instance
 		s.sigs, s.locals, s.gone, s.asm, s.blank, s.methods.types = v.Sigs, v.Locals, v.Gone, v.Asm, v.Blank, v.Methods
+		s.c = v.C
 		s.pointers, s.behind, s.consts, s.types = v.Pointers, v.Behind, v.Consts, v.Types
 		s.captures = func() diff.Captures { return v.Captures }
 		s.leaks, s.remains = func() diff.Leaks { return v.Leaks }, v.Remains
@@ -354,8 +357,8 @@ func (c *compiled) findInit() error {
 // baseline compiles the package as it is now and records it as running code.
 func (s *session) baseline(ctx context.Context, outDir string, overrides map[string]string) error {
 	c, err := s.compile(ctx, outDir, overrides, 1)
-	if errors.Is(err, build.ErrCgo) {
-		s.cgo = true // every change to it restarts the program
+	if ce := (*build.CgoError)(nil); errors.As(err, &ce) {
+		s.cgo, s.cgoWhy = true, ce.Error() // every change to it restarts the program
 		return nil
 	}
 	if err != nil {
@@ -374,6 +377,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	s.importPath, s.pkgPath, s.imports, s.api = c.res.ImportPath, c.res.PkgPath, c.res.Imports, c.api
 	s.captures, s.leaks = c.res.Captures, c.res.Leaks
 	s.asm, s.added, s.blank, s.generics = c.res.Asm, false, c.blank, c.generics
+	s.c = c.res.C
 	s.debugInfo.changed(s.pkgPath, s.base)
 	s.sources, s.archives = c.res.Sources, c.res.Archives
 	if s.sigs == nil {
@@ -465,6 +469,9 @@ func warnings(d *diff.Result) []string {
 
 // check compares c with the running code and returns what to patch.
 func (s *session) check(c *compiled) (*diff.Result, error) {
+	if s.added && c.res.C != "" {
+		return nil, needsRestart("the program doesn't have the C code of " + path.Base(c.res.ImportPath))
+	}
 	if s.added {
 		c.init = nil // comes with the package itself, when that is loaded
 		return &diff.Result{}, nil
@@ -472,6 +479,9 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	var why []string
 	if c.res.Asm != s.asm {
 		why = append(why, "assembly changed: "+shortName(c.res.PkgPath))
+	}
+	if c.res.C != s.c {
+		why = append(why, "C code changed: "+shortName(c.res.PkgPath))
 	}
 	for _, f := range diff.SignatureChanges(s.sigs, c.sigs) {
 		if alias, ok := strings.CutPrefix(f, "type "); ok {

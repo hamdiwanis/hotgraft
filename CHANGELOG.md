@@ -5,6 +5,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 ## Unreleased
 
 ### Changed
+- Go code in a package that uses cgo patches live. Every save in such a package restarted the program. A change in the C code still does, and so do the first call of a C function and any change in a package with `//export` functions. [cgo](https://hamdiwanis.github.io/hotgraft/guide/projects#cgo)
 - Editing a generic function, or a method of a generic type, patches live in more cases if a closure from before an earlier patch, a running loop or `main` calls it. It always restarted then, with `may now keep a variable on the stack of ...`. Now it does if the function keeps or returns more than before, as with other functions, or if hgo can't tell. The same goes for a function that begins to pass a string to one written in assembly, such as `strings.Contains`. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#pointers-to-the-stack)
 
 ### Fixed

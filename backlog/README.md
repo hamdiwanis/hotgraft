@@ -7,4 +7,3 @@ What is planned for hotgraft and not started, most useful first. One file for ea
 | [Publish the VS Code extension on the Marketplace](vscode-marketplace.md) | Needs the maintainer's publisher account |
 | [Support the final Go 1.28](go-1.28.md) | When it is out, around February 2027 |
 | [Changed struct fields without a restart: decide whether it is worth it](struct-fields.md) | Decide first: measured gain is small |
-| [Packages that use cgo: patch the Go code without a restart](cgo.md) | A lot of work for few users |

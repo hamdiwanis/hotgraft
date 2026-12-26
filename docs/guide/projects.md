@@ -70,7 +70,13 @@ To see edits of templates without a restart, read them from disk during developm
 
 ## cgo
 
-A package with cgo files can't be compiled on its own, because cgo generates part of its Go code during `go build`. A save in such a package restarts the program. Other packages still patch live, so keep cgo in a small package of its own.
+Go code in a package that uses cgo patches live, as long as the C code stays the same. These restart the program:
+
+- A change in the C code: the comment above `import "C"`, or a C file or header of the package.
+- A call of a C function that the program was built without, because nothing called it. `n, err := C.f()` needs other code than `n := C.f()`, so the first call of that kind restarts too.
+- Any change in a package with `//export` functions, or one that uses SWIG.
+
+Keep `//export` functions in a small package of their own.
 
 On macOS the agent itself uses cgo, so the program needs a C compiler (the Xcode command line tools) even if your code has no cgo. `hgo` itself needs none.
 

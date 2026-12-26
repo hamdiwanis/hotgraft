@@ -125,6 +125,7 @@ func (pkg *Pkg) Symbols() error {
 						case "cgo_import_dynamic":
 							pkg.CgoImports[cgo_import[1]] = &CgoImport{cgo_import[1], cgo_import[2], cgo_import[3]}
 						case "cgo_import_static":
+							pkg.CgoStatic = append(pkg.CgoStatic, cgo_import[1])
 						case "cgo_export_dynamic":
 						case "cgo_export_static":
 						case "cgo_ldflag":
