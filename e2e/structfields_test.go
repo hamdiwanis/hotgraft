@@ -159,6 +159,8 @@ func New[E any](es ...E) *Page[E] { return &Page[E]{Items: es, Next: 7} }
 
 func (p *Page[E]) Len() int { return len(p.Items) }
 
+func (p Page[E]) Empty() {}
+
 func Wrap[E any](e E) any { return Outer[E]{Page: *New(e)} }
 
 type Outer[E any] struct {
@@ -348,6 +350,20 @@ func TestStructFieldsEarlier(t *testing.T) {
 		files := raw("", "nil")
 		files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], one, two, 1)
 		step(t, s, "change", files, Restart, "x")
+		says(t, s, "type changed: lib.T, and an earlier version of lib may have made one with unsafe, outside the heap")
+	})
+	t.Run("unsafe, by another name", func(t *testing.T) {
+		t.Parallel()
+		// Only a.go mentions T, and it has no unsafe.
+		raw := func(fields, imports, value string) map[string]string {
+			files := prog(fields, "\nfunc Raw() { Keep() }\n", "\tlib.Raw()\n"+wait)
+			files["lib/a.go"] = "package lib\n\ntype Alias = T\n"
+			files["lib/b.go"] = "package lib\n" + imports + "\nvar memory [8]uint64\n\nvar raw *Alias\n\nfunc Keep() { raw = " + value + " }\n"
+			return files
+		}
+		s := startFlags(t, raw(one, "\nimport \"unsafe\"\n", "(*Alias)(unsafe.Pointer(&memory))"), structFields)
+		step(t, s, "no longer made", raw(one, "", "nil"), Patched, "x")
+		step(t, s, "change", raw(two, "", "nil"), Restart, "x")
 		says(t, s, "type changed: lib.T, and an earlier version of lib may have made one with unsafe, outside the heap")
 	})
 	t.Run("variable", func(t *testing.T) {

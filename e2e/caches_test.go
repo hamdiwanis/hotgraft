@@ -264,17 +264,25 @@ func init() {
 func save() {
 	mu.Lock()
 	defer mu.Unlock()
-	if users != nil { // it can be called several times
-		saved, _ = json.Marshal(users)
-		users = nil
+	if users == nil { // it can be called several times
+		return
 	}
+	data, err := json.Marshal(users)
+	if err != nil {
+		log.Print(err) // the values stay, and the program restarts
+		return
+	}
+	saved, users = data, nil
 }
 
 func load() {
 	mu.Lock()
 	defer mu.Unlock()
 	if users == nil {
-		_ = json.Unmarshal(saved, &users)
+		if err := json.Unmarshal(saved, &users); err != nil {
+			log.Print(err)
+			users = map[int]*T{}
+		}
 	}
 }
 
@@ -301,7 +309,7 @@ func TestKeepValues(t *testing.T) {
 	prog := func(fields string) map[string]string {
 		return map[string]string{
 			"go.mod":  "module example.com/app\n\ngo 1.25\n\nrequire " + module + " v0.0.0\n\nreplace " + module + " => " + filepath.ToSlash(root) + "\n",
-			"main.go": serve("\t\"encoding/json\"\n\t\"sync\"\n\t\"time\"\n\n\t\""+module+"/reload\"", "use()", "type T struct {\n"+fields+"}\n"+keepsValues),
+			"main.go": serve("\t\"encoding/json\"\n\t\"log\"\n\t\"sync\"\n\t\"time\"\n\n\t\""+module+"/reload\"", "use()", "type T struct {\n"+fields+"}\n"+keepsValues),
 		}
 	}
 	s := startFlags(t, prog("\tA string\n\tB int\n"), structFields)
@@ -377,7 +385,7 @@ func init() {
 	t.Run("removed", func(t *testing.T) { change(t, "\treload.BeforeTypeChange(forget)()\n", Restart) })
 	t.Run("too slow", func(t *testing.T) {
 		s := change(t, hooks+"\tpause = time.Hour\n", Restart)
-		if want := "type changed: main.T, and a function registered with reload.BeforeTypeChange did not return within 2s"; !strings.Contains(s.Log(), want) {
+		if want := "type changed: main.T, and the functions registered with reload.BeforeTypeChange did not return within 2s"; !strings.Contains(s.Log(), want) {
 			t.Errorf("hgo did not say %q:\n%s", want, s.Log())
 		}
 	})

@@ -82,15 +82,16 @@ func Relayouts(pkgs []Compared, generics []string) (*Relayout, error) {
 			}
 		}
 		for name, s := range old {
-			if strings.HasPrefix(name, "type:") {
-				was[name] = s
+			if !strings.HasPrefix(name, "type:") {
+				continue
 			}
+			was[name] = s
 			if out.Instance(strings.TrimPrefix(name, "type:")) && now[name] != nil {
 				if same[name] = sizeOf(s); !patchable(name, s, now[name]) {
 					out.Refused = append(out.Refused, strings.TrimPrefix(name, "type:"))
 				}
 			}
-			if strings.HasPrefix(name, "type:") && strings.Contains(name, "go.shape.") && now[name] == nil {
+			if strings.Contains(name, "go.shape.") && now[name] == nil {
 				switch kindOf(s) {
 				case reflect.Struct, reflect.Array, reflect.Map:
 					shapes[name] = true
@@ -457,13 +458,24 @@ func (r *Result) uses(name string, uses *StructUses) bool {
 // of a generic function for it.
 func (r *Result) Resizes(uses *StructUses, changed map[string]bool) (known, other []string) {
 	for _, name := range r.Resized {
-		if instanceFor(name, changed) || uses.Signatures[position(r.old.syms[name])] || uses.Signatures[position(r.new.syms[name])] {
+		if instanceFor(name, changed) || methodOf(name, changed) || uses.Signatures[position(r.old.syms[name])] || uses.Signatures[position(r.new.syms[name])] {
 			known = append(known, name)
 		} else {
 			other = append(other, name)
 		}
 	}
 	return known, other
+}
+
+// methodOf reports whether the function is a method of one of the types that
+// takes the value itself.
+func methodOf(name string, types map[string]bool) bool {
+	of, _, _ := strings.Cut(name, "[")
+	if types[of] {
+		return true // of a generic one
+	}
+	i := strings.LastIndex(name, ".")
+	return i > 0 && types[name[:i]]
 }
 
 // instanceFor reports whether one of the types is a type argument in the name of

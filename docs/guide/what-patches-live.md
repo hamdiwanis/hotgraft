@@ -341,7 +341,7 @@ func init() {
 }
 ```
 
-The rest of the program runs meanwhile, so use a lock or an atomic value. If the cache has a value again before the save is patched, hgo tries again, so the function can be called several times. The program may still restart, for another reason. If the function takes longer than two seconds, it does.
+The rest of the program runs meanwhile, so use a lock or an atomic value. If the cache has a value again before the save is patched, hgo tries again, so the function can be called several times. The program may still restart, for another reason. If all functions registered like this take longer than two seconds together, it does. It also does if a debugger set a breakpoint in the way just then, since the values may be gone already.
 
 A package can also keep what it knows about a type at a place that it computes from the type's address, as `goccy/go-json` did before v0.11. hgo knows that one, but **it can't see such a cache in another package**, and new code would then read or write the wrong fields. If you know of one, please [report it](https://github.com/hamdiwanis/hotgraft/issues), and empty it with `reload.BeforeTypeChange`.
 
@@ -364,17 +364,25 @@ func init() {
 func save() {
 	mu.Lock()
 	defer mu.Unlock()
-	if users != nil { // it can be called several times
-		saved, _ = json.Marshal(users)
-		users = nil
+	if users == nil { // it can be called several times
+		return
 	}
+	data, err := json.Marshal(users)
+	if err != nil {
+		log.Print(err) // the values stay, and the program restarts
+		return
+	}
+	saved, users = data, nil
 }
 
 func load() {
 	mu.Lock()
 	defer mu.Unlock()
 	if users == nil {
-		_ = json.Unmarshal(saved, &users)
+		if err := json.Unmarshal(saved, &users); err != nil {
+			log.Print(err)
+			users = map[int]*User{}
+		}
 	}
 }
 ```
