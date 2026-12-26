@@ -37,7 +37,7 @@ func TestFlushThunksFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	if o.moved == 0 {
-		t.Skip("no room for the jump to a thunk behind this function") // amd64
+		t.Fatal("the stub was not rerouted")
 	}
 	if !slices.Contains(early, thunk) {
 		t.Errorf("flushed before the function changed: %#x, want the thunk at %#x", early, thunk)

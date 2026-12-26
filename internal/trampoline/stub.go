@@ -25,7 +25,9 @@ import "runtime"
 
 // stub describes a function's stack-growth stub.
 type stub struct {
+	start   uintptr  // where the check branches to
 	lo, hi  uintptr  // a goroutine resumes in [lo, hi] after the morestack call
+	back    uintptr  // the jump to the entry, which ends at hi
 	reloads []string // the reload instructions, as bytes
 }
 

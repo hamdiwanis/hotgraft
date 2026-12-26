@@ -43,7 +43,7 @@ func findStub(entry uintptr, b []byte) (s stub, ok bool) {
 			if s.lo == 0 || uintptr(int64(pc)+int64(int32(w<<6)>>6)*4) != entry {
 				return stub{}, false
 			}
-			s.hi = pc + 4
+			s.start, s.back, s.hi = start, pc, pc+4
 			return s, true
 		case w&0xfffffc1f == 0xd65f0000: // RET
 			return stub{}, false

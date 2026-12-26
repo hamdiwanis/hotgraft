@@ -9,6 +9,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 
 ### Fixed
 - On amd64, a breakpoint that is set in a small function after it was patched no longer crashes the program. Without `-debug`, one on the second line or later of a function that calls nothing and has no stack frame could end up inside the jump to the new code, and so could one on a function that begins with a loop. [More](https://hamdiwanis.github.io/hotgraft/internals/how-it-works#breakpoints)
+- On amd64, the first patch of a function that is called all the time could take most of a second or restart the program, for about one function in ten. It is now as fast as for any other function. [More](https://hamdiwanis.github.io/hotgraft/internals/how-it-works#_5-redirect)
 - On Linux and macOS, the program ends if hgo is killed (`kill -9`, or by the system when memory runs out). It kept running, and could keep its port. So do the command of `-on-patch`, with what it left in the background, and the tests of `hgo test`. [More](https://hamdiwanis.github.io/hotgraft/internals/platforms#if-hgo-is-killed)
 
 ## v0.6.0 — 2026-12-25
