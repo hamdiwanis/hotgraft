@@ -137,6 +137,9 @@ type Layouts struct {
 	// Shapes are types that no code uses from now on, but that values of
 	// Relaid may have.
 	Shapes []string `json:"shapes,omitempty"`
+	// Generics are the generic types that changed, by symbol name without the
+	// "type:". Any instance that is not in the other lists has the old layout.
+	Generics []string `json:"generics,omitempty"`
 	// Early are the packages, by symbol prefix, whose init can make a value.
 	Early []string `json:"early,omitempty"`
 }

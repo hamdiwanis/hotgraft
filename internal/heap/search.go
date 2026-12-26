@@ -13,7 +13,7 @@ import (
 //
 // Values on the heap are found by their type. Those on stacks are not looked
 // for here: hgo knows from the source which functions can have one, and no
-// goroutine may be in those (proto.Request.Left).
+// goroutine may be in those (proto.Request.Left). But see nameless.
 //
 // Besides values, there is what other code has found out about a type with
 // reflect, as encoding/json does: where the fields are, and their tags. Such a
@@ -362,8 +362,12 @@ func (s *Search) span(span *mspan) {
 			end = at + (end-at)/typ.size*typ.size
 		}
 		for q := p; q+8 <= end; q += 8 {
-			if w := word(q); s.isAbout(w) && !s.boxed(typ, p, q, size) && !s.isBeside(p, size) {
-				s.found(Type(w), true, Type(unsafe.Pointer(typ)), q)
+			if w := word(q); s.isAbout(w) && !s.isBeside(p, size) {
+				if in := s.boxed(typ, p, q, size); in && s.nameless(w) {
+					s.found(Type(w), false, 0, q)
+				} else if !in {
+					s.found(Type(w), true, Type(unsafe.Pointer(typ)), q)
+				}
 			}
 		}
 	}
@@ -374,6 +378,34 @@ func (s *Search) span(span *mspan) {
 func (s *Search) channel(p uintptr) {
 	if w := word(p + s.elemType); s.values && s.isAbout(w) && s.look(at(w)).value {
 		s.found(Type(w), false, Type(s.hchan), p)
+	}
+}
+
+// nameless reports whether the type at p has a changed one in it, and is
+// nothing but a string or a slice. The runtime puts such a value on the heap as
+// one of those when it goes into an interface, which alone has the type then.
+func (s *Search) nameless(p uintptr) bool {
+	t := at(p)
+	if !s.values || !s.look(t).value {
+		return false
+	}
+	for {
+		switch t.Kind() {
+		case reflect.String, reflect.Slice:
+			return true
+		case reflect.Struct:
+			if len(t.fields()) != 1 {
+				return false
+			}
+			t = t.fields()[0].typ
+		case reflect.Array:
+			if (*arrayType)(unsafe.Pointer(t)).n != 1 {
+				return false
+			}
+			t = t.elem()
+		default:
+			return false
+		}
 	}
 }
 
@@ -502,6 +534,19 @@ var lookAt = func(gp unsafe.Pointer) {
 	if sp := uintptr(unsafe.Pointer(&here)); bounds[0] <= sp && sp < bounds[1] {
 		return // this one
 	}
+	sp := *(*uintptr)(unsafe.Add(gp, schedSP)) &^ 7
+	if sp < bounds[0] || sp > bounds[1] {
+		s.Busy = true // can't tell
+		return
+	}
+	if s.values {
+		// An interface with a value of such a type can be in any function.
+		for p := sp; p+8 <= bounds[1]; p += 8 {
+			if w := word(p); s.isAbout(w) && s.nameless(w) {
+				s.found(Type(w), false, 0, p)
+			}
+		}
+	}
 	inRuntime, reflects := true, st != gWaiting
 	for skip := 0; ; {
 		n := gcallers(gp, skip, pcs[:])
@@ -525,11 +570,6 @@ var lookAt = func(gp unsafe.Pointer) {
 		skip += n
 	}
 	if !reflects {
-		return
-	}
-	sp := *(*uintptr)(unsafe.Add(gp, schedSP)) &^ 7
-	if sp < bounds[0] || sp > bounds[1] {
-		s.Busy = true // can't tell
 		return
 	}
 	for ; sp+8 <= bounds[1]; sp += 8 {

@@ -112,8 +112,15 @@ func UnprotectTypes(at []uintptr) (restore func() error, err error) {
 // EachHostType calls f with the address of each type that the program itself
 // has.
 func EachHostType(f func(typ uintptr)) {
+	host := map[*_type]bool{}
 	for _, types := range hostTypes.byHash {
 		for _, t := range types {
+			f(uintptr(unsafe.Pointer(t)))
+			host[t] = true
+		}
+	}
+	for t := range hostTypes.hidden { // those of patches
+		if !host[t] {
 			f(uintptr(unsafe.Pointer(t)))
 		}
 	}
@@ -121,6 +128,22 @@ func EachHostType(f func(typ uintptr)) {
 
 // TypeName returns what reflect calls the type at typ.
 func TypeName(typ uintptr) string { return (*_type)(adduintptr(typ, 0)).String() }
+
+// GenericOf returns the symbol name, without the "type:", of the generic type
+// that the type at typ is an instance of, "" if it is none.
+func GenericOf(typ uintptr) string {
+	if (*_type)(adduintptr(typ, 0)).tflag&tflagNamed == 0 {
+		return ""
+	}
+	var v any
+	(*[2]uintptr)(unsafe.Pointer(&v))[0] = typ
+	t := reflect.TypeOf(v)
+	name, _, ok := strings.Cut(t.Name(), "[")
+	if !ok {
+		return ""
+	}
+	return obj.PathToPrefix(t.PkgPath()) + "." + name
+}
 
 func initedBefore(md *moduledata, tasks map[uintptr]string, pkg string) (before []string, ok bool) {
 	for _, t := range md.inittasks {

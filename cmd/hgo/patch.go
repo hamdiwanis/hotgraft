@@ -74,7 +74,7 @@ func patchCmd(args []string) error {
 	d := &diff.Result{Changed: strings.Split(*funcs, ",")}
 	types := c.genericTypes()
 	if *funcs == "" {
-		if why := s.types.changed(types, func(string) string { return c.res.PkgPath }); len(why) > 0 {
+		if why, _ := s.types.changed(types, func(string) string { return c.res.PkgPath }, false); len(why) > 0 {
 			return needsRestart(why...)
 		}
 		if d, err = s.check(c); err != nil {

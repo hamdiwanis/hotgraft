@@ -275,6 +275,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	undo := goloader.HideTypes(types.hide)
+	defer func() {
+		if !resp.OK {
+			undo()
+		}
+	}()
 	made, names, err := checkInits(computed)
 	if err != nil {
 		resp = fail(err)

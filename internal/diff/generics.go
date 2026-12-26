@@ -301,7 +301,11 @@ func (r *genericsReader) read(d ast.Decl) {
 					r.others[s.Name.Name], r.types[s.Name.Name] = c, typeDecl{c, in}
 				}
 				if s.TypeParams != nil && (!ok || r.others[s.Name.Name].text != onlyConstraint) {
-					r.types[s.Name.Name] = typeDecl{r.decl(s.TypeParams, s.Type), in}
+					d := r.decl(s.TypeParams, s.Type)
+					if _, ok := s.Type.(*ast.StructType); ok {
+						d.text = genericStruct + d.text
+					}
+					r.types[s.Name.Name] = typeDecl{d, in}
 				}
 			case *ast.ValueSpec:
 				r.use("", s)
@@ -379,6 +383,16 @@ func (r *genericsReader) local(name, in string, generic bool, n ast.Node) {
 
 // onlyConstraint is the text of an interface that lists types.
 const onlyConstraint = "constraint"
+
+// genericStruct begins the text of a generic struct type declared outside
+// functions.
+const genericStruct = "struct "
+
+// StructChanged reports whether was and now, texts that GenericTypes returned for
+// a type, are of a struct type both times that is declared outside functions.
+func StructChanged(was, now string) bool {
+	return strings.HasPrefix(was, genericStruct) && strings.HasPrefix(now, genericStruct)
+}
 
 // constraint returns what matters of an interface that a type parameter has to
 // implement. If it lists types, code that is compiled for a pointer is for that

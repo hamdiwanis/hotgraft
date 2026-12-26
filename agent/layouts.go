@@ -64,7 +64,8 @@ type layouts struct {
 	search *heap.Search
 	// closures are those that keep their old code, by its address.
 	closures map[uintptr]string
-	stale    []string // descriptors of earlier patches that no code uses from now on
+	stale    []string  // descriptors of earlier patches that new code must not use
+	hide     []uintptr // the same for shapes, of the program too
 }
 
 // prepareLayouts finds the descriptors that req is about.
@@ -72,7 +73,7 @@ func prepareLayouts(req *proto.Layouts, closures map[uintptr]string) (*layouts, 
 	if req == nil {
 		return &layouts{}, nil
 	}
-	ls := &layouts{name: req.Name, closures: closures, relaid: len(req.Relaid) > 0}
+	ls := &layouts{name: req.Name, closures: closures, relaid: len(req.Relaid)+len(req.Generics) > 0}
 	if layoutErr != nil {
 		return nil, ls.fail(layoutErr.Error())
 	}
@@ -128,12 +129,42 @@ func prepareLayouts(req *proto.Layouts, closures map[uintptr]string) (*layouts, 
 	if ls.relaid {
 		find(req.Shapes, func(_ string, t heap.Type) { changed = append(changed, t) })
 	}
+	var err error
+	each := func(f func(name string, t heap.Type)) {
+		goloader.EachHostType(func(p uintptr) { f("", heap.Type(p)) })
+		for name, p := range shared {
+			if strings.HasPrefix(name, "type:") {
+				f(name, heap.Type(p))
+			}
+		}
+	}
+	// drop is for a type that only code refers to. New code gets its own.
+	drop := func(name string, t heap.Type) {
+		known[t] = true
+		ls.hide = append(ls.hide, uintptr(t))
+		if name != "" {
+			ls.stale = append(ls.stale, name)
+		}
+	}
+	shape := func(t heap.Type) bool { return strings.Contains(goloader.TypeName(uintptr(t)), "go.shape.") }
+	if len(req.Generics) > 0 {
+		each(func(name string, t heap.Type) {
+			switch {
+			case known[t] || !slices.Contains(req.Generics, goloader.GenericOf(uintptr(t))):
+			case shape(t):
+				drop(name, t)
+				changed = append(changed, t)
+			case err == nil:
+				// Code can come back to it, and values of it have the old layout.
+				err = ls.fail("and the new code no longer has " + typeName(uintptr(t)))
+			}
+		})
+	}
 	ls.search = heap.NewSearch(changed, nil, ls.relaid, goloader.ModuleData(), own, made)
 	if ls.relaid {
 		ls.search.Closures = entries(closures)
 	}
-	var err error
-	each := func(name string, t heap.Type) {
+	each(func(name string, t heap.Type) {
 		if !ls.search.Concerns(t) {
 			return
 		}
@@ -148,16 +179,12 @@ func prepareLayouts(req *proto.Layouts, closures map[uintptr]string) (*layouts, 
 		if strings.HasPrefix(name, "type:noalg.") {
 			// Only code refers to one of those, and all that did is replaced.
 			ls.stale = append(ls.stale, name)
+		} else if shape(t) {
+			drop(name, t)
 		} else if err == nil {
-			err = ls.fail("and the new code no longer has " + goloader.TypeName(uintptr(t)))
+			err = ls.fail("and the new code no longer has " + typeName(uintptr(t)))
 		}
-	}
-	goloader.EachHostType(func(p uintptr) { each("", heap.Type(p)) })
-	for name, p := range shared {
-		if strings.HasPrefix(name, "type:") {
-			each(name, heap.Type(p))
-		}
-	}
+	})
 	if err == nil {
 		err = ls.addMade()
 	}
@@ -179,7 +206,7 @@ func (ls *layouts) addMade() (err error) {
 			switch ls.search.Kind(t) {
 			case reflect.Struct, reflect.Array, reflect.Map:
 				if ls.relaid {
-					err = ls.fail("and reflect made " + goloader.TypeName(uintptr(t)))
+					err = ls.fail("and reflect made " + typeName(uintptr(t)))
 				}
 			}
 			ls.search.Add(t)
@@ -246,6 +273,9 @@ const (
 // an old layout is left.
 func (ls *layouts) redirect(write func() ([]*trampoline.Patch, error)) ([]*trampoline.Patch, error) {
 	if len(ls.list) == 0 {
+		if ls.relaid && len(ls.closures) > 0 { // no search without a descriptor to write
+			return nil, ls.fail("and closures may keep their old code: " + withoutArgs(slices.Min(slices.Collect(maps.Values(ls.closures)))))
+		}
 		return write()
 	}
 	var at []uintptr
@@ -298,12 +328,12 @@ func (ls *layouts) why() error {
 	case s.About:
 		in := variableAt(s.At)
 		if s.In != 0 {
-			in = "a value of type " + goloader.TypeName(uintptr(s.In))
+			in = "a value of type " + typeName(uintptr(s.In))
 		}
 		return ls.fail("and a package may have noted its fields in " + in)
 	}
 	of := "it"
-	if name := goloader.TypeName(uintptr(s.Type)); strings.HasPrefix(name, "struct { F uintptr") {
+	if name := typeName(uintptr(s.Type)); strings.HasPrefix(name, "struct { F uintptr") {
 		of = "a closure that has one" // as the compiler lays it out
 	} else if name = strings.Replace(name, "map.group[", "map[", 1); name != ls.name {
 		of = name
@@ -327,6 +357,15 @@ func withoutArgs(name string) string {
 		return name
 	}
 	return name[:from] + "[...]" + name[to+1:]
+}
+
+// typeName names a type for a message.
+func typeName(t uintptr) string {
+	name := goloader.TypeName(t)
+	if strings.Contains(name, "[go.shape.") {
+		name = withoutArgs(name)
+	}
+	return name
 }
 
 func (ls *layouts) fail(why string) error {

@@ -24,7 +24,8 @@ func TestGenericTypesStay(t *testing.T) {
 		return importPath
 	}
 	now := genericTypes{"x/lib": {"G": "B, A", "H": "A", "New": "A"}, "x": {"M": "B"}, "x/new": {"N": "A"}}
-	if got, want := next.types.changed(now, pkgPath), []string{"type changed: main.M", "type changed: lib.G"}; !slices.Equal(got, want) {
+	got, _ := next.types.changed(now, pkgPath, false)
+	if want := []string{"type changed: main.M", "type changed: lib.G"}; !slices.Equal(got, want) {
 		t.Errorf("changed = %q, want %q", got, want)
 	}
 }

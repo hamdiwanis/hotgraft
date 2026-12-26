@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"unsafe"
@@ -274,5 +275,48 @@ func TestClosures(t *testing.T) {
 			t.Errorf("%s: found %#x", name, s.Closure)
 		}
 		runtime.KeepAlive(kept)
+	}
+}
+
+type text struct{ s string }
+
+var list []any
+
+// hold has v on its stack, and doesn't know what it is.
+//
+//go:noinline
+func hold(c chan bool, v any) {
+	c <- true
+	<-c
+	list = append(list, v)
+}
+
+func TestNameless(t *testing.T) {
+	start(t)
+	name := strings.Repeat("x", len(os.Args)+3)
+	search := func() (*Search, bool) {
+		s := NewSearch([]Type{TypeOf(reflect.TypeFor[text]())}, nil, true, nil, nil, nil)
+		return s, search(s)
+	}
+	list = []any{1, text{name}}
+	if s, gone := search(); gone || s.About || s.Type != TypeOf(reflect.TypeFor[text]()) {
+		t.Errorf("one in a list: %v, found %d of %#x, about %v", gone, s.Count, s.Type, s.About)
+	}
+	list = nil
+
+	c := make(chan bool)
+	go func() {
+		hold(c, text{name})
+		list = nil
+		c <- true
+	}()
+	<-c
+	if s, gone := search(); gone || s.About {
+		t.Errorf("one on a stack: %v, found %d, about %v", gone, s.Count, s.About)
+	}
+	c <- true
+	<-c
+	if s, gone := search(); !gone {
+		t.Errorf("found %d at %#x, about %v", s.Count, s.At, s.About)
 	}
 }

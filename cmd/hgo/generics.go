@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/hamdiwanis/hotgraft/internal/diff"
+	"github.com/hamdiwanis/hotgraft/internal/goloader"
 )
 
 // genericTypes are the generic types that the program may have an instance of,
@@ -13,17 +14,21 @@ import (
 type genericTypes map[string]map[string]string
 
 // changed returns why the program has to restart for what is different in now.
-// pkgPath returns the name of a package in symbols.
-func (g genericTypes) changed(now genericTypes, pkgPath func(importPath string) string) []string {
-	var why []string
+// pkgPath returns the name of a package in symbols. structs are the symbol names
+// of those types that -struct-fields can handle; they are in why too without it.
+func (g genericTypes) changed(now genericTypes, pkgPath func(importPath string) string, structFields bool) (why, structs []string) {
 	for _, pkg := range slices.Sorted(maps.Keys(now)) {
 		for _, name := range slices.Sorted(maps.Keys(now[pkg])) {
 			if was, ok := g[pkg][name]; ok && was != now[pkg][name] {
+				if structFields && diff.StructChanged(was, now[pkg][name]) {
+					structs = append(structs, goloader.PathToPrefix(pkgPath(pkg))+"."+name)
+					continue
+				}
 				why = append(why, "type changed: "+shortName(pkgPath(pkg)+"."+name))
 			}
 		}
 	}
-	return why
+	return why, structs
 }
 
 // add records that the program has the code now is from.
