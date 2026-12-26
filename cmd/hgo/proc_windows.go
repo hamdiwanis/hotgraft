@@ -85,6 +85,9 @@ func bindToHgo(p *os.Process) error {
 	return nil
 }
 
+// release is not needed here: a job goes by the process, not by its id.
+func release(pid int) {}
+
 // interruptReachesChild reports whether an interrupt hgo received also went
 // to the program: Ctrl-C reaches every process attached to the console.
 func interruptReachesChild() bool { return true }

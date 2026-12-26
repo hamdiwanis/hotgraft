@@ -51,6 +51,13 @@ On Windows the runtime also has to know that loaded code is Go code. A nil deref
 
 `hgo` builds without cgo on every platform: it only compiles and reads object files. The agent, which is built into your program, uses cgo only on macOS, for the Mach VM calls that make code writable and executable, so on macOS programs are built with a C compiler (the Xcode command line tools). On Linux and Windows it needs none.
 
+## If hgo is killed
+
+A process that is killed (`kill -9`, or by the system when memory runs out) can't clean up, so something else has to end what it started.
+
+- **On Linux and macOS**, hgo starts a small shell script next to the first program, `sh -c 'while read -r line; ...'` in the process list. hgo tells it through a pipe which processes there are, and only hgo has the other end. When the pipe closes, hgo is gone: the script sends them `SIGTERM`, and `SIGKILL` to those that are still there after 5 seconds. If hgo ends in any other way, there is nothing left to end. The script also covers the command of `-on-patch` and the tests of `hgo test`, with the processes that they started.
+- **On Windows**, the system does it: see the next section.
+
 ## Windows notes
 
 - **Windows 10 1803 or newer**, for Unix-domain sockets, which the agent listens on.

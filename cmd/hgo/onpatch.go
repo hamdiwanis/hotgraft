@@ -81,7 +81,13 @@ func (h *hook) finished(err error) {
 	if err != nil {
 		warn("-on-patch: %v", err)
 	}
-	h.groups = slices.DeleteFunc(append(h.groups, h.running.Process.Pid), func(pid int) bool { return !groupExists(pid) })
+	h.groups = slices.DeleteFunc(append(h.groups, h.running.Process.Pid), func(pid int) bool {
+		gone := !groupExists(pid)
+		if gone {
+			release(pid)
+		}
+		return gone
+	})
 	c := h.next
 	h.running, h.next = nil, nil
 	if c != nil {
