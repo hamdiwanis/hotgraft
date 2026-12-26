@@ -58,13 +58,20 @@ func TestMakeThunk(t *testing.T) {
 		t.Fatal(err)
 	}
 	const jumpLen = 5
-	n, tight, nops := 0, 0, 0
+	n, tight, nops, tls := 0, 0, 0, 0
 	branches := map[int]int{}
 	for pc := funcAddr(runtime.GC); runtime.FuncForPC(pc) != nil; {
 		f := runtime.FuncForPC(pc)
 		entry := f.Entry()
 		o := &original{code: code(entry, int(funcEnd(entry)-entry))}
 		if o.stub, o.hasStub = findStub(entry, o.code); o.hasStub && len(o.stub.reloads) == 0 {
+			if loadsTLS(o.code) {
+				if _, _, _, moved := makeThunk(entry, o, jumpLen, saved); moved != 0 {
+					t.Errorf("%s: a thunk with an instruction that is relative to its address", f.Name())
+				}
+				tls++
+				goto next
+			}
 			n++
 			thunk, from, jump, moved := makeThunk(entry, o, jumpLen, saved)
 			if moved < jumpLen {
@@ -79,14 +86,31 @@ func TestMakeThunk(t *testing.T) {
 				nops++
 			}
 		}
+	next:
 		for pc = entry; runtime.FuncForPC(pc) != nil && runtime.FuncForPC(pc).Entry() == entry; {
 			pc += 32 // functions start at multiples of 32
 		}
+	}
+	if tls > 0 && runtime.GOOS != "windows" {
+		t.Errorf("%d functions load the goroutine relative to their address, want that on Windows only", tls)
 	}
 	t.Logf("%d stubs, %d with less than %d bytes behind the call, %d with a NOP there; branches of the check: %v", n, tight, jumpLen, nops, branches)
 	if tight == 0 || branches[1] == 0 || branches[2] == 0 {
 		t.Error("not all kinds of stubs are there")
 	}
+}
+
+// loadsTLS reports whether a function begins with MOVQ runtime.tls_g(SB), R14,
+// relative to its address. Those in assembly do on Windows, to get the goroutine
+// for the stack check, which other functions have in R14. They get no thunk, and
+// need none: hgo never patches assembly.
+func loadsTLS(code []byte) bool {
+	inst, err := x86asm.Decode(code, 64)
+	if err != nil || inst.Op != x86asm.MOV {
+		return false
+	}
+	m, ok := inst.Args[1].(x86asm.Mem)
+	return ok && m.Base == x86asm.RIP
 }
 
 // checkThunk follows the instructions of a thunk and the jump to it, and returns
