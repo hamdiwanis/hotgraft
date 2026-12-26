@@ -383,6 +383,7 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 	s.asm, s.added, s.blank, s.generics = c.res.Asm, false, c.blank, c.generics
 	s.c = c.res.C
 	s.debugInfo.changed(s.pkgPath, s.base)
+	s.structs.replaced(s.sources)
 	s.sources, s.archives = c.res.Sources, c.res.Archives
 	if s.sigs == nil {
 		s.sigs = map[string]string{}

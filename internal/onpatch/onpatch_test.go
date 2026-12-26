@@ -35,3 +35,15 @@ func TestAdd(t *testing.T) {
 		t.Errorf("without any: %q", s)
 	}
 }
+
+func TestAddBefore(t *testing.T) {
+	n := 0
+	remove := AddBefore(func() { n++ })
+	AddBefore(func() { n += 10 })()
+	for _, f := range Before() {
+		f()
+	}
+	if remove(); n != 1 || len(Before())+len(All()) != 0 {
+		t.Errorf("counted %d, %d and %d left", n, len(Before()), len(All()))
+	}
+}

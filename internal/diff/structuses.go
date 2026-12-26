@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -194,6 +195,8 @@ func (x *structUses) within(n ast.Node) bool {
 					}
 				}
 			}
+		case *ast.CallExpr:
+			x.raw(n)
 		case *ast.CompositeLit:
 			// In []*T{{}}, the type of {} is *T.
 			if p, ok := x.info.TypeOf(n).Underlying().(*types.Pointer); ok {
@@ -217,6 +220,60 @@ func (x *structUses) within(n ast.Node) bool {
 		return true
 	})
 	return use
+}
+
+// raw is for a conversion of an unsafe.Pointer: what it points to can be outside
+// the heap, in memory from mmap for example.
+func (x *structUses) raw(n *ast.CallExpr) {
+	if len(n.Args) != 1 || !x.info.Types[n.Fun].IsType() {
+		return
+	}
+	if from, ok := x.info.TypeOf(n.Args[0]).Underlying().(*types.Basic); !ok || from.Kind() != types.UnsafePointer {
+		return
+	}
+	t := x.info.TypeOf(n.Fun)
+	for !x.holds(t) {
+		switch u := t.Underlying().(type) {
+		case *types.Pointer:
+			t = u.Elem()
+		case *types.Slice:
+			t = u.Elem()
+		case *types.Array:
+			t = u.Elem()
+		default:
+			return
+		}
+	}
+	x.hide("one that is made with unsafe may be outside the heap: " + x.name(t))
+}
+
+// RawNames returns the names in the files that use unsafe.Pointer. A type that
+// is not among them had no value made with it there.
+func RawNames(files map[string][]byte) []string {
+	var out []string
+	for name, src := range files {
+		if !bytes.Contains(src, []byte("unsafe")) {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+		if err != nil {
+			continue // it was compiled
+		}
+		var names []string
+		ast.Inspect(f, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				names = append(names, id.Name)
+			}
+			return true
+		})
+		if slices.Contains(names, "unsafe") && slices.Contains(names, "Pointer") || slices.ContainsFunc(f.Imports, func(i *ast.ImportSpec) bool {
+			return i.Name != nil && i.Path.Value == `"unsafe"`
+		}) {
+			out = append(out, names...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // variables looks at package-level variables.

@@ -98,6 +98,8 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
 | `TestStructFields` | With `-struct-fields`, fields and tags of a type change seven times in a program that encodes, sorts and embeds its values: each save patches. Without the flag the first one restarts. |
 | `TestStructFieldsRestart`, `TestStructFieldsEarlier` | Each place where an old value, or what is known about its fields, can be restarts and says so: the heap, maps, channels, closures, generic code, stacks, variables, constants, caches, old code of an earlier patch, `init`. Also together with a changed signature. |
+| `TestStructFieldsLibraries` | Fields change in a type that `encoding/gob`, `yaml.v3`, `validator`, `gin`, `sqlx` or `goccy/go-json` has noted something about, three times each: each save patches. A gob connection that is in use goes on. |
+| `TestBeforeTypeChange` | A program empties its own caches with `reload.BeforeTypeChange` and is patched. The function may panic. If it is removed, or doesn't return, the program restarts. |
 | `TestStructFieldsBusy`, `TestStructFieldsTests` | Fields change under load, where no answer may mix two versions, and under `hgo test`. |
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |

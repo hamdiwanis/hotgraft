@@ -121,6 +121,8 @@ func TestStructFieldsRestart(t *testing.T) {
 			"type changed: main.T, and a constant one is in an interface: main.init.0.func1"},
 		{"small", "", "len(kept)", "type S struct{ n int }\n\nvar kept []any\n\nfunc init() { go func() { kept = append(kept, &S{1}) }() }\n",
 			"type changed: main.S, main.T, and the values are too small to find: main.S"},
+		{"outside the heap", "\t\"unsafe\"", "raw().B", "var memory [8]uint64\n\nfunc raw() *T { return (*T)(unsafe.Pointer(&memory)) }\n",
+			"type changed: main.T, and one that is made with unsafe may be outside the heap: main.T"},
 		{"noted", "\t\"reflect\"", "len(kept)", "var kept = map[reflect.Type]int{}\n\nfunc init() { go func() { kept[reflect.TypeFor[T]()] = reflect.TypeFor[T]().NumField() }() }\n",
 			"type changed: main.T, and a package may have noted its fields in a value of type map.group[reflect.Type]int"},
 	} {
@@ -182,6 +184,20 @@ func TestStructFieldsEarlier(t *testing.T) {
 		step(t, s, "no longer added", prog(one, less, "\tlib.Add()\n"+wait), Patched, "x")
 		step(t, s, "change", prog(two, less, "\tlib.Add()\n"+wait), Restart, "x")
 		says(t, s, "type changed: lib.T, and an earlier version of lib may have put a constant one into an interface")
+	})
+	t.Run("unsafe", func(t *testing.T) {
+		t.Parallel()
+		raw := func(imports, value string) map[string]string {
+			files := prog(one, "\nvar memory [8]uint64\n\nvar raw *T\n\nfunc Raw() { raw = "+value+" }\n", "\tlib.Raw()\n"+wait)
+			files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], "package lib\n", "package lib\n"+imports, 1)
+			return files
+		}
+		s := startFlags(t, raw("\nimport \"unsafe\"\n", "(*T)(unsafe.Pointer(&memory))"), structFields)
+		step(t, s, "no longer made", raw("", "nil"), Patched, "x")
+		files := raw("", "nil")
+		files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], one, two, 1)
+		step(t, s, "change", files, Restart, "x")
+		says(t, s, "type changed: lib.T, and an earlier version of lib may have made one with unsafe, outside the heap")
 	})
 	t.Run("variable", func(t *testing.T) {
 		t.Parallel()

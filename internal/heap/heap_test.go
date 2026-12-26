@@ -220,3 +220,37 @@ func alloc(b *testing.B) {
 		sink = &user{"a", 1}
 	}
 }
+
+func TestValues(t *testing.T) {
+	start(t)
+	big := new(big)
+	kept := []any{new(account), new(account), big, new(user), &struct {
+		n int
+		a account
+	}{}}
+	for range 100 {
+		sink = new(account)
+	}
+	sink = nil
+	types := []Type{TypeOf(reflect.TypeFor[account]()), TypeOf(reflect.TypeOf(big).Elem())}
+	found := map[unsafe.Pointer]Type{}
+	for _, v := range Values(types, 1000) {
+		found[v.At] = v.Type
+	}
+	for i, v := range kept {
+		want := Type(0)
+		if i < 3 {
+			want = TypeOf(reflect.TypeOf(v).Elem())
+		}
+		if got := found[reflect.ValueOf(v).UnsafePointer()]; got != want {
+			t.Errorf("%T: found as %#x, want %#x", v, got, want)
+		}
+	}
+	if n := len(found); n < 3 || n > 10 {
+		t.Errorf("found %d, 3 are in use", n)
+	}
+	if n := len(Values(types, 2)); n != 2 {
+		t.Errorf("found %d with a limit of 2", n)
+	}
+	runtime.KeepAlive(kept)
+}

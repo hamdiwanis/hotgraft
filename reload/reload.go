@@ -42,3 +42,22 @@ type Patch struct {
 func OnPatch(f func(Patch)) (remove func()) {
 	return onpatch.Add(func(p onpatch.Patch) { f(Patch(p)) })
 }
+
+// BeforeTypeChange registers f to be called right before a save changes the
+// fields or tags of struct types in the running program, which hgo only does
+// with its experimental flag -struct-fields. The returned function removes f
+// again.
+//
+// Such a save is patched if the program has no value of the old type in use,
+// and nothing that was noted about its fields; otherwise the program restarts.
+// f is the chance to drop those: the entries of a cache, or what was found out
+// about a type with reflect and is kept by its reflect.Type. hgo empties the
+// caches of the standard library and of some common packages itself.
+//
+// The old code still runs when f is called, in all other goroutines, so what f
+// empties needs a lock or an atomic value, and can be filled again before the
+// save is patched. Then hgo tries again: f can be called several times for one
+// save. The program can also restart after the call. If f panics, the panic is
+// printed to standard error and hgo goes on; if it doesn't return within two
+// seconds, the program restarts.
+func BeforeTypeChange(f func()) (remove func()) { return onpatch.AddBefore(f) }

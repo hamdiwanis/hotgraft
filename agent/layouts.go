@@ -109,6 +109,10 @@ func prepareLayouts(req *proto.Layouts) (*layouts, error) {
 			own = append(own, heap.Type(t))
 		}
 	}
+	// The addresses of the first and the last of all types.
+	if t := goloader.HostType("type:github.com/goccy/go-json/internal/runtime.TypeAddr"); t != 0 {
+		own = append(own, heap.Type(t))
+	}
 	for _, name := range []string{"type:*reflect.ptrType", "type:reflect.cacheKey"} { // in reflect.ptrMap and lookupCache
 		if t := goloader.HostType(name); t != 0 {
 			made = append(made, heap.Type(t))
@@ -226,18 +230,6 @@ func (ls *layouts) place(mod *goloader.CodeModule) ([]trampoline.Value, error) {
 	return vs, nil
 }
 
-// layoutCaches are the caches of the standard library that say where the fields
-// of a type are, by what they are. All are a sync.Map. What it has lost is
-// found out again.
-var layoutCaches = []string{
-	"reflect.layoutCache",
-	"encoding/binary.structSize",
-	"encoding/json.encoderCache", "encoding/json.fieldCache",
-	"encoding/json/v2.lookupArshalerCache", "encoding/json/v2.lookupMarshalerCache", "encoding/json/v2.lookupUnmarshalerCache",
-	"encoding/json/v2.structFieldsCache",
-	"encoding/xml.tinfoMap",
-}
-
 // How often to look again for values that were in use, and for how long.
 const (
 	layoutTries = 8
@@ -262,10 +254,8 @@ func (ls *layouts) redirect(write func() ([]*trampoline.Patch, error)) ([]*tramp
 	defer func() { _ = restore() }()
 	t0 := time.Now()
 	for i := 1; ; i++ {
-		for _, name := range layoutCaches {
-			if m := syncMap(name); m != nil {
-				m.Clear()
-			}
+		if err := ls.forget(); err != nil {
+			return nil, err
 		}
 		ls.search.Skip = goloader.TypeLists(hostSyms)
 		if err := ls.addMade(); err != nil {
