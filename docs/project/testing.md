@@ -46,7 +46,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestGoSettings` | `GOEXPERIMENT`, `GOAMD64` or `GOARM64` and `GOFLAGS`, set with `go env -w`, hold for patches, in Go code and in assembly. |
 | `TestFlagsRefused` | Every flag that hgo refuses, on the command line and in `GOFLAGS`, with its message. |
 | `TestContainer` | The command the docs give for [containers](../guide/projects.md#containers), in Docker: the source is edited outside, and patched inside. It needs `HOTGRAFT_E2E_DOCKER`. |
-| `TestCgo` | A cgo package restarts and runs the new code. |
+| `TestCgo` | Go code of a cgo package patches. Changed C code, a C function that is new to the program, and a package with `//export` restart. |
 | `TestRace` | `-race` is refused with an explanation, also in `GOFLAGS`. |
 | `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), a function whose signature changes with its caller in another package, and restarts for a field swap and an `init` change. |
 | `TestSignatures` | Functions and methods get other parameters and results, are changed back, removed and put back, with all callers updated: each save patches live. |

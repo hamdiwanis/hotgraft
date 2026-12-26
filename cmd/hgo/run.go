@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -476,9 +475,8 @@ func (r *runner) compile(w *work) ([]edit, error) {
 		if !todo[d] || s.cgo && len(r.embeds.why) > 0 { // restarts for that
 			return nil, nil
 		}
-		usesCgo := needsRestart(path.Base(s.importPath) + " uses cgo, which cannot be patched")
 		if s.cgo {
-			return nil, usesCgo
+			return nil, needsRestart(s.cgoWhy)
 		}
 		i, c, objects := slices.Index(order, d), w.done[d], maps.Clone(w.objects)
 		imported := !s.added && len(r.importers(s.importPath)) > 0
@@ -487,8 +485,8 @@ func (r *runner) compile(w *work) ([]edit, error) {
 				ctx, cancel := context.WithCancel(ctx)
 				var err error
 				c, err = s.compile(ctx, w.out, objects, cores)
-				if errors.Is(err, build.ErrCgo) {
-					err = usesCgo
+				if ce := (*build.CgoError)(nil); errors.As(err, &ce) {
+					err = needsRestart(ce.Error())
 				}
 				if err != nil {
 					cancel()

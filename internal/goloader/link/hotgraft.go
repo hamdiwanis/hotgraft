@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unsafe"
@@ -162,6 +163,9 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	if vars := linker.leftOutVars(needInit, made); len(vars) > 0 {
 		return nil, nil, &RestartError{"uses a variable the program was linked without: " + strings.Join(vars, ", ")}
 	}
+	if c := linker.leftOutC(); len(c) > 0 {
+		return nil, nil, &RestartError{"uses C code the program was linked without: " + strings.Join(c, ", ")}
+	}
 	for name := range linker.CgoImportMap {
 		if _, ok := linker.SymMap[name]; !ok {
 			delete(linker.CgoImportMap, name)
@@ -204,6 +208,25 @@ func (linker *Linker) leftOutMaps(inited []string) []string {
 	slices.Sort(out)
 	return out
 }
+
+// leftOutC lists what the code uses of its package's C code that the host does
+// not have. cgo declares a C function as a variable of one byte, with the name of
+// the function (go:linkname). The Go linker takes the C one for it, but here that
+// would be a new variable, and a call would run what is in it.
+func (linker *Linker) leftOutC() []string {
+	var out []string
+	for _, name := range linker.cgoStatic {
+		if sym := linker.SymMap[name]; sym != nil && sym.Offset != constants.InvalidOffset {
+			out = append(out, "C."+cgoWrapper.ReplaceAllString(name, "$2"))
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// cgoWrapper is what cgo puts before the name of a C function. C.CString uses
+// C.malloc through one with a longer name.
+var cgoWrapper = regexp.MustCompile(`^_cgo_[0-9a-f]{12}_C2?func_(_C(malloc$))?`)
 
 // leftOutVars lists the added variables that are missing what their package's
 // init computed. In

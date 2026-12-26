@@ -115,7 +115,7 @@ func sameFile(a, b os.FileInfo) bool {
 
 // watched reports whether a save of a file with this name matters.
 func watched(name string) bool {
-	return build.IsSource(name) || strings.HasSuffix(name, ".s") && name[0] != '_' && name[0] != '.'
+	return build.IsSource(name) || build.IsC(name)
 }
 
 // interval returns how long to wait before looking again: poll, or longer in

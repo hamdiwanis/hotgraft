@@ -360,8 +360,8 @@ func TestBuilder(t *testing.T) {
 	}
 
 	if _, err := exec.LookPath("cc"); err == nil && runtime.GOOS != "windows" {
-		if _, err := compileQuick(t, b, filepath.Join(dir, "cgo"), t.TempDir()); !errors.Is(err, ErrCgo) {
-			t.Errorf("Compile of a cgo package = %v, want ErrCgo", err)
+		if res, err := compileQuick(t, b, filepath.Join(dir, "cgo"), t.TempDir()); err != nil || res.C == "" {
+			t.Errorf("Compile of a cgo package = %v", err)
 		}
 	}
 }

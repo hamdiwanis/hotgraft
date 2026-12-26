@@ -130,9 +130,44 @@ func TestCgo(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
 		"go.mod":  "module example.com/cgoapp\n\ngo 1.25\n",
-		"main.go": strings.Replace(strings.Replace(serverMain, "%s)", ")", 1), "%s", `"cgo", add(2, 3)`, 1),
+		"main.go": strings.Replace(strings.Replace(serverMain, "%s)", ")", 1), "%s", `"cgo", add(2, 3), lib.Len("abc"), back.Call(3)`, 1),
 		"c.go":    "package main\n\n// static int addc(int a, int b) { return a + b; }\nimport \"C\"\n\nfunc add(a, b int) int { return int(C.addc(C.int(a), C.int(b))) }\n",
+		"lib/lib.go": `package lib
+
+// #include <stdlib.h>
+// #include "len.h"
+import "C"
+
+import "unsafe"
+
+func Len(s string) int {
+	p := C.CString(s)
+	defer func() { C.free(unsafe.Pointer(p)) }()
+	return int(C.len(p)) + plain()
+}
+`,
+		"lib/plain.go": "package lib\n\nfunc plain() int { return 100 }\n",
+		"lib/len.h":    "int len(const char *s);\nint twice(int n);\n",
+		"lib/len.c":    "#include <string.h>\n#include \"len.h\"\n\nint len(const char *s) { return strlen(s); }\nint twice(int n) { return 2*n; }\n",
+		"back/back.go": `package back
+
+// extern int goTen(int);
+// static int call(int n) { return goTen(n); }
+import "C"
+
+func Call(n int) int { return int(C.call(C.int(n))) }
+`,
+		"back/exp.go": "package back\n\nimport \"C\"\n\n//export goTen\nfunc goTen(n C.int) C.int { return 10 * n }\n",
 	})
+	main := filepath.Join(dir, "main.go")
+	data, err := os.ReadFile(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := strings.Replace(string(data), "import (", "import (\n\t\"example.com/cgoapp/back\"\n\t\"example.com/cgoapp/lib\"", 1)
+	if err := os.WriteFile(main, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// CGO_ENABLED=1 doesn't promise a C compiler for this target (Windows
 	// arm64 runners have only an x86 gcc): check that go build works first.
 	if err := run(dir, goBin(), "build", "-o", filepath.Join(t.TempDir(), "probe"+exe), "."); err != nil {
@@ -140,10 +175,38 @@ func TestCgo(t *testing.T) {
 	}
 	addr := freeAddr(t)
 	s := Start(t, dir, ".", addr, addr)
+	shows := func(want string) func() bool {
+		return func() bool { return strings.Contains(s.Body("/"), want) }
+	}
 	RunEdits(t, s, []Edit{
 		{Name: "handler in a cgo package",
 			Saves: []Replace{{"main.go", `"cgo", add(2, 3)`, `"cgo!", add(2, 3)`}},
-			Want:  Restart, Check: func() bool { return strings.Contains(s.Body("/"), "cgo! 5") }},
+			Want:  Patched, Check: shows("cgo! 5 103 30")},
+		{Name: "function that calls C",
+			Saves: []Replace{{"c.go", "C.int(a), C.int(b)", "C.int(a), C.int(10*b)"}},
+			Want:  Patched, Check: shows("cgo 32 103 30")},
+		{Name: "Go file next to one with cgo",
+			Saves: []Replace{{"lib/plain.go", "return 100", "return 200"}},
+			Want:  Patched, Check: shows("cgo 5 203 30")},
+		{Name: "closure, and lines moved",
+			Saves: []Replace{{"lib/lib.go", "	defer func() { C.free", "	n := 1000\n	defer func() { n++; C.free"}, {"lib/lib.go", "+ plain()", "+ plain() + n"}},
+			Want:  Patched, Check: shows("cgo 5 1103 30")},
+		{Name: "C function that is new to the program",
+			Saves: []Replace{{"lib/lib.go", "int(C.len(p))", "int(C.twice(C.len(p)))"}},
+			Want:  Restart, Check: shows("cgo 5 106 30")},
+		// Back again, the program has no code for a call without the error.
+		{Name: "C function called for its error",
+			Saves: []Replace{{"c.go", "{ return int(C.addc(C.int(a), C.int(b))) }", "{ n, _ := C.addc(C.int(a), C.int(b)); return int(n) + 1 }"}},
+			Want:  Restart, Check: shows("cgo 6 103 30")},
+		{Name: "C code in a comment",
+			Saves: []Replace{{"c.go", "return a + b;", "return a - b;"}},
+			Want:  Restart, Check: shows("cgo -1 103 30")},
+		{Name: "C file",
+			Saves: []Replace{{"lib/len.c", "return strlen(s);", "return 7*strlen(s);"}},
+			Want:  Restart, Check: shows("cgo 5 121 30")},
+		{Name: "package that C calls",
+			Saves: []Replace{{"back/exp.go", "10 * n", "20 * n"}},
+			Want:  Restart, Check: shows("cgo 5 103 60")},
 	})
 }
 

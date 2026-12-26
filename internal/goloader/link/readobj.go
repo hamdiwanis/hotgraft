@@ -52,6 +52,7 @@ func (linker *Linker) resolveSymbols() {
 		pkg.GoArchive = nil
 		pkg.Syms = nil
 		linker.addFiles(pkg.CUFiles)
+		linker.cgoStatic = append(linker.cgoStatic, pkg.CgoStatic...)
 		for name, cgoImport := range pkg.CgoImports {
 			linker.CgoImportMap[name] = cgoImport
 		}
