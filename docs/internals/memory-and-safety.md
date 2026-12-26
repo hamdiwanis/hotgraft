@@ -6,6 +6,8 @@ Loaded code must sit within direct-call range of the program's code: ±128 MiB f
 
 So the agent reserves a **48 MiB array in the program's own BSS**. It costs no file size and no memory until used, and the linker places it after the code, the read-only data and most variables. On first use its pages are replaced with memory that can be made executable. The pool is carved in units of the system page size, at least 16 KiB (64 KiB on Linux arm64 systems with 64 KiB pages). A typical patch takes one 16 KiB page, which gives **about 3,000 patches per run**.
 
+On amd64, some pages near its end are for the second jumps of [small functions](how-it-works.md#breakpoints) that have to be at certain addresses. They are reused, so more patches of the same function take no more of them.
+
 When the pool fills, the agent refuses the patch and asks for a restart; `hgo run` restarts the program and the pool starts empty again.
 
 ## Why old code is never freed
