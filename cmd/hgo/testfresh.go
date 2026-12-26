@@ -193,7 +193,11 @@ func (f *freshTests) test(sigs <-chan os.Signal) (code int, stopped bool) {
 		warn("%v", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
+	go func() {
+		err := c.Wait()
+		release(c.Process.Pid)
+		done <- err
+	}()
 	var saved time.Time
 	for {
 		select {

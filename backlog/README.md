@@ -4,7 +4,6 @@ What is planned for hotgraft and not started, most useful first. One file for ea
 
 | Task | |
 |---|---|
-| [The program goes on running if hgo is killed (Linux, macOS)](killed-hgo.md) | Small, clear fix |
 | [Fewer restarts for closures that call generic functions](generic-closures.md) | Removes restarts that happen often |
 | [Publish the VS Code extension on the Marketplace](vscode-marketplace.md) | Needs the maintainer's publisher account |
 | [A breakpoint set after a patch can crash the program (amd64, without -debug)](breakpoint-crash.md) | Rare, documented; `-debug` avoids it |

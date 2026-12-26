@@ -1039,8 +1039,8 @@ type process struct {
 	end func() bool // asks it to exit, and tells whether it did; nil in hgo run
 }
 
-// startProcess starts a program. If crashes is set, hgo wants to know if it ends
-// with one. prepare can change how it is started.
+// startProcess starts a program, which ends when hgo does. If crashes is set,
+// hgo wants to know if it ends with one. prepare can change how it is started.
 func startProcess(bin string, args []string, crashes bool, prepare ...func(*exec.Cmd)) (*process, error) {
 	p := &process{cmd: exec.Command(bin, args...), done: make(chan struct{})}
 	p.cmd.Stdin, p.cmd.Stdout, p.cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -1058,8 +1058,12 @@ func startProcess(bin string, args []string, crashes bool, prepare ...func(*exec
 		_ = os.Remove(p.crashFile)
 		return nil, err
 	}
+	if err := bindToHgo(p.cmd.Process); err != nil {
+		warn("%v", err)
+	}
 	go func() {
 		p.err = p.cmd.Wait()
+		release(p.cmd.Process.Pid)
 		if crashes {
 			p.crash = readCrash(p.err, p.crashFile)
 		}
@@ -1299,9 +1303,6 @@ func (r *runner) startOnce() error {
 	}
 	if r.tests != nil {
 		app.end = func() bool { return r.tests.endForRestart(r, app) }
-	}
-	if err := bindToHgo(app.cmd.Process); err != nil {
-		warn("%v", err)
 	}
 	started := false
 	defer func() {
