@@ -32,13 +32,16 @@ import (
 // Unprotect makes read-only data of the program writable, and restore puts it
 // back as it was (a hotgraft addition, for link/methods.go). Go's read-only
 // data is in __DATA_CONST, which the dynamic linker made read-only after it
-// had relocated it.
+// had relocated it. restore must not have the address of a type in it, which
+// internal/heap would take for a sign that something uses the type, and a page
+// can begin with one. So it keeps the complement.
 func Unprotect(addr, size uintptr) (restore func() error, err error) {
 	page := uintptr(os.Getpagesize())
 	start := addr &^ (page - 1)
 	size = (addr+size+page-1)&^(page-1) - start
+	hidden := ^start
 	protect := func(prot C.int) error {
-		if kr := C.hg_protect_data(C.mach_vm_address_t(start), C.mach_vm_size_t(size), prot); kr != 0 {
+		if kr := C.hg_protect_data(C.mach_vm_address_t(^hidden), C.mach_vm_size_t(size), prot); kr != 0 {
 			return fmt.Errorf("mach_vm_protect: kern_return_t %d", int(kr))
 		}
 		return nil

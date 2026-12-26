@@ -4,11 +4,14 @@
 package heap
 
 import (
+	"os"
 	"reflect"
 	"runtime"
 	"sync"
 	"testing"
 	"unsafe"
+
+	"github.com/hamdiwanis/hotgraft/internal/goloader/mmap"
 )
 
 //go:linkname stopTheWorld runtime.stopTheWorld
@@ -20,6 +23,31 @@ func startTheWorld(w worldStop)
 type worldStop struct {
 	reason                                      uint8
 	startedStopping, finishedStopping, stopping int64
+}
+
+// What makes a type writable while the search runs is no use of the type.
+func TestUnprotect(t *testing.T) {
+	if err := Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []reflect.Type{reflect.TypeFor[user](), reflect.TypeFor[account]()} {
+		s := NewSearch([]Type{TypeOf(typ)}, nil, false, nil, nil, nil)
+		// Also if the type were at the beginning of a page.
+		for _, about := range []Type{TypeOf(typ), TypeOf(typ) &^ Type(os.Getpagesize()-1)} {
+			s.about, s.lo, s.hi = []Type{about}, about, about
+			restore, err := mmap.Unprotect(uintptr(TypeOf(typ)), 8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !search(s) {
+				t.Errorf("%v: found %d at %#x, in a value of type %#x", typ, s.Count, s.At, s.In)
+			}
+			if err := restore(); err != nil {
+				t.Error(err)
+			}
+			runtime.KeepAlive(restore)
+		}
+	}
 }
 
 type user struct {
