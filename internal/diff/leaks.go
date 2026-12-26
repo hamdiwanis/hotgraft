@@ -6,16 +6,27 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 )
 
-// Leaks says for each function declared in a package where its parameters go,
-// as the compiler tells its callers. The functions are named like symbols,
-// without the package: F, (*T).M. Nothing is known about a function that is
-// not in it, a generic one for example.
-//
-// Function literals are in it by position, as in Captures, if the compiler may
-// know which one a call calls. It does not say more about those.
-type Leaks map[string][]Leak
+// Leaks says where the parameters of functions go, as the compiler tells their
+// callers. The functions are named like symbols, without the package: F,
+// (*T).M.
+type Leaks struct {
+	// Funcs has the functions that the package declares, except generic ones.
+	// Nothing is known about one that is not in it, and if it is nil, the
+	// compiler gave no report.
+	//
+	// Function literals are in it by position, as in Captures, if the compiler
+	// may know which one a call calls. It does not say more about those.
+	Funcs map[string][]Leak
+	// Generic has the generic ones, with [] for all type arguments, and
+	// Instances what the compiler says about those that it made for the
+	// package, also of other packages' functions: it compiles them anew in
+	// each package. One that is not in it keeps nothing.
+	Generic   map[string]Generic
+	Instances map[string][]Flow
+}
 
 // Leak is one place a parameter goes.
 type Leak struct {
@@ -23,6 +34,7 @@ type Leak struct {
 	Name   string // of the parameter
 	To     string // heap, call, the number of a result, or "" if that is unknown
 	Derefs int    // 0 for the parameter itself, 1 for what it points to, ...
+	Maybe  bool   `json:",omitempty"` // it may also not go there
 }
 
 const (
@@ -34,7 +46,7 @@ const (
 func weaker(old, now []Leak) *Leak {
 	for i, l := range now {
 		if l.To == "" || !slices.ContainsFunc(old, func(o Leak) bool {
-			return o.Param == l.Param && (o.To == l.To || o.To == heap) && o.Derefs <= l.Derefs
+			return !o.Maybe && o.Param == l.Param && (o.To == l.To || o.To == heap) && o.Derefs <= l.Derefs
 		}) {
 			return &now[i]
 		}
@@ -42,12 +54,17 @@ func weaker(old, now []Leak) *Leak {
 	return nil
 }
 
-var leakReport = regexp.MustCompile(`^(.+?:\d+:\d+): (?:parameter \S+ leaks to (\S+) .*with derefs=(\d+):|(moved to heap): \S+|calls param: \S+ derefs=(\d+))$`)
+var leakReport = regexp.MustCompile(`^(.+?:\d+:\d+): (?:` +
+	`parameter (\S+) leaks to (\{.+?\}|[^{ ]+) for (.+) with derefs=(\d+):|` +
+	`(\S+) escapes to heap in (.+):|` +
+	`(moved to heap): \S+|` +
+	`calls param: \S+ derefs=(\d+))$`)
 
 // leakReports is what the compiler says about parameters.
 type leakReports struct {
-	flows map[string][]Leak // by the parameter's position; To names a variable
-	moved map[string]bool   // positions of the variables that are on the heap
+	flows     map[string][]Leak // by the parameter's position; To names a variable
+	moved     map[string]bool   // positions of the variables that are on the heap
+	instances map[string][]Flow // of generic functions, by name
 }
 
 func (r *leakReports) add(line string) {
@@ -56,18 +73,23 @@ func (r *leakReports) add(line string) {
 		return
 	}
 	if r.flows == nil {
-		r.flows, r.moved = map[string][]Leak{}, map[string]bool{}
+		r.flows, r.moved, r.instances = map[string][]Leak{}, map[string]bool{}, map[string][]Flow{}
 	}
 	pos := filepath.ToSlash(m[1])
+	number := func(s string) int { n, _ := strconv.Atoi(s); return n }
 	switch {
-	case m[4] != "":
-		r.moved[pos] = true
+	case m[2] != "" && strings.Contains(m[4], "["):
+		r.instance(m[4], pos, m[2], m[3], number(m[5]))
 	case m[2] != "":
-		n, _ := strconv.Atoi(m[3])
-		r.flows[pos] = append(r.flows[pos], Leak{To: m[2], Derefs: n})
+		r.flows[pos] = append(r.flows[pos], Leak{To: m[3], Derefs: number(m[5])})
+	case m[6] != "":
+		if strings.Contains(m[7], "[") {
+			r.instance(m[7], pos, m[6], "", 0)
+		}
+	case m[8] != "":
+		r.moved[pos] = true
 	default:
-		n, _ := strconv.Atoi(m[5])
-		r.flows[pos] = append(r.flows[pos], Leak{To: call, Derefs: n})
+		r.flows[pos] = append(r.flows[pos], Leak{To: call, Derefs: number(m[9])})
 	}
 }
 
@@ -75,38 +97,50 @@ func (r *leakReports) add(line string) {
 func (l Leaks) add(s *sourceFile, reports leakReports) {
 	for _, d := range s.file.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok {
-			if name := symbolName(fd); name != "" {
-				l[name] = s.leaks(fd, reports)
+			switch name, generic := symbolName(fd); {
+			case name == "":
+			case generic:
+				l.Generic[name] = s.genericFunc(fd)
+			default:
+				l.Funcs[name] = s.leaks(fd, reports)
 			}
 		}
 	}
 	s.called(func(lit *ast.FuncLit) {
 		p := s.fset.Position(lit.Pos())
-		l[filepath.ToSlash(p.Filename)+":"+strconv.Itoa(p.Line)] = nil
+		l.Funcs[filepath.ToSlash(p.Filename)+":"+strconv.Itoa(p.Line)] = nil
 	})
 }
 
-// symbolName returns the name of a function's symbol without its package, or
-// "" for one that is generic.
-func symbolName(fd *ast.FuncDecl) string {
+// symbolName returns the name of a function's symbol without its package, with
+// [] in place of the type arguments if it is generic, and "" if it has none.
+func symbolName(fd *ast.FuncDecl) (name string, generic bool) {
+	name = fd.Name.Name
 	if fd.Type.TypeParams != nil {
-		return ""
+		name, generic = name+"[]", true
 	}
 	if fd.Recv == nil || len(fd.Recv.List) != 1 {
-		return fd.Name.Name
+		return name, generic
 	}
 	t, pointer := ast.Unparen(fd.Recv.List[0].Type), false
 	if p, ok := t.(*ast.StarExpr); ok {
 		t, pointer = ast.Unparen(p.X), true
 	}
+	args := ""
+	switch x := t.(type) {
+	case *ast.IndexExpr:
+		t, args, generic = x.X, "[]", true
+	case *ast.IndexListExpr:
+		t, args, generic = x.X, "[]", true
+	}
 	id, ok := t.(*ast.Ident)
 	switch {
 	case !ok:
-		return ""
+		return "", generic
 	case pointer:
-		return "(*" + id.Name + ")." + fd.Name.Name
+		return "(*" + id.Name + args + ")." + name, generic
 	}
-	return id.Name + "." + fd.Name.Name
+	return id.Name + args + "." + name, generic
 }
 
 // leaks returns where the parameters of a function go.
@@ -145,15 +179,22 @@ func (s *sourceFile) leaks(fd *ast.FuncDecl, r leakReports) []Leak {
 	}
 
 	var out []Leak
-	for i, id := range append(idents(fd.Recv), idents(fd.Type.Params)...) {
+	params, kinds := s.params(fd)
+	for i, id := range params {
 		if r.moved[at(id)] {
-			out = append(out, Leak{i, id.Name, heap, 0})
+			out = append(out, Leak{Param: i, Name: id.Name, To: heap})
 		}
 		for _, l := range r.flows[at(id)] {
 			if to, ok := results[l.To]; ok {
 				l.To = to
 			} else if l.To != call {
 				l.To = heap // that, or a variable that is there
+			} else if in := s.leadsToFunc(kinds[i]); in < 0 {
+				// The compiler takes all that a function in assembly is
+				// passed for a function, strings too.
+				continue
+			} else {
+				l.Derefs = max(l.Derefs, in)
 			}
 			if l.Param, l.Name = i, id.Name; !slices.Contains(out, l) {
 				out = append(out, l)

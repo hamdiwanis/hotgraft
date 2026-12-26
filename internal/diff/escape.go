@@ -58,7 +58,7 @@ func (s *side) calls(name string, into func(closure string) bool) []string {
 	visit = func(name string) {
 		for _, r := range s.syms[name].Reloc {
 			f := strings.TrimSuffix(r.SymName, "·f")
-			if seen[f] || strings.HasPrefix(f, "type:") || strings.HasPrefix(f, "go:") || strings.HasPrefix(f, "runtime.") {
+			if f == "" || seen[f] || strings.HasPrefix(f, "type:") || strings.HasPrefix(f, "go:") || strings.HasPrefix(f, "runtime.") {
 				continue
 			}
 			seen[f] = true
@@ -270,7 +270,7 @@ func Escapes(rs []*Result, remains ...Remains) []Escape {
 				return nil, true // it calls another function
 			}
 			if _, here := r.new.fp[now]; here && touched[now] {
-				if leak, ok := r.escapes(f, now); ok {
+				if leak, ok := r.escapes(f, now, rs); ok {
 					return leak, true
 				}
 			}
@@ -292,20 +292,30 @@ func Escapes(rs []*Result, remains ...Remains) []Escape {
 }
 
 // escapes reports whether the function f may keep something now that it did not
-// keep before, and what, if that is known.
-func (r *Result) escapes(f, now string) (*Leak, bool) {
+// keep before, and what, if that is known. rs are the results of the save.
+func (r *Result) escapes(f, now string, rs []*Result) (*Leak, bool) {
 	if _, closure := r.old.tree.parent[f]; closure {
 		// The compiler does not say what becomes of what it captures.
-		_, called := r.oldLeaks()[position(r.old.syms[f])]
-		return nil, called || r.oldLeaks() == nil || r.old.shares(f)
+		funcs := r.oldLeaks().Funcs
+		_, called := funcs[position(r.old.syms[f])]
+		return nil, called || funcs == nil || r.old.shares(f)
 	}
-	name, ok := strings.CutPrefix(now, r.prefix+".")
-	leaks, known := r.newLeaks()[name]
-	if !ok || !known {
+	prefix, name := cutPackage(now)
+	old := r.oldLeaks().Funcs[name]
+	leaks, known := r.newLeaks().Funcs[name]
+	if strings.Contains(name, "[") {
+		if strings.HasSuffix(name, "-fm") {
+			return nil, false // it only calls the method, which counts itself
+		}
+		old, leaks, known = r.instance(now, rs)
+	} else if prefix != r.prefix {
+		known = false
+	}
+	if !known {
 		return nil, true
 	}
-	l := weaker(r.oldLeaks()[name], leaks)
-	if l != nil && l.To == "" {
+	l := weaker(old, leaks)
+	if l != nil && (l.To == "" || l.Maybe) {
 		return nil, true
 	}
 	return l, l != nil

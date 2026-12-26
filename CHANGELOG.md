@@ -4,6 +4,9 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+### Changed
+- Editing a generic function, or a method of a generic type, patches live in more cases if a closure from before an earlier patch, a running loop or `main` calls it. It always restarted then, with `may now keep a variable on the stack of ...`. Now it does if the function keeps or returns more than before, as with other functions, or if hgo can't tell. The same goes for a function that begins to pass a string to one written in assembly, such as `strings.Contains`. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#pointers-to-the-stack)
+
 ### Fixed
 - On Linux and macOS, the program ends if hgo is killed (`kill -9`, or by the system when memory runs out). It kept running, and could keep its port. So do the command of `-on-patch`, with what it left in the background, and the tests of `hgo test`. [More](https://hamdiwanis.github.io/hotgraft/internals/platforms#if-hgo-is-killed)
 

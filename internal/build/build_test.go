@@ -503,7 +503,7 @@ func TestCompileQuick(t *testing.T) {
 		t.Errorf("captures = %q, want %q", caps, slow.Captures())
 	}
 	want := []diff.Leak{{Param: 0, Name: "a", To: "heap"}} // b is only printed
-	if leaks := quick.Leaks(); !slices.Equal(leaks["F"], want) || !reflect.DeepEqual(leaks, slow.Leaks()) {
+	if leaks := quick.Leaks(); !slices.Equal(leaks.Funcs["F"], want) || !reflect.DeepEqual(leaks, slow.Leaks()) {
 		t.Errorf("leaks = %v, want %v", leaks, slow.Leaks())
 	}
 	for at, desc := range quick.Captures() {

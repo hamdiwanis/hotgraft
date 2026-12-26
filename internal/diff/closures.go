@@ -91,7 +91,8 @@ func (r *Report) add(line []byte) {
 			// On Windows too the compiler prints paths with slashes.
 			r.closures[filepath.ToSlash(m[1])] = report{m[2], strings.Fields(autotmp.ReplaceAllString(m[3], ".autotmp"))}
 		}
-	case bytes.Contains(line, []byte(" leaks to ")), bytes.Contains(line, []byte("moved to heap: ")), bytes.Contains(line, []byte("calls param: ")):
+	case bytes.Contains(line, []byte(" leaks to ")), bytes.Contains(line, []byte("moved to heap: ")), bytes.Contains(line, []byte("calls param: ")),
+		bytes.Contains(line, []byte(" escapes to heap in ")) && bytes.Contains(line, []byte("[")):
 		r.params.add(string(line))
 	}
 }
@@ -100,7 +101,7 @@ func (r *Report) add(line []byte) {
 // variables; files, the sources by path as passed to the compiler, tell which
 // variable each name is.
 func (r *Report) Parse(files map[string][]byte) (Captures, Leaks) {
-	caps, leaks := Captures{}, Leaks{}
+	caps, leaks := Captures{}, Leaks{map[string][]Leak{}, map[string]Generic{}, r.params.instances}
 	for path, src := range files {
 		fset := token.NewFileSet()
 		// The parser's own identifier resolution is enough for local variables,
