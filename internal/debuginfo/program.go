@@ -147,7 +147,7 @@ func (p *Program) Started(program string, objects map[string]string) error {
 			return err
 		}
 		if o == nil {
-			continue // uses cgo: never patched
+			continue // uses cgo in a way that is never patched (build.CgoError)
 		}
 		f := o.funcs[pl.was]
 		if f == nil || uint64(len(f.data)) != pl.size {

@@ -23,6 +23,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | A global's initial value (`var limit = 10` to `20`, a row in a table of structs), if the program [has not changed the variable and nothing at startup used it](#new-initial-values) | <span class="chip live">live</span> |
 | Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
 | Functions that call assembly functions | <span class="chip live">live</span> |
+| Go code in a package that [uses cgo](projects.md#cgo) | <span class="chip live">live</span> |
 | Functions deleted and put back, changed or not | <span class="chip live">live</span> |
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
 | The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface | <span class="chip restart">restart</span> |
@@ -40,7 +41,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Removing `import _ "x"`: what the `init` of `x` registered can't be taken back | <span class="chip restart">restart</span> |
 | Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files) | <span class="chip restart">restart</span> |
 | Assembly (`.s` files) | <span class="chip restart">restart</span> |
-| Any change in a package that uses cgo | <span class="chip restart">restart</span> |
+| C code, the first call of a C function, and any change in a package with `//export` or SWIG ([cgo](projects.md#cgo)) | <span class="chip restart">restart</span> |
 | `go.mod` or `go.work`, or a dependency of a `replace` directive, once a save needs them | <span class="chip restart">restart</span> |
 | Compile errors | <span class="chip error">shown</span> the program keeps running the last good code |
 

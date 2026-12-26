@@ -95,6 +95,7 @@ type Linker struct {
 	NameMap            map[string]int
 	CgoImportMap       map[string]*obj.CgoImport
 	CgoFuncs           map[string]int
+	cgoStatic          []string // hotgraft: obj.Pkg.CgoStatic of all packages
 	UnImplementedTypes map[string]map[string]int
 	Filetab            []uint32
 	Funcs              []*_func

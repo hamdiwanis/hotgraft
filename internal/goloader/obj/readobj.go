@@ -3,6 +3,7 @@ package obj
 type Pkg struct {
 	Syms       map[string]*ObjSymbol
 	CgoImports map[string]*CgoImport
+	CgoStatic  []string // hotgraft: the C symbols of the package's own C code that it refers to
 	GoArchive  *Archive
 	SymIndex   []string
 	Arch       string

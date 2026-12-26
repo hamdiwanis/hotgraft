@@ -105,7 +105,10 @@ Restart reasons:
 | `new global set by init: V` | A new global whose value is computed at startup, and something else about initialization changed in the same save (the other lines say what), or `hgo patch` was used. |
 | `new global set by init, and it uses X, ...: V` | The code of its initial value uses something that is not as it would be at startup. See [New globals with a computed value](what-patches-live.md#new-globals-with-a-computed-value). |
 | `new global set by init, which ...: V` | That code panicked, ended its goroutine or took longer than 10 seconds. |
-| `... uses cgo, which cannot be patched` | The package uses cgo. |
+| `... uses cgo with //export, which cannot be patched` | The package has `//export` functions, or it uses SWIG (`with SWIG`). See [cgo](projects.md#cgo). |
+| `C code changed: pkg` | The comment above `import "C"`, a C file or a header changed. |
+| `the program doesn't have the C code of pkg` | A package with cgo is new to the program. |
+| `uses C code the program was linked without: C.f` | The save is the first to call the C function `f`, or the first to call it as `n, err := C.f()`. |
 | `... code pool full ...` | The pool for patched code is full; a restart empties it. |
 | `the program replaced itself (exec) ...` | The program called `exec` on itself, as some do to load their configuration again. It then runs the code it was built from, so hgo builds it anew. |
 | `needs code the running program does not have: ...` | The patch uses code hgo couldn't find to load. |
@@ -120,7 +123,7 @@ For a restart, hgo **builds first**. The old program runs until the new one is r
 
 ```console
 hgo ↻ restarting (state is lost)
-      thumb uses cgo, which cannot be patched
+      C code changed: example.com/app/thumb
 hgo › building ./cmd/server
 # example.com/app/thumb
 ../../thumb/thumb.go:6:39: undefined: x2
