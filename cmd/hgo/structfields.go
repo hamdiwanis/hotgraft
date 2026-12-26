@@ -36,7 +36,9 @@ func forStructFields(cmd *exec.Cmd) { cmd.Env = append(cmd.Env, proto.LayoutEnv+
 // can still be in it, with values that the running code doesn't have.
 type pastCode struct {
 	funcs map[string]bool // that were patched, or are gone, by the names of the running code
-	kept  string          // a function with closures that keep their old code; "" if none
+	// kept is a function with closures that keep their old code and are not on
+	// the heap, where the agent finds the others; "" if none.
+	kept string
 	// constants are the type symbols of which it may have put a constant value
 	// into an interface.
 	constants map[string]bool
@@ -59,7 +61,7 @@ func (p *pastCode) add(d *diff.Result) {
 	if p == nil {
 		return
 	}
-	p.kept = cmp.Or(p.kept, strings.Join(slices.Sorted(slices.Values(d.Kept))[:min(1, len(d.Kept))], ""))
+	p.kept = cmp.Or(p.kept, strings.Join(d.KeptFixed[:min(1, len(d.KeptFixed))], ""))
 	for _, t := range d.Constants {
 		p.constants[t] = true
 	}
@@ -167,7 +169,7 @@ func structFields(edits []edit, left map[string]string, sessions map[string]*ses
 			}
 			restart("a package-level variable has one: " + names(vars))
 		}
-		if _, other := d.Resizes(uses); len(other) > 0 {
+		if _, other := d.Resizes(uses, changed); len(other) > 0 {
 			why = append(why, "signature changed: "+names(other))
 		}
 		if len(d.Boxed) > 0 {
@@ -197,7 +199,7 @@ func structFields(edits []edit, left map[string]string, sessions map[string]*ses
 		if len(d.FuncValues) > 0 {
 			restart("a function that is gone may still be called: " + names(d.FuncValues))
 		}
-		kept := d.Kept
+		kept := d.KeptFixed
 		if s.structs.kept != "" {
 			kept = append(slices.Clone(kept), s.structs.kept)
 		}

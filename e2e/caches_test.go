@@ -124,10 +124,110 @@ func use() string {
 	return fmt.Sprint(string(b), err)
 }
 `, [3]string{`{"n":1,"t":{"a":"x","b":7}}<nil>`, `{"n":1,"t":{"c":"","a":"x","b":7}}<nil>`, `{"n":1,"t":{"a":"x","b":7,"c":""}}<nil>`}},
+		{"gob, registered", "\t\"bytes\"\n\t\"encoding/gob\"\n\t\"sync\"", `
+var once sync.Once
+
+func register() { gob.Register(new(T)) }
+
+func use() string {
+	once.Do(register)
+	var b bytes.Buffer
+	var in, out any = &T{A: "x", B: 7}, nil
+	err := gob.NewEncoder(&b).Encode(&in)
+	if err == nil {
+		err = gob.NewDecoder(&b).Decode(&out)
+	}
+	return fmt.Sprintf("%+v %v", out, err)
+}
+`, [3]string{`&{A:x B:7} <nil>`, `&{C: A:x B:7} <nil>`, `&{A:x B:7 C:} <nil>`}},
+		{"gorm", "\t\"gorm.io/gorm\"\n\t\"gorm.io/gorm/utils/tests\"", `
+var db = func() *gorm.DB {
+	db, err := gorm.Open(tests.DummyDialector{}, &gorm.Config{DryRun: true, SkipDefaultTransaction: true})
+	if err != nil {
+		panic(err)
+	}
+	return db
+}()
+
+func use() string {
+	in := db.Create(&T{A: "x", B: 7}).Statement
+	out := db.Where(&T{B: 7}).Find(&[]T{}).Statement
+	return fmt.Sprintf("%s %q %s %v", in.SQL.String(), in.Vars, out.SQL.String(), out.Vars)
+}
+`, [3]string{"INSERT INTO `ts` (`a`,`b`) VALUES (?,?) [\"x\" '\\a'] SELECT * FROM `ts` WHERE `ts`.`b` = ? [7]",
+			"INSERT INTO `ts` (`c`,`a`,`b`) VALUES (?,?,?) [\"\" \"x\" '\\a'] SELECT * FROM `ts` WHERE `ts`.`b` = ? [7]",
+			"INSERT INTO `ts` (`a`,`b`,`c`) VALUES (?,?,?) [\"x\" '\\a' \"\"] SELECT * FROM `ts` WHERE `ts`.`b` = ? [7]"}},
+		{"gorilla", "\t\"github.com/gorilla/schema\"", `
+var enc, dec = schema.NewEncoder(), schema.NewDecoder()
+
+func use() string {
+	form := map[string][]string{}
+	err := enc.Encode(&T{A: "x", B: 7}, form)
+	var out T
+	if err == nil {
+		err = dec.Decode(&out, map[string][]string{"A": {"y"}, "B": {"8"}})
+	}
+	return fmt.Sprintf("%v %+v %v", form, out, err)
+}
+`, [3]string{`map[A:[x] B:[7]] {A:y B:8} <nil>`, `map[A:[x] B:[7] C:[]] {C: A:y B:8} <nil>`, `map[A:[x] B:[7] C:[]] {A:y B:8 C:} <nil>`}},
+		{"json-iterator", "\t\"github.com/json-iterator/go\"", `
+var std = jsoniter.ConfigCompatibleWithStandardLibrary
+
+func use() string {
+	b, err := std.Marshal(O{1, &T{A: "x", B: 7}})
+	var o O
+	if err == nil {
+		err = jsoniter.Unmarshal([]byte("{\"t\":{\"a\":\"y\",\"b\":8}}"), &o)
+	}
+	return fmt.Sprintf("%s %+v %v", b, *o.T, err)
+}
+`, [3]string{`{"n":1,"t":{"a":"x","b":7}} {A:y B:8} <nil>`, `{"n":1,"t":{"c":"","a":"x","b":7}} {C: A:y B:8} <nil>`, `{"n":1,"t":{"a":"x","b":7,"c":""}} {A:y B:8 C:} <nil>`}},
+		{"pgx", "\t\"github.com/jackc/pgx/v5\"\n\t\"github.com/jackc/pgx/v5/pgconn\"", `
+// rows is what a query returned.
+type rows struct {
+	pgx.Rows
+	n int
+}
+
+func (r *rows) Close()     {}
+func (r *rows) Err() error { return nil }
+func (r *rows) Next() bool { r.n++; return r.n == 1 }
+
+func (r *rows) FieldDescriptions() []pgconn.FieldDescription {
+	return []pgconn.FieldDescription{{Name: "a"}, {Name: "b"}}
+}
+
+func (r *rows) Scan(to ...any) error {
+	if s, ok := to[0].(pgx.RowScanner); ok {
+		return s.ScanRow(r)
+	}
+	*to[0].(*string), *to[1].(*int) = "x", 7
+	return nil
+}
+
+func use() string {
+	ts, err := pgx.CollectRows(&rows{}, pgx.RowToStructByNameLax[T])
+	return fmt.Sprintf("%+v %v", ts, err)
+}
+`, [3]string{`[{A:x B:7}] <nil>`, `[{C: A:x B:7}] <nil>`, `[{A:x B:7 C:}] <nil>`}},
+		{"go-json v0.12", "\t\"github.com/goccy/go-json\"", `
+func use() string {
+	b, err := json.Marshal(O{1, &T{A: "x", B: 7}})
+	var o O
+	if err == nil {
+		err = json.Unmarshal([]byte("{\"t\":{\"a\":\"y\",\"b\":8}}"), &o)
+	}
+	return fmt.Sprintf("%s %+v %v", b, *o.T, err)
+}
+`, [3]string{`{"n":1,"t":{"a":"x","b":7}} {A:y B:8} <nil>`, `{"n":1,"t":{"c":"","a":"x","b":7}} {C: A:y B:8} <nil>`, `{"n":1,"t":{"a":"x","b":7,"c":""}} {A:y B:8 C:} <nil>`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			mod := files["go.mod"]
+			if tc.name == "go-json v0.12" {
+				mod = strings.Replace(mod, "goccy/go-json v0.10.5", "goccy/go-json v0.12.0", 1)
+			}
 			prog := func(fields string) map[string]string {
-				return map[string]string{"go.mod": files["go.mod"], "go.sum": files["go.sum"],
+				return map[string]string{"go.mod": mod, "go.sum": files["go.sum"],
 					"main.go": serve(tc.imports, "use(), use() == use()", "type T struct {\n"+fields+"}\n\n"+more+tc.use)}
 			}
 			for i := range tc.pages {

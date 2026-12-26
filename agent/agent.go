@@ -53,6 +53,9 @@ var (
 	// function there may take over from them. Those whose signature changed are
 	// here too (signatures.go).
 	moved = map[string]bool{}
+	// dropped are the entries of closures of the program that keep their old
+	// code, with their last names.
+	dropped = map[uintptr]string{}
 	// initedPkgs are packages whose init ran in a loaded module.
 	initedPkgs = map[string]bool{}
 	// instance is this program's proto.Response.Instance.
@@ -222,9 +225,15 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart, resp.Running = true, f
 		return resp
 	}
+	gone := maps.Clone(dropped)
+	for old, name := range closures {
+		if name == "" {
+			maps.Copy(gone, copiesOf(slices.Values([]string{old})))
+		}
+	}
 	loaded, away := renumber(closures)
 	live := func() proto.Response {
-		loadedFuncs, moved = loaded, away
+		loadedFuncs, moved, dropped = loaded, away, gone
 		if f := left(callers); f != "" {
 			return stays(f)
 		}
@@ -260,7 +269,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
-	types, err := prepareLayouts(req.Layouts)
+	types, err := prepareLayouts(req.Layouts, gone)
 	if err != nil {
 		resp = fail(err)
 		resp.NeedsRestart = true

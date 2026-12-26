@@ -29,6 +29,7 @@ import (
 //   - one on a stack: hgo knows which functions can have one, and no goroutine
 //     may be in those (proto.Request.Left);
 //   - one in a package-level variable: hgo knows that from the source;
+//   - a closure that keeps its old code, which internal/heap finds too;
 //   - what some package has found out about the type with reflect and keeps.
 //
 // Values that nothing uses any more don't count, so the garbage collector has to
@@ -61,15 +62,17 @@ type layouts struct {
 	list   []layout
 	relaid bool
 	search *heap.Search
-	stale  []string // descriptors of earlier patches that no code uses from now on
+	// closures are those that keep their old code, by its address.
+	closures map[uintptr]string
+	stale    []string // descriptors of earlier patches that no code uses from now on
 }
 
 // prepareLayouts finds the descriptors that req is about.
-func prepareLayouts(req *proto.Layouts) (*layouts, error) {
+func prepareLayouts(req *proto.Layouts, closures map[uintptr]string) (*layouts, error) {
 	if req == nil {
 		return &layouts{}, nil
 	}
-	ls := &layouts{name: req.Name, relaid: len(req.Relaid) > 0}
+	ls := &layouts{name: req.Name, closures: closures, relaid: len(req.Relaid) > 0}
 	if layoutErr != nil {
 		return nil, ls.fail(layoutErr.Error())
 	}
@@ -126,6 +129,9 @@ func prepareLayouts(req *proto.Layouts) (*layouts, error) {
 		find(req.Shapes, func(_ string, t heap.Type) { changed = append(changed, t) })
 	}
 	ls.search = heap.NewSearch(changed, nil, ls.relaid, goloader.ModuleData(), own, made)
+	if ls.relaid {
+		ls.search.Closures = entries(closures)
+	}
 	var err error
 	each := func(name string, t heap.Type) {
 		if !ls.search.Concerns(t) {
@@ -257,7 +263,7 @@ func (ls *layouts) redirect(write func() ([]*trampoline.Patch, error)) ([]*tramp
 		if err := ls.forget(); err != nil {
 			return nil, err
 		}
-		ls.search.Skip = goloader.TypeLists(hostSyms)
+		ls.search.Skip = append(goloader.TypeLists(hostSyms), ls.registered()...)
 		if err := ls.addMade(); err != nil {
 			return nil, err
 		}
@@ -285,6 +291,8 @@ func (e *layoutError) Error() string { return e.msg }
 func (ls *layouts) why() error {
 	s := ls.search
 	switch {
+	case !s.Busy && s.Count == 0 && s.Closure != 0:
+		return ls.fail("and a closure that is in use keeps its old code: " + withoutArgs(ls.closures[s.Closure]))
 	case s.Busy, s.Count == 0:
 		return ls.fail("which was in use all the time")
 	case s.About:
@@ -309,6 +317,16 @@ func (ls *layouts) why() error {
 		return ls.fail("and " + of + " is in use")
 	}
 	return ls.fail(fmt.Sprintf("and %d values are in use, one is %s", s.Count, of))
+}
+
+// withoutArgs shortens the type arguments in the name of a function, which have
+// all the fields.
+func withoutArgs(name string) string {
+	from, to := strings.Index(name, "["), strings.LastIndex(name, "]")
+	if from < 0 || to < from {
+		return name
+	}
+	return name[:from] + "[...]" + name[to+1:]
 }
 
 func (ls *layouts) fail(why string) error {

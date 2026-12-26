@@ -303,7 +303,7 @@ hgo run -struct-fields ./cmd/server
 hgo test -struct-fields ./store
 ```
 
-It covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml`, `encoding/binary` and `encoding/gob` see the new fields and tags, and so do `yaml.v2` and `yaml.v3`, `validator` (also in `gin`), `sqlx`, and `goccy/go-json` before v0.11.
+It covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml`, `encoding/binary` and `encoding/gob` see the new fields and tags, and so do `yaml.v2` and `yaml.v3`, `validator` (also in `gin`), `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` and `json-iterator`. Generic code can use the type: `slices`, `maps`, iterators, or your own functions and types, such as `Page[User]`.
 
 A type whose values the program keeps still restarts it: a cache, the server with all its settings, a value in a global. hgo names the reason:
 
@@ -315,11 +315,11 @@ hgo ↻ restarting (state is lost)
 It also restarts, to be on the safe side, if
 
 - a goroutine is in a function that uses the type, and stays there. For `main` that is always so;
-- [closures](#closures) go on with their old code, since this save or an earlier one;
+- a [closure](#closures) goes on with its old code, since this save or an earlier one, and is still in use. If it captures nothing, hgo can't tell and restarts;
 - a package-level variable had a value of the type from the start, or the value is a constant one that is in an interface. A variable or such a constant that an earlier save removed counts too;
 - something may have noted what the fields are, such as a cache with `reflect.Type` keys. That goes for tags too. hgo empties those of the packages above. Others restart the program, unless it [empties them itself](#emptying-a-cache);
 - the values are too small to find: less than 16 bytes without a pointer, or nothing but one string or slice. The same goes for slices of a type without pointers;
-- the type is generic, or is declared inside a function, or a package that uses it has assembly or C code, or turns an `unsafe.Pointer` into one: that value can be outside the Go heap, in memory from `mmap` for example;
+- the changed type is itself generic, or is declared inside a function, or a package that uses it has assembly or C code, or turns an `unsafe.Pointer` into one: that value can be outside the Go heap, in memory from `mmap` for example;
 - the `init` of a package may have made a value before hotgraft was there.
 
 When requests come in all the time, one is always being answered and has a value. hgo tries again for about two seconds and then restarts.

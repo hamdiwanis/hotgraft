@@ -5,6 +5,7 @@ import (
 	"os"
 	"reflect"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,7 +23,7 @@ import (
 // taken, the cache stays as it is, the search finds it, and there is another
 // try.
 
-// syncMaps are caches of the standard library that are a sync.Map.
+// syncMaps are caches in a variable that is a sync.Map.
 var syncMaps = []string{
 	"reflect.layoutCache",
 	"encoding/binary.structSize",
@@ -31,6 +32,8 @@ var syncMaps = []string{
 	"encoding/json/v2.lookupArshalerCache", "encoding/json/v2.lookupMarshalerCache", "encoding/json/v2.lookupUnmarshalerCache",
 	"encoding/json/v2.structFieldsCache",
 	"encoding/xml.tinfoMap",
+	"github.com/jackc/pgx/v5.namedStructFieldMap", "github.com/jackc/pgx/v5.positionalStructFieldMap",
+	"gorm.io/gorm/schema.normalPool",
 }
 
 // yamls are the packages that have a map structMap with the lock fieldMapMutex.
@@ -40,14 +43,29 @@ var yamls = []string{
 	"sigs.k8s.io/yaml/goyaml.v2", "sigs.k8s.io/yaml/goyaml.v3",
 }
 
-// cacheTypes are the types of the caches that are not in a variable: a program can
-// have any number of them. Such a type is a struct with a sync.Mutex and either
-// a map or an atomic.Value with a map that is never changed.
-var cacheTypes = []struct{ pkg, name, lock, cache string }{
-	{"github.com/go-playground/validator/v10", "structCache", "lock", "m"},
-	{"github.com/go-playground/validator", "structCache", "lock", "m"},
-	{"gopkg.in/go-playground/validator.v9", "structCache", "lock", "m"},
-	{"github.com/jmoiron/sqlx/reflectx", "Mapper", "mutex", "cache"},
+// cacheTypes are the types of the caches that are not in a variable: a program
+// can have any number of them. forget gets a value of that type, as it is in
+// the program.
+var cacheTypes = []struct {
+	pkg, name string
+	forget    func(ls *layouts, v reflect.Value)
+}{
+	{"github.com/go-playground/validator/v10", "structCache", locked("lock", "m")},
+	{"github.com/go-playground/validator", "structCache", locked("lock", "m")},
+	{"gopkg.in/go-playground/validator.v9", "structCache", locked("lock", "m")},
+	{"github.com/jmoiron/sqlx/reflectx", "Mapper", locked("mutex", "cache")},
+	{"github.com/gorilla/schema", "cache", locked("l", "m")},
+	{"gorm.io/gorm", "Config", forgetGorm},
+	{"github.com/json-iterator/go", "frozenConfig", forgetJSONIterator},
+	{"github.com/modern-go/reflect2", "frozenConfig", forgetReflect2},
+	{"github.com/goccy/go-json/internal/runtime", "typeTable", forgetTypeTable},
+}
+
+// cacheVars are variables with a pointer to a cache of cacheTypes, also in an
+// interface, which can be from before the agent was there.
+var cacheVars = []string{
+	"github.com/modern-go/reflect2.ConfigUnsafe", "github.com/modern-go/reflect2.ConfigSafe",
+	"github.com/json-iterator/go.ConfigDefault", "github.com/json-iterator/go.ConfigCompatibleWithStandardLibrary", "github.com/json-iterator/go.ConfigFastest",
 }
 
 // maxObjects is how many of them are looked for.
@@ -76,7 +94,7 @@ func (ls *layouts) forget() error {
 		}
 	}
 	forgetGoJSON()
-	forgetObjects()
+	ls.forgetObjects()
 	return nil
 }
 
@@ -215,11 +233,11 @@ func forgetGoJSON() {
 }
 
 // forgetObjects empties the caches with one of cacheTypes.
-func forgetObjects() {
+func (ls *layouts) forgetObjects() {
 	var types []heap.Type
 	kinds := map[heap.Type]int{}
-	for i, o := range cacheTypes {
-		if t := goloader.HostType("type:" + goloader.PathToPrefix(o.pkg) + "." + o.name); t != 0 {
+	for i, c := range cacheTypes {
+		if t := goloader.HostType("type:" + goloader.PathToPrefix(c.pkg) + "." + c.name); t != 0 {
 			types = append(types, heap.Type(t))
 			kinds[heap.Type(t)] = i
 		}
@@ -227,20 +245,51 @@ func forgetObjects() {
 	if len(types) == 0 {
 		return
 	}
-	for _, v := range heap.Values(types, maxObjects) {
-		o := cacheTypes[kinds[v.Type]]
-		s := reflect.NewAt(typeAt(uintptr(v.Type)), v.At).Elem()
-		if s.Kind() != reflect.Struct {
+	vs := heap.Values(types, maxObjects)
+	for _, name := range cacheVars {
+		pkg, _, _ := strings.Cut(name, ".Config")
+		p, t := variable(name), heap.Type(goloader.HostType("type:"+goloader.PathToPrefix(pkg)+".frozenConfig"))
+		if p == 0 || t == 0 {
 			continue
 		}
-		lock, cache := s.FieldByName(o.lock), s.FieldByName(o.cache)
-		if !lock.IsValid() || lock.Type() != reflect.TypeFor[sync.Mutex]() || !cache.IsValid() {
-			continue
+		v := (*[2]unsafe.Pointer)(pointer(p))
+		if at := v[0]; strings.HasPrefix(name, "github.com/modern-go/") && at != nil {
+			vs = append(vs, heap.Value{Type: t, At: at})
+		} else if at != nil && v[1] != nil && (*[2]uintptr)(at)[1] == goloader.HostType("type:*"+goloader.PathToPrefix(pkg)+".frozenConfig") { // an itab
+			vs = append(vs, heap.Value{Type: t, At: v[1]})
 		}
-		mu := (*sync.Mutex)(lock.Addr().UnsafePointer())
+	}
+	for _, v := range vs {
+		if s := reflect.NewAt(typeAt(uintptr(v.Type)), v.At).Elem(); s.Kind() == reflect.Struct {
+			cacheTypes[kinds[v.Type]].forget(ls, s)
+		}
+	}
+}
+
+// locked is for a struct with a lock, and either a map or an atomic.Value with
+// a map that is never changed.
+func locked(lock, cache string) func(*layouts, reflect.Value) {
+	return func(_ *layouts, s reflect.Value) {
+		lock, cache := s.FieldByName(lock), s.FieldByName(cache)
+		if !lock.IsValid() || !cache.IsValid() {
+			return
+		}
+		var mu interface {
+			TryLock() bool
+			Unlock()
+		}
+		switch p := lock.Addr().UnsafePointer(); lock.Type() {
+		case reflect.TypeFor[sync.Mutex]():
+			mu = (*sync.Mutex)(p)
+		case reflect.TypeFor[sync.RWMutex]():
+			mu = (*sync.RWMutex)(p)
+		default:
+			return
+		}
 		if !mu.TryLock() {
-			continue
+			return
 		}
+		defer mu.Unlock()
 		at := cache.Addr().UnsafePointer()
 		if cache.Kind() == reflect.Map {
 			reflect.NewAt(cache.Type(), at).Elem().Clear()
@@ -250,8 +299,152 @@ func forgetObjects() {
 				a.Store(reflect.MakeMap(m.Type()).Interface())
 			}
 		}
-		mu.Unlock()
 	}
+}
+
+// syncMapIn returns the sync.Map that a field of s points to, nil if it doesn't.
+// The type there can also be a struct with nothing but a sync.Map.
+func syncMapIn(s reflect.Value, field string) *sync.Map {
+	f := s.FieldByName(field)
+	if !f.IsValid() || f.Kind() != reflect.Pointer {
+		return nil
+	}
+	t := f.Type().Elem()
+	if t.Kind() == reflect.Struct && t.NumField() == 1 {
+		t = t.Field(0).Type
+	}
+	if t != reflect.TypeFor[sync.Map]() {
+		return nil
+	}
+	return (*sync.Map)(f.UnsafePointer())
+}
+
+// forgetGorm drops the schemas. The same map has prepared statements.
+func forgetGorm(_ *layouts, s reflect.Value) {
+	if m := syncMapIn(s, "cacheStore"); m != nil {
+		m.Range(func(k, v any) bool {
+			if t := reflect.TypeOf(v); t.Kind() == reflect.Pointer && t.Elem().PkgPath() == "gorm.io/gorm/schema" && t.Elem().Name() == "Schema" {
+				m.Delete(k)
+			}
+			return true
+		})
+	}
+}
+
+func forgetJSONIterator(_ *layouts, s reflect.Value) {
+	for _, name := range []string{"decoderCache", "encoderCache"} {
+		if m := syncMapIn(s, name); m != nil {
+			m.Clear()
+		}
+	}
+}
+
+// forgetReflect2 drops the changed types only: programs compare what is in this
+// cache, and expect the same pointer for the same type.
+func forgetReflect2(ls *layouts, s reflect.Value) {
+	if m := syncMapIn(s, "cache"); m != nil {
+		m.Range(func(k, _ any) bool {
+			if t, ok := k.(uintptr); ok && ls.search.Concerns(heap.Type(t)) {
+				m.Delete(k)
+			}
+			return true
+		})
+	}
+}
+
+// forgetTypeTable is for github.com/goccy/go-json from v0.11 on. It reads the
+// table without a lock, so the entries are replaced with one write.
+func forgetTypeTable(_ *layouts, s reflect.Value) {
+	if f := s.FieldByName("entries"); f.IsValid() && f.Kind() == reflect.Slice && f.Len() > 0 {
+		empty := reflect.MakeSlice(f.Type(), f.Len(), f.Len())
+		atomic.StorePointer((*unsafe.Pointer)(f.Addr().UnsafePointer()), empty.UnsafePointer())
+	}
+}
+
+// These mirror types of internal/sync, of which a sync.Map consists.
+type (
+	mapHead struct {
+		inited, mu uint32
+		_          uint32
+		root       atomic.Pointer[mapNodes]
+	}
+	mapNodes struct {
+		isEntry  bool
+		dead     uint32
+		mu       [2]uint32
+		parent   unsafe.Pointer
+		children [16]atomic.Pointer[mapNodes]
+	}
+	mapEntry struct {
+		isEntry    bool
+		overflow   atomic.Pointer[mapEntry]
+		key, value any
+	}
+)
+
+// mirrored reports whether a sync.Map is what the types above say.
+var mirrored = sync.OnceValue(func() bool {
+	m, ok := reflect.TypeFor[sync.Map]().FieldByName("m")
+	if !ok || m.Type.Kind() != reflect.Struct {
+		return false
+	}
+	root, ok := m.Type.FieldByName("root")
+	if !ok || m.Offset != 0 || root.Offset != unsafe.Offsetof(mapHead{}.root) || root.Type.Kind() != reflect.Struct || root.Type.NumField() == 0 {
+		return false
+	}
+	of := root.Type.Field(0).Type // [0]*T
+	if of.Kind() != reflect.Array || of.Elem().Kind() != reflect.Pointer || of.Elem().Elem().Kind() != reflect.Struct {
+		return false
+	}
+	nodes := of.Elem().Elem()
+	children, ok := nodes.FieldByName("children")
+	return ok && nodes.Size() == unsafe.Sizeof(mapNodes{}) && children.Offset == unsafe.Offsetof(mapNodes{}.children)
+})
+
+// entriesOf calls f with the entries of m.
+func entriesOf(m *sync.Map, f func(*mapEntry)) {
+	if !mirrored() {
+		return
+	}
+	var visit func(*mapNodes)
+	visit = func(n *mapNodes) {
+		for i := range n.children {
+			c := n.children[i].Load()
+			if c == nil {
+				continue
+			}
+			if !c.isEntry {
+				visit(c)
+				continue
+			}
+			for e := (*mapEntry)(unsafe.Pointer(c)); e != nil; e = e.overflow.Load() {
+				f(e)
+			}
+		}
+	}
+	if root := (*mapHead)(unsafe.Pointer(m)).root.Load(); root != nil {
+		visit(root)
+	}
+}
+
+// registered returns where gob.Register has noted the changed types. That is
+// only their names, which stay.
+func (ls *layouts) registered() (at [][2]uintptr) {
+	for _, name := range []string{"encoding/gob.nameToConcreteType", "encoding/gob.concreteTypeToName"} {
+		m := syncMap(name)
+		if m == nil {
+			continue
+		}
+		entriesOf(m, func(e *mapEntry) {
+			for _, v := range []any{e.key, e.value} {
+				if t, ok := v.(reflect.Type); ok && ls.search.Concerns(heap.TypeOf(t)) {
+					p := uintptr(unsafe.Pointer(e))
+					at = append(at, [2]uintptr{p, p + 8})
+				}
+			}
+		})
+	}
+	return at
 }
 
 // pointer is for the address of a variable, which the garbage collector does
