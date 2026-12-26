@@ -263,6 +263,8 @@ If an edit makes `handle` keep `j`, the new `loop` puts the variable on the heap
 
 It also restarts if `main` is such a function, or one that was deleted, or a closure that [kept its old code](#closures). The same goes for a function that now returns what it gets, or passes it on to one that keeps it, for strings and slices made for a call, and for variables that closures share with the function around them. Keeping a copy (`c := *j; queue = append(queue, &c)`) always patches live, and so does an edit after which a function keeps less than before.
 
+All of this holds for generic functions and methods of generic types too. Only for a function that one of them is passed, such as `f` in `func Map[T, U any](xs []T, f func(T) U) []U`, hgo can't always tell what an edit does with its results. If they may be pointers and that stays open, it restarts: `main.Map[...] may now keep a variable on the stack of main.loop, which is still running`.
+
 ## Renumbered constants
 
 ```go

@@ -303,6 +303,15 @@ func (s *session) compile(ctx context.Context, outDir string, overrides map[stri
 	return c, nil
 }
 
+// export returns the export data of a package that c was compiled with.
+func (c *compiled) export(pkgPath string) ([]byte, error) {
+	files, err := build.PackageFiles(c.res.ImportCfg)
+	if err != nil {
+		return nil, err
+	}
+	return build.ExportData(files[pkgPath])
+}
+
 // constantsIn returns the constants of a package that was compiled.
 func constantsIn(res *build.Result) (diff.Constants, error) {
 	archives, err := build.PackageFiles(res.ImportCfg)
@@ -488,7 +497,7 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		why = append(why, fmt.Sprintf("constants renumbered: %s was %s, which is %s now", shortName(in+name), value, shortName(in+owner)))
 	}
 	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Leaks: s.leaks, Gone: s.gone, Remains: s.remains},
-		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Replaced: c.replaced}, c.res.PkgPath)
+		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Export: c.export, Replaced: c.replaced}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
