@@ -11,6 +11,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - `-struct-fields` patches types that went through `encoding/gob`, `yaml.v2`, `yaml.v3`, `validator`, `gin`, `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` or `json-iterator`, and types that are used with iterators (`slices.Values`, `maps.Values`) or passed by value to a generic function. Generic types can change themselves (`type Page[T any] struct`), and so can those with a single field, a string or a slice. They restarted the program. [Struct fields](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#struct-fields)
 
 ### Fixed
+- The first save restarted a program in which more than a quarter of the functions are generic, with `the program file on disk is not the running program`. With Go 1.28, one that uses `pgx` is enough.
 - With `-struct-fields`, a program that decodes with `goccy/go-json` before v0.11 went on to write the fields where they were before the change. That gave wrong values and could damage the program's memory.
 - With `-struct-fields`, an old value inside a value of a generic type, such as `Box[User]`, could go unnoticed if another type had the same fields as `User` and was used with `Box` too. The program was patched instead of restarted, and read that value wrong.
 
