@@ -2,7 +2,7 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## v0.8.0 — 2026-12-27
 
 ### Added
 - `reload.BeforeTypeChange` registers a function that empties a cache of the program right before `-struct-fields` changes the fields of a type, so that the save is patched instead of restarting the program. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#emptying-a-cache) With `reload.OnPatch`, a program can also [keep the values](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#keeping-values) through the change.

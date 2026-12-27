@@ -34,7 +34,7 @@ export default defineConfig({
         { text: 'Internals', link: '/internals/how-it-works', activeMatch: '^/internals/' },
         { text: 'Project', link: '/project/contributing', activeMatch: '^/project/' },
         {
-          text: 'v0.7.0',
+          text: 'v0.8.0',
           items: [
             { text: 'Changelog', link: '/project/changelog' },
             { text: 'Releases', link: `${repo}/releases` },
