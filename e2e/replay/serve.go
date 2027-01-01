@@ -42,8 +42,8 @@ type server struct {
 
 func newServers(w *walk) *servers {
 	return &servers{w, [2]*server{
-		{walk: w, checkout: "plain", port: w.port},
-		{walk: w, checkout: "structs", port: w.port + 1, flags: []string{"-struct-fields"}},
+		{walk: w, checkout: "plain", port: w.port, flags: []string{"-struct-fields=false"}},
+		{walk: w, checkout: "structs", port: w.port + 1},
 	}}
 }
 

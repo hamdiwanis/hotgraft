@@ -96,7 +96,7 @@ func TestPackages(t *testing.T) {
 			Want:  NoChange},
 		{Name: "type change",
 			Saves: []Replace{r("store/store.go", "A, B int", "B, A int")},
-			Want:  Restart, Check: func() bool { return s.Body("/p") == "A=1 B=2" }},
+			Want:  Patched, Check: func() bool { return s.Body("/p") == "A=1 B=2" }},
 		{Name: "init change",
 			Saves: []Replace{r("main.go", "inits++", "inits += 2")},
 			Want:  Restart, Check: func() bool { return s.Body("/i") == "2" }},

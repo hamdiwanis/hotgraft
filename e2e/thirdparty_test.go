@@ -167,7 +167,7 @@ func TestGoHTTPBin(t *testing.T) {
 		{Name: "struct field added",
 			Saves: []Replace{r("responses.go", "type userAgentResponse struct {\n\tUserAgent string `json:\"user-agent\"`\n}",
 				"type userAgentResponse struct {\n\tUserAgent string `json:\"user-agent\"`\n\tHot       bool   `json:\"hot\"`\n}")},
-			Want: Restart, Check: func() bool { return strings.Contains(s.Body("/user-agent"), `"hot"`) }},
+			Want: Patched, Check: func() bool { return strings.Contains(s.Body("/user-agent"), `"hot"`) }},
 		{Name: "compile error",
 			Saves: []Replace{r("handlers.go", `UserAgent: r.Header.Get("User-Agent"),`, "UserAgent: nope,")},
 			Want:  Refused},

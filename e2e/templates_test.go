@@ -165,7 +165,7 @@ func TestTemplateStructFields(t *testing.T) {
 		twice = "func (r *Row) Twice() int { return r.N * 2 }\n\n"
 		full  = "func (r Row) Full() string { return r.First + \"/\" + r.Last }\n\n"
 	)
-	s := startFlags(t, prog("{{.N}}", "\tN int\n\tLast string\n", "N: 4", ""), structFields)
+	s := startOne(t, prog("{{.N}}", "\tN int\n\tLast string\n", "N: 4", ""))
 	step(t, s, "a method", prog("{{.Twice}}", "\tN int\n\tLast string\n", "N: 4", twice), Patched, "8")
 	step(t, s, "fields, and a method that uses them", prog("{{.Twice}} {{.Full}}", "\tFirst string\n\tN int\n\tLast string\n", "\"a\", 4, \"b\"", twice+full), Patched, "8 a/b")
 	step(t, s, "a method alone", prog("{{.Twice}} {{.Full}}", "\tFirst string\n\tN int\n\tLast string\n", "\"a\", 4, \"b\"", strings.Replace(twice, "* 2", "* 2 + 1", 1)+full), Patched, "9 a/b")

@@ -19,11 +19,11 @@ import (
 	"github.com/hamdiwanis/hotgraft/internal/trampoline"
 )
 
-// This file is for hgo's -struct-fields, which is experimental and off by
-// default. A struct type whose fields changed gets its new layout where its
-// descriptor is (internal/goloader/link/layout.go), in the same stop of the
-// world as the redirects. That is right as long as nothing with the old layout
-// is left, and the program restarts otherwise:
+// This file is for hgo's -struct-fields, which is on by default. A struct type
+// whose fields changed gets its new layout where its descriptor is
+// (internal/goloader/link/layout.go), in the same stop of the world as the
+// redirects. That is right as long as nothing with the old layout is left, and
+// the program restarts otherwise:
 //
 //   - a value on the heap (internal/heap);
 //   - one on a stack: hgo knows which functions can have one, and no goroutine
@@ -36,7 +36,7 @@ import (
 // run first.
 
 // layoutErr is why the program can't be patched like that.
-var layoutErr = errors.New("and the program was not started with -struct-fields")
+var layoutErr = errors.New("and the program was started without -struct-fields")
 
 // forLayouts notes the types of the values from now on, if hgo asks for it.
 func forLayouts() {

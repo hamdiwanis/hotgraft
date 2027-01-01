@@ -121,10 +121,12 @@ func testCmd(args []string) error {
 	if *poll <= 0 {
 		return fmt.Errorf("-poll must be positive, not %v", *poll)
 	}
-	if *fresh && flags.structs {
-		return errors.New("-struct-fields is for patches, and -fresh makes none")
-	}
 	if *fresh {
+		asked := false // it is on by default
+		fs.Visit(func(f *flag.Flag) { asked = asked || f.Name == "struct-fields" })
+		if asked && flags.structs {
+			return errors.New("-struct-fields is for patches, and -fresh makes none")
+		}
 		return newFreshTests(*goBin, flags, line, pkgs, rest, *poll).run()
 	}
 	if len(pkgs) > 1 {

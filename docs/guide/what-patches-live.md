@@ -16,6 +16,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Using a type in a new way: printing it, passing it as an interface, calling a method that nothing called before | <span class="chip live">live</span> |
 | New methods, unless [something looks for them](#methods-and-interfaces) | <span class="chip live">live</span> |
 | A function's or method's signature, with every caller updated in the same save, unless [something else could call the old one](#signatures) | <span class="chip live">live</span> |
+| New or changed struct fields and tags, also swapped ones or one that goes from `*A` to `*B`, if [no value of the old type is in use](#struct-fields) | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
@@ -28,7 +29,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
 | The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface | <span class="chip restart">restart</span> |
 | A function that now keeps a pointer it only looked at before, if [a loop that is running passes it a variable on its stack](#pointers-to-the-stack) | <span class="chip restart">restart</span> |
-| New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B`. Those of a generic type can change as long as nothing uses it. With the experimental flag [`-struct-fields`](#struct-fields), some of these are live | <span class="chip restart">restart</span> |
+| New or changed struct fields, if [a value of the old type is in use](#struct-fields) or could be: a cache, a global, a running loop that has one | <span class="chip restart">restart</span> |
 | A method that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | A new name in the middle of an `iota` block, or another edit after which [a value belongs to another name](#renumbered-constants) | <span class="chip restart">restart</span> |
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
@@ -307,16 +308,9 @@ Values that depend on constants of other packages count as well. If hgo can't re
 
 ## Struct fields
 
-A change to the fields of a struct restarts the program. The values that it holds are laid out in the old way, and Go code has the place of every field built in.
+hgo patches a change to the fields of a struct **if the program has no value of the old type in use**. A value that the program holds is laid out in the old way, and Go code has the place of every field built in, so the program restarts if there is one.
 
-With `-struct-fields`, hgo patches such a change **if the program has no value of the old type in use**. This is experimental and off by default:
-
-```sh
-hgo run -struct-fields ./cmd/server
-hgo test -struct-fields ./store
-```
-
-It covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml`, `encoding/binary` and `encoding/gob` see the new fields and tags, and so do `yaml.v2` and `yaml.v3`, `validator` (also in `gin`), `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` and `json-iterator`. Generic code can use the type: `slices`, `maps`, iterators, or your own functions and types, such as `Page[User]`. The fields of `Page` itself can change too.
+That covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml`, `encoding/binary` and `encoding/gob` see the new fields and tags, and so do `yaml.v2` and `yaml.v3`, `validator` (also in `gin`), `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` and `json-iterator`. Generic code can use the type: `slices`, `maps`, iterators, or your own functions and types, such as `Page[User]`. The fields of `Page` itself can change too.
 
 A type whose values the program keeps still restarts it: a cache, the server with all its settings, a value in a global. hgo names the reason:
 
@@ -339,7 +333,23 @@ It also restarts, to be on the safe side, if
 
 When requests come in all the time, one is always being answered and has a value. hgo tries again for about two seconds and then restarts.
 
-The program needs more memory with this flag, up to twice as much, since the agent notes the type of each value. The search stops the program for a moment, only when the fields of a type changed: about 0.6 s with 16 million values (770 MB) on the heap, and the garbage collector ran for 2 s before that. With a small heap it is not noticeable.
+### What it costs
+
+To find the values, the agent notes the type of each one when it is made. The program under hgo needs more memory for that, up to twice as much, and a little more time. On Linux, amd64, with Go 1.27:
+
+| Program | Time on the CPU | Most memory |
+|---|---|---|
+| A server answers requests with JSON | + 5% | 17 → 22 MB |
+| Nothing but small values, made and dropped | + 16% | 31 → 50 MB |
+| A million values that the program keeps | the same | 140 → 260 MB |
+
+The search stops the program for a moment, only when the fields of a type changed: about 0.6 s with 16 million values (770 MB) on the heap, and the garbage collector ran for 2 s before that. With a small heap it is not noticeable.
+
+If that is too much for your program, turn it off. Changed struct fields restart the program then:
+
+```sh
+hgo run -struct-fields=false ./cmd/server
+```
 
 ### Emptying a cache
 
@@ -407,7 +417,7 @@ The rules of the encoding decide what happens to the values. With JSON, a new fi
 
 | Tool | Changed fields |
 |---|---|
-| hotgraft, `-struct-fields` | live, if no old value is in use. The program can [keep its values](#keeping-values) itself |
+| hotgraft | live, if no old value is in use. The program can [keep its values](#keeping-values) itself |
 | [JRebel](https://www.jrebel.com/jrebel/learn/faq) (Java, commercial) | live. Objects that exist stay, and a new field in them is not initialized |
 | [HotswapAgent](https://hotswapagent.org/) with the JetBrains Runtime (Java) | live |
 | [.NET Hot Reload](https://github.com/dotnet/roslyn/blob/main/docs/wiki/EnC-Supported-Edits.md) (C#) | a new field is live, a deleted one is not |

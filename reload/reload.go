@@ -81,9 +81,8 @@ func OnPatch(f func(Patch)) (remove func()) {
 func OnEmbedChange(f func(files []string) bool) (remove func()) { return onpatch.AddEmbeds(f) }
 
 // BeforeTypeChange registers f to be called right before a save changes the
-// fields or tags of struct types in the running program, which hgo only does
-// with its experimental flag -struct-fields. The returned function removes f
-// again.
+// fields or tags of struct types in the running program. The returned function
+// removes f again.
 //
 // Such a save is patched if the program has no value of the old type in use,
 // and nothing that was noted about its fields; otherwise the program restarts.

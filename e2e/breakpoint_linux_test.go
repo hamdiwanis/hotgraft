@@ -36,7 +36,7 @@ func init() {
 `),
 		}
 	}
-	s := startFlags(t, prog("\tA string\n\tB int\n"), structFields)
+	s := startOne(t, prog("\tA string\n\tB int\n"))
 	if got := s.Body("/"); got != "x\n" {
 		t.Fatal(got)
 	}

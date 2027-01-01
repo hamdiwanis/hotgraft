@@ -13,12 +13,12 @@ import (
 	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
-// This file is for -struct-fields, which is experimental: a struct type whose
+// This file is for -struct-fields, which is on by default: a struct type whose
 // fields changed is patched if the program has no value with the old ones. hgo
 // looks at what the code tells, and agent/layouts.go at the rest.
 
 func (f *buildFlags) structFieldsFlag(fs *flag.FlagSet) {
-	fs.BoolVar(&f.structs, "struct-fields", false, "experimental: patch changed struct fields and tags without a restart, if the program has no value of the old type in use")
+	fs.BoolVar(&f.structs, "struct-fields", true, "patch changed struct fields and tags without a restart, if the program has no value of the old type in use; the program needs more memory for it")
 }
 
 // past returns what a session of the program notes for this, nil without it.

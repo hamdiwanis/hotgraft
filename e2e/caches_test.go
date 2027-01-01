@@ -236,7 +236,7 @@ func use() string {
 			for i := range tc.pages {
 				tc.pages[i] += " true"
 			}
-			s := startFlags(t, prog(fields), structFields)
+			s := startOne(t, prog(fields))
 			if got := s.Body("/"); got != tc.pages[0]+"\n" {
 				t.Fatalf("the page is %q", got)
 			}
@@ -312,7 +312,7 @@ func TestKeepValues(t *testing.T) {
 			"main.go": serve("\t\"encoding/json\"\n\t\"log\"\n\t\"sync\"\n\t\"time\"\n\n\t\""+module+"/reload\"", "use()", "type T struct {\n"+fields+"}\n"+keepsValues),
 		}
 	}
-	s := startFlags(t, prog("\tA string\n\tB int\n"), structFields)
+	s := startOne(t, prog("\tA string\n\tB int\n"))
 	first := s.Body("/") // with the process id
 	pid := strings.TrimSuffix(strings.TrimPrefix(first, `{"A":"`), `","B":7} 1000 <nil>`+"\n")
 	if strings.ContainsAny(pid, `"{} `) {
@@ -369,7 +369,7 @@ func init() {
 	const hooks = "\treload.BeforeTypeChange(func() { panic(\"oops\") })\n\treload.BeforeTypeChange(forget)\n"
 	change := func(t *testing.T, hooks string, want Verdict) *Session {
 		t.Helper()
-		s := startFlags(t, prog(two, hooks), structFields)
+		s := startOne(t, prog(two, hooks))
 		if got := s.Body("/"); got != "x2 true\n" {
 			t.Fatal(got)
 		}

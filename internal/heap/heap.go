@@ -1,6 +1,6 @@
 // Package heap knows the type of each value on the program's heap, and finds
 // those with the fields that a struct type had before an edit. It is for hgo's
-// -struct-fields, which is experimental and off by default.
+// -struct-fields, which is on by default.
 //
 // The runtime doesn't keep the types of small values. But it has a function
 // that it calls after each allocation if one of the GODEBUG options for that is

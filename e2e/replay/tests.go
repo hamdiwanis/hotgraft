@@ -32,8 +32,8 @@ type tester struct {
 
 func newTests(w *walk) *tests {
 	return &tests{w, [2]*tester{
-		{walk: w, checkout: "plain"},
-		{walk: w, checkout: "structs", flags: []string{"-struct-fields"}},
+		{walk: w, checkout: "plain", flags: []string{"-struct-fields=false"}},
+		{walk: w, checkout: "structs"},
 	}}
 }
 

@@ -11,7 +11,7 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | Flag | Default | Meaning |
 |---|---|---|
 | `-go CMD` | `go` | Go command to build and patch with. Use it to pick a toolchain, e.g. `-go go1.26.12`. |
-| `-struct-fields` | | Experimental, off by default: patch changed struct fields and tags without a restart, if the program has no value of the old type in use. See [Struct fields](what-patches-live.md#struct-fields). |
+| `-struct-fields` | `true` | Patch changed struct fields and tags without a restart, if the program has no value of the old type in use. See [Struct fields](what-patches-live.md#struct-fields). The program needs [more memory](what-patches-live.md#what-it-costs) for it: `-struct-fields=false` turns it off. |
 | `-live-embeds` | | Put changed `//go:embed` files into the running program instead of restarting it. For programs that read them on each use: what the program made of them before, such as parsed templates, stays. See [Embedded files](projects.md#embedded-files-without-a-restart). |
 | `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable, and on Linux show patched functions to Delve ([Debugging](debugging.md)). `-gcflags='all=-N -l'` is the same. |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
@@ -82,7 +82,7 @@ Restart reasons:
 | `signature changed: F, ...` | A function's or method's parameter, result or receiver types changed, and the rest of the line says how something could still call the old version. See [Signatures](what-patches-live.md#signatures). |
 | `signature changed: F` | A constant in the signature changed (the `n` of `[n]int`). |
 | `type changed: T` | A type's layout changed, or fields were reordered. A generic type counts if the program may have an instance of it, also if only a constant changed that is the length of an array in it. |
-| `type changed: T, and ...`, `type changed: T, which ...` | Only with `-struct-fields`: why this change of `T` could not be patched. See [Struct fields](what-patches-live.md#struct-fields). |
+| `type changed: T, and ...`, `type changed: T, which ...` | Why this change of `T` could not be patched. See [Struct fields](what-patches-live.md#struct-fields). |
 | `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
 | `constants renumbered: A was 1, which is B now` | A constant of an `iota` block, or of a type like `type Status int`, lost its value to another name, and the program may have stored it. See [Renumbered constants](what-patches-live.md#renumbered-constants). |
 | `global changed type: V` | A package-level variable has another type. |

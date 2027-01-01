@@ -144,16 +144,16 @@ test('edits of a program that runs', async (t) => {
 
   await t.test('restart', async () => {
     w.save({ greeting: '"three"', field: 'more int' });
-    await w.status(/^\$\(debug-restart\) hgo: restarted: type changed: main\.counter$/);
+    await w.status(/^\$\(debug-restart\) hgo: restarted: type changed: main\.counter, and main\.main uses it/);
     await w.prints(/^count three \d+$/m);
-    assert.ok(seen.statuses.includes('$(sync~spin) hgo: restarting: type changed: main.counter'));
+    assert.ok(seen.statuses.some((s) => s.startsWith('$(sync~spin) hgo: restarting: type changed: main.counter, and')));
     assert.equal(seen.status.color, 'statusBarItem.warningBackground');
     assert.ok(!running(pid));
     assert.notEqual(pidOf(w), pid);
     pid = pidOf(w);
     w.save({ greeting: '"four"', field: 'more int' });
     await w.status(/patched/);
-    assert.match(seen.status.tooltip, /type changed: main\.counter$/);
+    assert.match(seen.status.tooltip, /type changed: main\.counter, and/);
     assert.deepEqual(seen.messages, []); // no pop-ups
   });
 
