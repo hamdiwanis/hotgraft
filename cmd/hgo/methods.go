@@ -21,9 +21,16 @@ import (
 // methods make the type implement an interface, the old ones did, or something
 // looks them up by name. Then the program has to restart, maybe only at a
 // later save that brings the interface.
+//
+// A template is the exception: the agent can answer what it asks, for the
+// methods in lookups.
 type methodSets struct {
 	types   map[string]methodSet     // by the type's name ("*main.T")
 	dynamic map[string]*diff.Dynamic // by file, of archives in the build cache
+	lookups map[string]proto.Lookups // what the agent knows of each type
+	changed map[string]proto.Lookups // what the save that check looked at changes of that
+	sent    map[string]bool          // the types whose methods the save changes, whose descriptors it has
+	has     map[string][]string      // the methods in the process's descriptors, as of that check
 }
 
 // methodSet is the method set of a type.
@@ -37,9 +44,12 @@ type methodSet struct {
 
 // with returns the method sets with those that edits change. m stays as it is.
 func (m methodSets) with(edits []edit) methodSets {
-	m.types = maps.Clone(m.types)
+	m.types, m.sent = maps.Clone(m.types), map[string]bool{}
 	for _, e := range edits {
 		m.add(e.d.Methods)
+		for typ := range e.d.Methods {
+			m.sent[typ] = true
+		}
 	}
 	return m
 }
@@ -71,6 +81,7 @@ type known struct {
 	own        map[string]string // the program's own, as they are now
 	linked     func(pkg string) bool
 	all        bool             // these are all packages of the program
+	answers    bool             // the agent can answer what templates ask
 	interrupts <-chan os.Signal // as in session
 }
 
@@ -91,25 +102,40 @@ func (k known) find(symbols []string) (map[string][]string, error) {
 // check returns a restartError if the program would do something differently
 // with the method sets of the newest code.
 func (m *methodSets) check(k known) error {
+	lookups := map[string]proto.Lookups{}
+	defer func() { m.change(lookups) }()
 	if len(m.types) == 0 {
 		return nil
 	}
 	var symbols []string
 	for typ := range m.types {
-		symbols = append(symbols, "type:"+typ)
+		symbols = append(symbols, "type:"+typ, "type:*"+typ)
 	}
 	found, err := k.find(symbols)
 	if err != nil {
 		return err
 	}
 	m.came(found)
+	m.has = map[string][]string{}
 	code := sync.OnceValues(func() (*dynamicCode, error) { return m.read(k) })
 	why := map[string]string{} // by type
 	for symbol, has := range found {
 		typ := strings.TrimPrefix(symbol, "type:")
-		w, err := m.types[typ].stale(typ, has, code)
+		s, ok := m.types[typ]
+		if !ok {
+			continue // only asked for the pointer
+		}
+		m.has[typ] = has
+		w, l, err := s.stale(typ, has, code)
 		if err != nil {
 			return err
+		}
+		if w == "" && len(l.New)+len(l.Gone) > 0 {
+			_, pointer := found["type:*"+typ]
+			if !m.answers(typ, l, pointer || strings.HasPrefix(typ, "*")) {
+				w = unanswered(typ, l)
+			}
+			lookups[typ] = l
 		}
 		if w != "" {
 			why[typ] = w
@@ -119,6 +145,51 @@ func (m *methodSets) check(k known) error {
 		return needsRestart(perType(why)...)
 	}
 	return nil
+}
+
+// answers reports whether the agent can answer a template that looks for the
+// methods in l. pointer is whether the process has the type of pointers to typ,
+// or typ is that of pointers.
+func (m *methodSets) answers(typ string, l proto.Lookups, pointer bool) bool {
+	switch {
+	case strings.Contains(typ, "·"):
+		return false // declared in a function: another compilation can give the name to another type
+	case !pointer:
+		// Only an unnamed type can be there without it. If reflect makes it,
+		// then without methods, and a template asks a pointer where it can.
+		return false
+	case len(l.New) == 0:
+		return true
+	}
+	// New methods have to be in the save, or the agent has them already. They
+	// are not if nothing could look for them when they came.
+	return m.sent[typ] || slices.Equal(l.New, m.lookups[typ].New)
+}
+
+// unanswered is the reason to restart if it can't.
+func unanswered(typ string, l proto.Lookups) string {
+	what := "lost the method"
+	if len(l.New) > 0 {
+		what, l.Gone = "has a new method", l.New
+	}
+	return fmt.Sprintf("method set changed: %s %s %s, and %s looks up methods by name", shortType(typ), what, l.Gone[0], build.SymbolPackage(evalField))
+}
+
+// change sets m.lookups, and m.changed to what is not in there yet or can be
+// another function or type of the same name.
+func (m *methodSets) change(lookups map[string]proto.Lookups) {
+	m.changed = map[string]proto.Lookups{}
+	for typ, l := range lookups {
+		if old := m.lookups[typ]; m.sent[typ] || !slices.Equal(l.New, old.New) || !slices.Equal(l.Gone, old.Gone) {
+			m.changed[typ] = l
+		}
+	}
+	for typ := range m.lookups {
+		if _, ok := lookups[typ]; !ok {
+			m.changed[typ] = proto.Lookups{}
+		}
+	}
+	m.lookups = lookups
 }
 
 // came forgets what the types were like that are not in found: the process does
@@ -133,8 +204,10 @@ func (m *methodSets) came(found map[string][]string) {
 }
 
 // stale tells why the descriptor that the process has for the type does not do
-// with the newest code, if so. has are the methods in it.
-func (s methodSet) stale(typ string, has []string, read func() (*dynamicCode, error)) (string, error) {
+// with the newest code, if so. has are the methods in it. If only templates look
+// for methods by name, it returns what the agent has to answer them.
+func (s methodSet) stale(typ string, has []string, read func() (*dynamicCode, error)) (string, proto.Lookups, error) {
+	var l proto.Lookups
 	was, gained, lost := diff.Methods{}, diff.Methods{}, diff.Methods{}
 	moved, retyped := map[string]bool{}, map[string]bool{}
 	for _, name := range has {
@@ -158,11 +231,11 @@ func (s methodSet) stale(typ string, has []string, read func() (*dynamicCode, er
 		}
 	}
 	if len(gained)+len(lost)+len(moved)+len(retyped) == 0 {
-		return "", nil
+		return "", l, nil
 	}
 	code, err := read()
 	if err != nil {
-		return "", err
+		return "", l, err
 	}
 	w := code.implements(was, s.Now)
 	if w == "" {
@@ -172,15 +245,29 @@ func (s methodSet) stale(typ string, has []string, read func() (*dynamicCode, er
 		w = code.lookedUp("lost the method", lost)
 	}
 	if w != "" {
-		return "method set changed: " + shortType(typ) + " " + w, nil
+		return "method set changed: " + shortType(typ) + " " + w, l, nil
 	}
 	if f, w := code.reaches(typ, typeMethods{moved, s.Had}); w != "" {
-		return "promoted method changed: " + shortName(f) + ", " + w, nil
+		return "promoted method changed: " + shortName(f) + ", " + w, l, nil
 	}
 	if f, w := code.reaches(typ, typeMethods{retyped, s.Had}); w != "" {
-		return signatureChanged(f, w), nil
+		return signatureChanged(f, w), l, nil
 	}
-	return "", nil
+	if code.templates {
+		for name := range s.Now {
+			if _, new := gained[name]; diff.Exported(name) && (new || moved[name] || retyped[name]) {
+				l.New = append(l.New, name)
+			}
+		}
+		for name := range lost {
+			if diff.Exported(name) {
+				l.Gone = append(l.Gone, name)
+			}
+		}
+		slices.Sort(l.New)
+		slices.Sort(l.Gone)
+	}
+	return "", l, nil
 }
 
 // noPointer makes *main.T and main.(*T).F the same as main.T and main.T.F.
@@ -202,6 +289,7 @@ func perType(why map[string]string) (all []string) {
 type dynamicCode struct {
 	interfaces map[string]diff.Methods
 	byName     []string            // functions that look up methods by any name
+	templates  bool                // text/template does too, and the agent answers it
 	named      []string            // the methods looked up by a fixed name
 	refers     map[string][]string // what packages name without importing it, with these
 	all        bool                // as in known
@@ -243,6 +331,19 @@ func (c *dynamicCode) lookedUp(what string, methods diff.Methods) string {
 		}
 	}
 	return ""
+}
+
+// asked returns the methods of typ, of those in names, that a template can ask
+// for and get an old version of: the process has it in the descriptor, or the
+// source has the method, and the agent does not know better.
+func (m *methodSets) asked(typ string, names map[string]bool) []string {
+	l := m.lookups[typ]
+	has, known := m.has[typ]
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(names)), func(name string) bool {
+		_, now := m.types[typ].Now[name]
+		return !diff.Exported(name) || slices.Contains(l.New, name) || slices.Contains(l.Gone, name) ||
+			known && !now && !slices.Contains(has, name)
+	})
 }
 
 // interfaces lists at most three interfaces, those with the best names first.
@@ -321,12 +422,17 @@ func (m *methodSets) read(k known) (*dynamicCode, error) {
 	if m.dynamic == nil {
 		m.dynamic = map[string]*diff.Dynamic{}
 	}
-	c := &dynamicCode{interfaces: map[string]diff.Methods{}, refers: map[string][]string{}, all: k.all}
-	var linked []string
+	var all []*diff.Dynamic
 	for _, f := range files {
 		if f.err != nil {
 			return nil, f.err
 		}
+		all = append(all, f.d)
+	}
+	ways := diff.LookupsIn(all)
+	c := &dynamicCode{interfaces: map[string]diff.Methods{}, refers: map[string][]string{}, all: k.all}
+	var linked []string
+	for _, f := range files {
 		if !f.own {
 			m.dynamic[f.path] = f.d // its path has a hash of the contents
 		}
@@ -335,12 +441,15 @@ func (m *methodSets) read(k known) (*dynamicCode, error) {
 		for _, name := range f.d.Refers {
 			c.refers[name] = append(c.refers[name], f.pkg)
 		}
-		if f.own || !k.linked(f.pkg) {
-			c.byName = append(c.byName, f.d.ByName...)
+		if byName := slices.Concat(f.d.ByName, ways.Lists[f.d]); f.own || !k.linked(f.pkg) {
+			c.byName = append(c.byName, byName...)
 		} else if f.pkg != "reflect" && !strings.HasPrefix(f.pkg, loaderPkg) {
-			linked = append(linked, f.d.ByName...)
+			linked = append(linked, byName...)
 		}
 	}
+	answered := func(f string) bool { return k.answers && f == evalField && ways.ByValue[f] }
+	c.templates = slices.ContainsFunc(c.byName, answered)
+	c.byName = slices.DeleteFunc(c.byName, answered)
 	if len(c.byName) == 0 && len(linked) > 0 {
 		// A package can be there without the function: the linker leaves out
 		// what nothing calls.
@@ -349,10 +458,23 @@ func (m *methodSets) read(k known) (*dynamicCode, error) {
 			return nil, err
 		}
 		c.byName = slices.Collect(maps.Keys(found))
+		c.templates = c.templates || slices.ContainsFunc(c.byName, answered)
+		c.byName = slices.DeleteFunc(c.byName, answered)
 	}
 	slices.Sort(c.byName)
 	return c, nil
 }
+
+// evalField is the function of text/template, and so of html/template, that
+// looks a method up. It asks reflect.Value.MethodByName each time a template is
+// executed, and the agent answers that in place of reflect (agent/lookups.go).
+//
+// For other functions that do the same the answer may come too late. GORM asks
+// each model once for its hooks (BeforeSave) and remembers which ones it has, so
+// it would never call a new one. Nobody can tell that from outside, so a list of
+// one has to do. reflect.Type.Method and the like, as in net/rpc and testify's
+// suites, number a type's methods, which the agent leaves alone.
+const evalField = "text/template.(*state).evalField"
 
 // loaderPkg starts the paths of the packages that load patches. They look at
 // the methods of types too, but call none.

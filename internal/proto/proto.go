@@ -62,6 +62,11 @@ type Request struct {
 	// CanEmbed asks whether the program can take Embeds. Such a request patches
 	// nothing.
 	CanEmbed bool `json:"can_embed,omitempty"`
+	// Methods are the types of the program of which the exported methods are not
+	// those that it was linked with, by name ("*main.T"), if that changes: with
+	// all methods that reflect.Value.MethodByName has to find, or must not
+	// find. hgo patch never sets it, since an older agent would take no notice.
+	Methods map[string]Lookups `json:"methods,omitempty"`
 	// Inits set the new variables whose initial value has to be computed. The
 	// agent calls them in this order, once, before the new code takes effect.
 	Inits []Init `json:"inits,omitempty"`
@@ -197,6 +202,12 @@ type Layouts struct {
 	Generics []string `json:"generics,omitempty"`
 	// Early are the packages, by symbol prefix, whose init can make a value.
 	Early []string `json:"early,omitempty"`
+}
+
+// Lookups are the methods of a type that differ from those in its descriptor.
+type Lookups struct {
+	New  []string `json:"new,omitempty"`  // those to find as they are in the packages of the patch
+	Gone []string `json:"gone,omitempty"` // those not to find, since the source has them no more
 }
 
 // LayoutEnv is the variable that tells the agent to be ready for Layouts.

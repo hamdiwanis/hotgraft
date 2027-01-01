@@ -149,7 +149,7 @@ func TestMethodSets(t *testing.T) {
 	}
 	s = startOne(t, prog(imports, "show()", show("{{.N}}")))
 	step(t, s, "helper no template can use", prog(imports, "show(), p.(*T).half()", half+show("{{.N}}")), Patched, "3 <nil> 1")
-	step(t, s, "method for a template", prog(imports, "show()", half+total+show("{{.Total}}")), Restart, "9 <nil>")
+	step(t, s, "method for a template", prog(imports, "show()", half+total+show("{{.Total}}")), Patched, "9 <nil>")
 }
 
 // TestValueMethods is TestMethodSets for methods with a value receiver. They are

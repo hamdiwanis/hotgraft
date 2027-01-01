@@ -240,8 +240,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	loaded, away := renumber(closures)
+	var next *lookups // newest as it is with the patch, if that changes it
 	live := func() proto.Response {
 		loadedFuncs, moved, dropped = loaded, away, gone
+		if next != nil {
+			newest.Store(next)
+			step("methods looked up by name: %d type(s) changed", len(req.Methods))
+		}
 		if f := left(callers); f != "" {
 			return stays(f)
 		}
@@ -285,6 +290,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	// noCode ends a patch that has no code to load.
 	noCode := func() proto.Response {
+		if len(req.Methods) > 0 {
+			if next, err = nextLookups(req.Methods, nil); err != nil {
+				resp = fail(err)
+				resp.NeedsRestart = true
+				return resp
+			}
+		}
 		if len(embeds) == 0 {
 			return live()
 		}
@@ -327,7 +339,19 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
-	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 {
+	methods := lookupsOf(req.Methods)
+	if len(req.Methods) > 0 {
+		if err := hook(); errors.Is(err, trampoline.ErrBreakpoint) {
+			resp = fail(err)
+			resp.Breakpoints = []string{"reflect.Value.MethodByName"}
+			return resp
+		} else if err != nil {
+			resp = fail(err)
+			resp.NeedsRestart = true
+			return resp
+		}
+	}
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 && len(methods) == 0 {
 		return noCode()
 	}
 
@@ -339,7 +363,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			step("%d functions are not in the program", n-len(funcs))
 		}
 	}
-	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 {
+	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 && len(methods) == 0 {
 		return noCode()
 	}
 
@@ -378,7 +402,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 
-	load := append(slices.Clone(funcs), types.load()...)
+	load := slices.Concat(funcs, types.load(), methods)
 	for _, v := range values {
 		load = append(load, goloader.ValueOf(v.name))
 	}
@@ -583,6 +607,14 @@ func Apply(req proto.Request) (resp proto.Response) {
 	leave := maps.Clone(out)
 	if len(sets) > 0 {
 		maps.Copy(leave, callers)
+	}
+	if len(req.Methods) > 0 {
+		if next, err = nextLookups(req.Methods, mod); err != nil {
+			resp = fail(err)
+			resp.NeedsRestart = true
+			return resp
+		}
+		sets = append(sets, lookupsValue(&next))
 	}
 	var main []uintptr
 	if req.Main {

@@ -35,6 +35,10 @@ func (linker *Linker) addValue(name string) {
 		linker.addLayout(typ)
 		return
 	}
+	if m, ok := strings.CutPrefix(v, methodPrefix); ok {
+		linker.addMethod(m)
+		return
+	}
 	if s, ok := linker.ObjSymbolMap[v]; ok {
 		c := *s
 		c.Name = name

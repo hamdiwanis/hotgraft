@@ -8,6 +8,12 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - Files embedded with `//go:embed` can change in the running program, if it says that it can take them: `reload.OnEmbedChange` registers a function that makes again what the program made of them, such as parsed templates. Without one, such a save restarts the program, as before. `-live-embeds` does it for a program that serves its files as they are, without a change to its code. [More](https://hamdiwanis.github.io/hotgraft/guide/projects#embedded-files-without-a-restart)
 - The `patched` event of `-json` has the embedded files in `files`, and the `-on-patch` command gets them in `HOTGRAFT_FILES`.
 
+### Changed
+- An exported method that is new, removed or has another signature patches live in a program that looks methods up by name only in templates (`text/template`, `html/template`), and a template can use it right away. It restarted the program, with `... and text/template looks up methods by name`. Programs in which other code looks for methods, such as GORM, `net/rpc` or testify's suites, still restart. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#methods-for-templates)
+
+### Fixed
+- A new exported method was not seen by code that goes through the methods of a type with `reflect.Type.Methods` or `reflect.Value.Methods` (Go 1.26), or that looks methods up by name in a generic function. The program restarts now.
+
 ## v0.8.1 — 2027-01-01
 
 ### Fixed

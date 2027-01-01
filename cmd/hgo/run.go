@@ -298,7 +298,7 @@ func (r *runner) patch(dirs []string) {
 		edits, err = r.compile(w)
 		if err == nil {
 			methods = r.methods.with(edits)
-			k := known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: w.objects, linked: r.builder.Linked, all: true, interrupts: r.sigs}
+			k := known{pid: r.app.cmd.Process.Pid, instance: r.app.instance, archives: r.builder.Archives(), own: w.objects, linked: r.builder.Linked, all: true, answers: true, interrupts: r.sigs}
 			if err = methods.check(k); err == nil {
 				err = r.signatures.check(w.replaced, &methods, k, edits)
 			}
@@ -360,7 +360,7 @@ func (r *runner) patch(dirs []string) {
 	var at []proto.Frame
 	files := r.embedFiles(edits)
 	if err == nil {
-		if patched, vars, at, err = apply(edits, r.affected(edits), w.left, w.layouts); err != nil {
+		if patched, vars, at, err = apply(edits, r.affected(edits), w.left, w.layouts, methods.changed); err != nil {
 			err = &refusedError{err}
 		}
 	}

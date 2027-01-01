@@ -146,6 +146,13 @@ func (codeModule *CodeModule) Layout(name string) uintptr {
 	return (*link.CodeModule)(codeModule).Layout(name)
 }
 
+// MethodOf and Method are hotgraft additions; see link/lookup.go.
+func MethodOf(typ, name string) string { return link.MethodOf(typ, name) }
+
+func (codeModule *CodeModule) Method(typ, name string) (reflect.Type, uintptr, bool) {
+	return (*link.CodeModule)(codeModule).Method(typ, name)
+}
+
 func OwnTypes() []reflect.Type { return append(link.OwnTypes(), reflect.TypeFor[CodeModule]()) }
 
 func NewLayout(old, new uintptr) ([]uintptr, bool) { return link.NewLayout(old, new) }

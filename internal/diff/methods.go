@@ -3,6 +3,7 @@ package diff
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -219,6 +220,71 @@ type Dynamic struct {
 	ByName     []string           // its functions that look methods up by any name
 	Named      []string           // the methods it looks up by a fixed name
 	Refers     []string           // what it names in packages it does not import (go:linkname)
+
+	o      *obj.Dynamic
+	places map[int]string // if this is the reflect package: which method is where in the descriptor of its Type
+}
+
+// Lookups are the ways in which functions find methods that take all packages
+// of a program to tell apart.
+type Lookups struct {
+	// ByValue are the functions that look methods up with
+	// reflect.Value.MethodByName, and in no other way.
+	ByValue map[string]bool
+	// Lists are the functions of each package that range over the methods of a
+	// type (reflect.Type.Methods), which the compiler does not mark.
+	Lists map[*Dynamic][]string
+}
+
+// LookupsIn finds them.
+func LookupsIn(pkgs []*Dynamic) Lookups {
+	places := map[int]string{}
+	wrappers := map[string]bool{}
+	for _, d := range pkgs {
+		maps.Copy(places, d.places)
+		for _, f := range d.o.Wrappers {
+			wrappers[f] = true
+		}
+	}
+	l := Lookups{ByValue: map[string]bool{}, Lists: map[*Dynamic][]string{}}
+	for _, d := range pkgs {
+		for f, uses := range d.o.ByValue {
+			l.ByValue[f] = !slices.ContainsFunc(uses, func(at int) bool {
+				name, ok := places[at]
+				return !ok || strings.HasPrefix(name, "Method")
+			})
+		}
+	}
+	// calls returns what a package has that calls one of reflect's two, or one
+	// of these wrappers. A wrapper alone does nothing: it is there for types
+	// that embed one of reflect's.
+	calls := func(d *Dynamic, wrappers map[string]bool) []string {
+		var all []string
+		for at, funcs := range d.o.OfType {
+			if places[at] == "Methods" {
+				all = append(all, funcs...)
+			}
+		}
+		for f, funcs := range d.o.Lists {
+			if f == "reflect.Value.Methods" || wrappers[f] {
+				all = append(all, funcs...)
+			}
+		}
+		slices.Sort(all)
+		return slices.Compact(all)
+	}
+	lists := map[string]bool{}
+	for _, d := range pkgs {
+		for _, f := range calls(d, nil) {
+			lists[f] = wrappers[f]
+		}
+	}
+	for _, d := range pkgs {
+		if all := slices.DeleteFunc(calls(d, lists), func(f string) bool { return wrappers[f] }); len(all) > 0 {
+			l.Lists[d] = all
+		}
+	}
+	return l
 }
 
 // ReadDynamic reads that from the package's object or archive.
@@ -227,11 +293,20 @@ func ReadDynamic(file string) (*Dynamic, error) {
 	if err != nil {
 		return nil, fmt.Errorf("diff: read %s: %w", file, err)
 	}
-	d := &Dynamic{Interfaces: map[string]Methods{}, ByName: o.ByName, Named: o.Named, Refers: o.Refers}
+	d := &Dynamic{Interfaces: map[string]Methods{}, ByName: o.ByName, Named: o.Named, Refers: o.Refers, o: o}
 	for name, s := range o.Interfaces {
 		if m := methods(s, o.Names); len(m) > 0 {
 			d.Interfaces[strings.TrimPrefix(name, "type:")] = m
 		}
 	}
+	if s := o.Interfaces["type:reflect.Type"]; s != nil {
+		d.places = map[int]string{}
+		for _, r := range s.Reloc {
+			if n := o.Names[r.SymName]; n != nil && r.Offset > interfaceMethods {
+				d.places[r.Offset] = methodName(n, "reflect")
+			}
+		}
+	}
+	o.Interfaces, o.Names = nil, nil // they hold on to the whole object
 	return d, nil
 }

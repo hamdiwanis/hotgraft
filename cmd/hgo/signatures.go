@@ -147,6 +147,8 @@ func (s *signatures) check(r *diff.Replaced, sets *methodSets, k known, edits []
 		m.addTypes(sets.types[typ].Had)
 		if f, w := code.reaches(typ, m); w != "" {
 			reached[typ] = signatureChanged(f, w)
+		} else if names := sets.asked(typ, m.replaced); code.templates && len(names) > 0 {
+			reached[typ] = signatureChanged(diff.MethodSymbol(typ, names[0]), "and "+build.SymbolPackage(evalField)+" looks up methods by name")
 		}
 	}
 	why = append(why, perType(reached)...)
@@ -232,6 +234,14 @@ func replace(edits []edit, req *proto.Request) {
 	}
 	for _, e := range edits {
 		maps.Copy(req.Leave, e.d.Leave)
+	}
+	// A template that is about to call the old version has found it already.
+	for typ, m := range r.Methods {
+		for name := range m.Names {
+			if _, ok := req.Methods[typ]; ok && diff.Exported(name) {
+				req.Leave[evalField] = diff.MethodSymbol(typ, name)
+			}
+		}
 	}
 }
 

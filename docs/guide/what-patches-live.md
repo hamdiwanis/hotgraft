@@ -210,10 +210,22 @@ The compiler names closures by their position in the function. hgo matches them 
 Code that calls a new method directly finds it. Code that asks a value for its methods while the program runs doesn't: a type assertion like `v.(fmt.Stringer)`, and with it `fmt`, `encoding/json`, `errors` and `net/http`, looks in a table that the program was built with. So hgo compares the methods in that table with those of the new code and restarts if the difference could be noticed:
 
 - The type now implements an interface that any package of the program knows, or no longer does. hgo names it: `method set changed: *store.Item now implements fmt.Stringer`. It can be one that a later save adds.
-- An exported method is new or gone, and the program has code that looks methods up by name: `text/template`, `html/template`, `net/rpc` or a use of `reflect`. In such a program a new helper method stays live if it is unexported.
+- An exported method is new or gone, and the program has code that looks methods up by name or goes through all of them: `net/rpc`, GORM, testify's suites or another use of `reflect`. In such a program a new helper method stays live if it is unexported. Templates are no problem, see below.
 - With Go 1.28, a type gets a method of its own in place of one from an embedded field, or loses it, and either of the two above can find it: `promoted method changed: store.(*Item).Close, which is a method of io.Closer`. Before Go 1.28 that patches live.
 
 A method that none of this applies to is live, and so is any method of a type whose values never get into an interface. It makes no difference whether the receiver is a pointer.
+
+### Methods for templates
+
+A new method can be used in a template right away. `text/template` and `html/template` look for a method each time a template runs, and hgo answers that from the newest code:
+
+```go
+func (c *Cart) Total() int { ... }   // new: {{.Total}} works, without a restart
+```
+
+The same goes for a method that is removed, which a template no longer finds, and for one that gets another signature or comes from an embedded field. The type can be declared anywhere but inside a function.
+
+This is only for these two packages. Others may look at a type once and remember what they found: GORM asks a model for its hooks (`BeforeSave`) at the first use and would never call one that came later. hgo can't tell that from the outside, so in a program with such code an exported method that is new or gone restarts, for templates too. The reason names the package: `method set changed: *store.Item has a new method Total, and gorm.io/gorm/schema looks up methods by name`.
 
 ## Signatures
 
@@ -229,7 +241,7 @@ Code compiled against one signature can't call a body built for another. So this
 - The function is used as a value: `http.HandleFunc("/", handle)`, `hooks["x"] = f`, a method value like `s.handle`. The value still points to the old function. It is enough that an earlier version of the code did this since the program started.
 - A function that calls it doesn't return: `main`, or a goroutine with a loop. hgo waits half a second for the callers to return. A loop that calls it through another function is no problem.
 - `init` or the initial value of a global calls it. That only runs at startup.
-- It is a method that belongs to an interface which any package of the program knows (`Close() error` and `io.Closer`), or an exported one in a program that looks methods up by name, as templates do.
+- It is a method that belongs to an interface which any package of the program knows (`Close() error` and `io.Closer`), or an exported one in a program that looks methods up by name, unless [only templates do](#methods-for-templates).
 - It is a method whose receiver was a pointer and no longer is, or the reverse.
 - It is a generic function, or a method of a generic type.
 - It made closures that exist, and the new ones [capture something else](#closures).
