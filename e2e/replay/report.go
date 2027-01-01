@@ -53,7 +53,7 @@ func summarize(files []string) error {
 }
 
 func table(rs []record) {
-	fmt.Printf("\n%-34s %8s | %-31s | %s\n", "", "", "patched, restarted, unchanged", "with -struct-fields")
+	fmt.Printf("\n%-34s %8s | %-31s | %s\n", "", "", "patched, restarted, unchanged", "with -live-embeds")
 	by := map[string][]record{}
 	for _, r := range rs {
 		k := r.Project
@@ -78,12 +78,12 @@ func table(rs []record) {
 	}
 	modules := filter(rs, func(r record) bool { return r.Kind == "modules" })
 	bad := filter(rs, func(r record) bool {
-		return r.Kind != "modules" && (r.Plain.What == failed || r.Plain.What == problem)
+		return r.Kind != "modules" && (r.Default.What == failed || r.Default.What == problem)
 	})
 	fmt.Printf("\nnot counted: %d commits that change go.mod, %d that hgo or the project could not run\n", len(modules), len(bad))
 
-	for i, name := range []string{"without -struct-fields", "with -struct-fields"} {
-		get := func(r record) outcome { return []outcome{r.Plain, r.Structs}[i] }
+	for i, name := range []string{"without -live-embeds", "with -live-embeds"} {
+		get := func(r record) outcome { return []outcome{r.Default, r.Embeds}[i] }
 		var ms, slow []float64
 		var visible, wrong, told, excused, n, ran int
 		why, only := map[string]int{}, map[string]int{}
@@ -148,7 +148,7 @@ func filter(rs []record, f func(record) bool) []record {
 func judged(rs []record) []record {
 	ok := []string{patched, restarted, unchanged}
 	return filter(rs, func(r record) bool {
-		return slices.Contains(ok, r.Plain.What) && slices.Contains(ok, r.Structs.What)
+		return slices.Contains(ok, r.Default.What) && slices.Contains(ok, r.Embeds.What)
 	})
 }
 
@@ -164,7 +164,7 @@ func line(name string, rs []record) {
 		}
 		return fmt.Sprintf("%4d %3d%% %4d %3d%% %4d", k[patched], 100*k[patched]/len(rs), k[restarted], 100*k[restarted]/len(rs), k[unchanged])
 	}
-	fmt.Printf("%-34s %8d | %-31s | %s\n", name, len(rs), col(func(r record) outcome { return r.Plain }), col(func(r record) outcome { return r.Structs }))
+	fmt.Printf("%-34s %8d | %-31s | %s\n", name, len(rs), col(func(r record) outcome { return r.Default }), col(func(r record) outcome { return r.Embeds }))
 }
 
 func median(x []float64) float64 {

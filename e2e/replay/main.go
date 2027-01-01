@@ -9,7 +9,7 @@
 //	go run ./e2e/replay -run '^gatus$' -n 40     # the last 40 commits that change the program
 //	go run ./e2e/replay -report out/*.jsonl      # the numbers
 //
-// Every project runs twice at the same time, without and with -struct-fields.
+// Every project runs twice at the same time, without and with -live-embeds.
 // A patched program has to do what a new start of the same commit does:
 //
 //	serve: it gets the same requests as a program that go build made.
@@ -44,8 +44,8 @@ type record struct {
 	Subject string
 	Kind    string // what changed: code, embed, both, modules
 	Lines   int    // added and removed, in the files of the program
-	Plain   outcome
-	Structs outcome // with -struct-fields
+	Default outcome
+	Embeds  outcome // with -live-embeds
 }
 
 // What hgo did with a commit.
@@ -166,7 +166,7 @@ type walk struct {
 	project
 	mode string
 	hgo  string
-	dir  string // repo, plain, structs and fresh are checkouts in it
+	dir  string // repo, default, embeds and fresh are checkouts in it
 	port int
 }
 
@@ -203,19 +203,19 @@ func (w *walk) to(file string, n int) error {
 			// Every program has to start again for other modules.
 			s.stop()
 			if err := s.start(st.commit); err != nil {
-				r.Plain = outcome{What: failed, Reasons: []string{err.Error()}}
+				r.Default = outcome{What: failed, Reasons: []string{err.Error()}}
 			}
-		} else if r.Plain, r.Structs, err = w.save(s, steps[i].commit, st.commit); err != nil {
-			r.Plain = outcome{What: problem, Reasons: []string{err.Error()}}
+		} else if r.Default, r.Embeds, err = w.save(s, steps[i].commit, st.commit); err != nil {
+			r.Default = outcome{What: problem, Reasons: []string{err.Error()}}
 			if err == errNotRunning {
-				r.Plain.What = failed
+				r.Default.What = failed
 			}
 			s.stop()
 			if err := s.start(st.commit); err != nil {
-				r.Plain = outcome{What: failed, Reasons: []string{err.Error()}}
+				r.Default = outcome{What: failed, Reasons: []string{err.Error()}}
 			}
 		}
-		if len(r.Plain.Wrong)+len(r.Structs.Wrong) > 0 {
+		if len(r.Default.Wrong)+len(r.Embeds.Wrong) > 0 {
 			// What is wrong now would be after the next commits too.
 			if err := s.start(st.commit); err != nil {
 				return err
@@ -229,8 +229,8 @@ func (w *walk) to(file string, n int) error {
 		if err := out.Flush(); err != nil {
 			return err
 		}
-		fmt.Printf("%s %s %-7s %-9s %-9s %5.1fs %.60s\n", w.name, st.commit[:9], st.kind, r.Plain.What, r.Structs.What, time.Since(began).Seconds(), st.subject)
-		for _, o := range []outcome{r.Plain, r.Structs} {
+		fmt.Printf("%s %s %-7s %-9s %-9s %5.1fs %.60s\n", w.name, st.commit[:9], st.kind, r.Default.What, r.Embeds.What, time.Since(began).Seconds(), st.subject)
+		for _, o := range []outcome{r.Default, r.Embeds} {
 			for _, x := range o.Wrong {
 				fmt.Printf("  WRONG %s\n", strings.ReplaceAll(x, "\n", "\n  "))
 			}
@@ -244,15 +244,15 @@ func (w *walk) to(file string, n int) error {
 
 // save brings a commit to the program, which starts again at the one before if
 // it had ended since.
-func (w *walk) save(s subject, before, commit string) (plain, structs outcome, err error) {
-	plain, structs, err = s.save(commit)
+func (w *walk) save(s subject, before, commit string) (usual, embeds outcome, err error) {
+	usual, embeds, err = s.save(commit)
 	if errors.Is(err, errEnded) {
 		if err := s.start(before); err != nil {
-			return plain, structs, err
+			return usual, embeds, err
 		}
 		return s.save(commit)
 	}
-	return plain, structs, err
+	return usual, embeds, err
 }
 
 var (
@@ -263,11 +263,11 @@ var (
 	errEnded = errors.New("the test program had ended")
 )
 
-// subject is the program in its two versions, without and with -struct-fields.
+// subject is the program in its two versions, without and with -live-embeds.
 type subject interface {
 	// start runs both as they were at commit.
 	start(commit string) error
 	// save brings commit to both. An error says that they have to start anew.
-	save(commit string) (plain, structs outcome, err error)
+	save(commit string) (usual, embeds outcome, err error)
 	stop()
 }

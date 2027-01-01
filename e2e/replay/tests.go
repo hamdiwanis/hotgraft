@@ -32,8 +32,8 @@ type tester struct {
 
 func newTests(w *walk) *tests {
 	return &tests{w, [2]*tester{
-		{walk: w, checkout: "plain", flags: []string{"-struct-fields=false"}},
-		{walk: w, checkout: "structs"},
+		{walk: w, checkout: "default"},
+		{walk: w, checkout: "embeds", flags: []string{"-live-embeds"}},
 	}}
 }
 
@@ -136,10 +136,10 @@ func (p *process) run() (results, error) {
 	}
 }
 
-func (s *tests) save(commit string) (plain, structs outcome, err error) {
+func (s *tests) save(commit string) (usual, embeds outcome, err error) {
 	for _, x := range s.two {
 		if x.hgo == nil {
-			return plain, structs, errNotRunning
+			return usual, embeds, errNotRunning
 		}
 	}
 	var out [2]outcome
