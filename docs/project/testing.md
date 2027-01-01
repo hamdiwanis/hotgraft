@@ -182,7 +182,7 @@ The projects are in `e2e/replay/projects.go`, each with the commit its history e
 
 ### Results
 
-On 2027-01-01, with v0.8.0 and the three fixes that came out of it, Go 1.27.5 and a busy machine with 4 cores: the last commits of 12 programs. "Live" is the share of the commits after which the program went on running, patched or because nothing in it changed. All others restarted it.
+On 2027-01-01, with v0.8.0 and the three fixes that came out of it, Go 1.27.5 and a busy machine with 4 cores: the last commits of 12 programs. "Live" is the share of the commits after which the program went on running, patched or because nothing in it changed. All others restarted it. In that version `-struct-fields` was off by default, and methods that only templates look up restarted. So by now hgo patches at least what the columns with it say.
 
 | | Servers: commits | live | with `-struct-fields` | Tests: commits | live | with `-struct-fields` |
 |---|---|---|---|---|---|---|
