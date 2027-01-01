@@ -5,4 +5,5 @@ What is planned for hotgraft and not started, most useful first. One file for ea
 | Task | |
 |---|---|
 | [Publish the VS Code extension on the Marketplace](vscode-marketplace.md) | Needs the maintainer's publisher account |
+| [Restart less often for what real projects change](fewer-restarts.md) | Embedded files first |
 | [Support the final Go 1.28](go-1.28.md) | When it is out, around February 2027 |

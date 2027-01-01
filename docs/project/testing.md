@@ -5,7 +5,7 @@ hotgraft is tested the way it's used: real programs, run under `hgo`, edited whi
 ## Running the tests
 
 ```sh
-go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/link ./internal/goloader/mmap ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest    # unit tests
+go test ./cmd/hgo ./internal/archives ./internal/build ./internal/debuginfo ./internal/diff ./internal/goloader/link ./internal/goloader/mmap ./internal/goloader/obj ./internal/onpatch ./internal/proto ./internal/release ./reload ./e2e/gotest ./e2e/replay    # unit tests
 go test -gcflags=all=-l "-ldflags=-checklinkname=0 -s=false" ./agent ./internal/heap ./internal/trampoline
 go test -timeout 60m -tags e2e -v ./e2e                                # end to end
 GO=go1.26.12 go test -timeout 60m -tags e2e -v ./e2e                   # with another toolchain
@@ -148,6 +148,73 @@ For a program that does something else than a fresh start, `gotest` prints what 
 A restart is right for some programs, and hgo refuses the flags that others need. They are in `e2e/gotest/expected.txt`, by the reason hgo gives. A program that restarts and isn't in the list is a failure: either something that used to patch no longer does, or the list needs it. One that is in the list and patches is only mentioned, so a change that makes more programs patch doesn't have to touch the list at once. Two programs under `skipped` aren't run in one of the two ways, because they depend on the addresses of variables.
 
 The programs aren't in every Go toolchain. The archives of [go.dev/dl](https://go.dev/dl) have them. The toolchains that the go command downloads by itself, for `GOTOOLCHAIN` or a `toolchain` line in `go.mod`, come without them. To test with one of those, give the folder from an archive of the same version: `-tests go1.28rc1/go/test`.
+
+## The history of real projects
+
+`e2e/replay` measures how often hgo patches what people really change, and whether the result is right. It starts a program as it was some commits ago, under hgo, and then saves one commit after the other, as if someone typed them. Everything happens twice at the same time: without and with `-struct-fields`.
+
+```sh
+go run ./e2e/replay -run '^gatus$' -n 40                  # the last 40 commits that change the program
+go run ./e2e/replay -run '^gatus$' -mode tests -n 20      # only its tests, with hgo test
+go run ./e2e/replay -dir /tmp/replay -run '^gatus$'       # keep everything there, also the records
+go run ./e2e/replay -report /tmp/replay/out/*.jsonl       # the numbers of all records
+```
+
+After each patch it compares the program with a new start of the same commit:
+
+- **Servers** get the same requests as the program that `go build` makes from that commit, and have to give the same answers.
+- **Tests** run with `hgo test`, and have to pass or fail as with `go test`. Many projects have tests that don't pass twice in one process, or whose names have the time or an address in them. So a result that differs only counts if it is not what the second round of `go test -count=2` gives.
+
+An answer that differs is printed with both versions, and it has to be looked into: it can be a mistake of hgo, a function that only runs at startup (hgo names those), or something that is never the same twice. Commits that change `go.mod` always restart and are left out of the numbers.
+
+The projects are in `e2e/replay/projects.go`, each with the commit its history ends at, so that two versions of hgo get the same saves. They are downloaded and run with your rights. This is no part of CI: it takes hours, and a restart is not a failure.
+
+### Results
+
+On 2027-01-01, with v0.8.0 and the three fixes that came out of it, Go 1.27.5 and a busy machine with 4 cores: the last commits of 12 programs. "Live" is the share of the commits after which the program went on running, patched or because nothing in it changed. All others restarted it.
+
+| | Servers: commits | live | with `-struct-fields` | Tests: commits | live | with `-struct-fields` |
+|---|---|---|---|---|---|---|
+| caddy | 30 | 70% | 70% | 75 | 61% | 64% |
+| dex | 30 | 63% | 73% | 66 | 64% | 74% |
+| gatus | 21 | 81% | 81% | 51 | 88% | 88% |
+| glance | 28 | 68% | 75% | 15 | 67% | 73% |
+| go-httpbin | 28 | 50% | 57% | 20 | 75% | 80% |
+| gotify | 20 | 50% | 55% | 41 | 46% | 63% |
+| memos | 29 | 79% | 79% | 50 | 74% | 76% |
+| nats-server | 12 | 83% | 92% | – |  |  |
+| ntfy | 25 | 44% | 52% | 38 | 39% | 45% |
+| opengist | 28 | 43% | 43% | 55 | 51% | 60% |
+| pocketbase | 23 | 43% | 43% | 30 | 43% | 43% |
+| soft-serve | 25 | 72% | 72% | 47 | 49% | 51% |
+| **All** | 299 | 62% | 65% | 488 | 60% | 66% |
+| With an embedded file | 45 | 0% | 0% | 38 | 0% | 0% |
+| Only code | 254 | 72% | 77% | 450 | 65% | 71% |
+| … up to 10 lines | 85 | 91% | 93% | 116 | 84% | 93% |
+| … 11 to 50 lines | 90 | 77% | 82% | 167 | 71% | 77% |
+| … 51 to 200 lines | 61 | 57% | 61% | 136 | 49% | 53% |
+| … more than 200 lines | 18 | 17% | 28% | 31 | 32% | 35% |
+
+- **Time.** A patch took 1.9 seconds for a server and 1.4 for tests, a restart 11.4 and 10.3 (medians, without the flag). These are whole commits, often with several packages, two programs at the same time, so only compare them with each other. Most of it is the Go compiler, which compiles a changed package whole. That shows with nats-server, which has 148,000 lines in one package: there a patch takes as long as a restart. On an idle machine a save took 8 to 9 seconds, 6 of them in the compiler and 0.4 for the patch itself.
+- **Wrong answers.** Without the flag, the patched servers got 3,894 requests, and one answer was not that of a new start: glance sets the height of an `iframe` when it reads its configuration, and that code had run already. hgo names functions that [only run at startup](../guide/what-patches-live.md#what-was-made-at-startup), but not this one, as it is called through an interface and could be called again. Of 59,566 test results none was wrong. In 27 of the 269 patches some tests could not be compared, since they don't run twice in one process without hgo either; most of them are in pocketbase's `core`.
+- **Not in the numbers:** 215 commits that change `go.mod`.
+
+What made hgo restart, by the number of commits. A commit can have several reasons, but hgo doesn't look at the code if an embedded file changed.
+
+| | Servers | with `-struct-fields` | Tests | with `-struct-fields` |
+|---|---|---|---|---|
+| `embedded file changed` | 45 | 45 | 37 | 37 |
+| `type changed` | 43 | 18 | 98 | 33 |
+| `initialization changed` | 14 | 19 | 33 | 45 |
+| `signature changed` | 14 | 8 | 18 | 4 |
+| `method set changed` | 4 | 6 | 14 | 17 |
+| `new global set by init` | 6 | 6 | 10 | 12 |
+| `runs only once` | 0 | 0 | 10 | 15 |
+| `initial value changed` | 3 | 4 | 4 | 5 |
+| `global changed type` | 3 | 4 | 5 | 8 |
+| **Commits that restarted** | 115 | 104 | 195 | 168 |
+
+An embedded file is the most frequent reason for servers: a template, a script or style that the program serves, a translation or an API description. What could be done about these reasons is in the [backlog](https://github.com/hamdiwanis/hotgraft/blob/main/backlog/fewer-restarts.md).
 
 ## Continuous integration
 

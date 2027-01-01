@@ -1,0 +1,8 @@
+# Restart less often for what real projects change
+
+`e2e/replay` shows [why hgo restarts](../docs/project/testing.md#the-history-of-real-projects) with the commits of real projects. What would save the most restarts, in this order:
+
+- [ ] **Embedded files.** Every commit that changes one restarts, whatever else is in it. To load the new contents is the smaller part. But [most programs parse their templates once](../docs/guide/projects.md#embedded-files), when they start, and would go on with the old ones. Files that a program serves as they are, such as scripts, styles and API descriptions, would show at once. First decide how hgo knows which it is. The program could say so with a `reload.OnPatch` function that parses its templates again, or the user with a flag.
+- [ ] **`initialization changed`**, with `-struct-fields` the most frequent reason in code. Often a computed initial value changed: a regular expression, the default configuration, or a new error or metric in a group where another one changed too. hgo already computes the value of a [new variable](../docs/guide/what-patches-live.md#new-globals-with-a-computed-value), and replaces a [plain value](../docs/guide/what-patches-live.md#new-initial-values) that nothing has changed or used at startup. Under the same conditions it could compute a changed value again. An `init` function that registers something can't run twice, so that goes on restarting.
+- [ ] **`method set changed …, and text/template looks up methods by name`.** In a program that uses templates, every exported method that is new or gone restarts, also if no template ever gets a value of that type.
+- [ ] Measure again after each, with the same commits.
