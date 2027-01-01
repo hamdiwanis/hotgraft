@@ -64,6 +64,7 @@ type Init struct {
 type Again struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
+	Type string `json:"type,omitempty"` // the symbol of its type
 	// Error means that it is an error that errors.New or fmt.Errorf made. Others
 	// may compare with it, so it stays the same one, with another text.
 	Error bool `json:"error,omitempty"`

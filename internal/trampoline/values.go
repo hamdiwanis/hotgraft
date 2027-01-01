@@ -103,6 +103,13 @@ func findfunc(pc uintptr) funcInfo
 //go:linkname funcname runtime.funcname
 func funcname(f funcInfo) string
 
+// Setting returns where setting is. The address behind a variable, which is in
+// there, looks like a pointer to what comes next in memory.
+func Setting() [2]uintptr {
+	p := uintptr(unsafe.Pointer(&setting))
+	return [2]uintptr{p, p + unsafe.Sizeof(setting)}
+}
+
 // setting is what whenQuiet writes besides code, and what it needs to find out
 // if it can. Like scan, it is created up front.
 var setting struct {

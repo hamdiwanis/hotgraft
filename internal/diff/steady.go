@@ -65,6 +65,7 @@ const (
 	kept    = "other code has a copy of the old one"
 	partly  = "other code may have a part of the old one"
 	opaque  = "it can hold anything"
+	started = "a goroutine was started with the old one"
 )
 
 // steady looks at a variable and its type.
@@ -159,6 +160,9 @@ func (s *steady) named(name string, t types.Type) string {
 	}
 	if p, ok := t.Underlying().(*types.Pointer); ok && s.depth > 0 && s.made != nil && !s.made(p.Elem()) {
 		return ""
+	}
+	if !s.reads && s.has("%", name) {
+		return started
 	}
 	copied := s.has("@", name)
 	if !s.reads && s.bound(t, func(m string) bool { return s.has("^", name+"."+m) }) {
@@ -276,6 +280,12 @@ func (s *steady) methods(name string, t types.Type) string {
 			continue
 		}
 		_, byPointer := f.Signature().Recv().Type().Underlying().(*types.Pointer)
+		if _, in := declarer(f); isStruct && s.ours(n) && !in {
+			if s.changes(f) {
+				return mayHave
+			}
+			continue
+		}
 		if isStruct && s.ours(n) {
 			switch {
 			case s.reads:
@@ -295,6 +305,36 @@ func (s *steady) methods(name string, t types.Type) string {
 		return mayHave
 	}
 	return ""
+}
+
+// declarer returns the type that declares the method f, and whether it is a
+// struct. A struct also has the methods of what is embedded in it.
+func declarer(f *types.Func) (t types.Type, isStruct bool) {
+	t = f.Signature().Recv().Type()
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	_, isStruct = t.Underlying().(*types.Struct)
+	return t, isStruct || types.IsInterface(t)
+}
+
+// changes reports whether the method f of a map, a slice or the like may change
+// its receiver. Nothing that Pointers has tells.
+func (s *steady) changes(f *types.Func) bool {
+	t, _ := declarer(f)
+	_, byPointer := f.Signature().Recv().Type().Underlying().(*types.Pointer)
+	_, basic := t.Underlying().(*types.Basic)
+	_, isFunc := t.Underlying().(*types.Signature)
+	return byPointer || !basic && !isFunc
+}
+
+// embedded reports whether code may change an embedded field of type t by calling
+// one of its methods on the struct.
+func (s *steady) embedded(t types.Type) bool {
+	return slices.ContainsFunc(methodsOf(t), func(f *types.Func) bool {
+		_, isStruct := declarer(f)
+		return !isStruct && s.uses.has("!"+f.Name()) && s.changes(f)
+	})
 }
 
 // leaves reports whether the receiver of f may go somewhere that outlives the
@@ -393,7 +433,7 @@ func (s *steady) elem(name string, t types.Type, shared bool) string {
 		if !s.ours(n) {
 			return n.Obj().Pkg().Name() + "." + n.Obj().Name() + " may have state"
 		}
-		if shared && s.uses.has("*"+n.Obj().Name()) {
+		if shared && s.uses.assigned(n.Obj().Name()) {
 			return mayHave
 		}
 	}
@@ -414,10 +454,14 @@ func (s *steady) elem(name string, t types.Type, shared bool) string {
 		if f.Name() == "_" {
 			continue
 		}
-		if _, basic := f.Type().Underlying().(*types.Basic); basic && !shared {
+		if _, basic := f.Type().Underlying().(*types.Basic); basic && !shared && !f.Embedded() {
 			continue // of a copy, or Pointers has the variable
 		}
 		if shared && s.has("&", f.Name()) {
+			s.at = f.Name()
+			return mayHave
+		}
+		if f.Embedded() && s.embedded(f.Type()) {
 			s.at = f.Name()
 			return mayHave
 		}

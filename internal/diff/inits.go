@@ -274,7 +274,7 @@ func (in *Inits) list() error {
 			v = prefix + "." + v
 			p.Vars = append(p.Vars, v)
 			if in.again[v] {
-				p.Again = append(p.Again, proto.Again{Name: v, Size: n.syms[v].Size})
+				p.Again = append(p.Again, proto.Again{Name: v, Size: n.syms[v].Size, Type: n.syms[v].Type})
 			}
 		}
 		if err := n.closures(p.Func, p.Closures); err != nil {

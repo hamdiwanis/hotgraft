@@ -537,6 +537,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	var old olds
 	for _, a := range again {
 		v, err := placeAgain(a, mod)
 		if err != nil {
@@ -544,7 +545,15 @@ func Apply(req proto.Request) (resp proto.Response) {
 			resp.NeedsRestart = true
 			return resp
 		}
+		if !a.Error {
+			old.add(&v, a.Type, mod)
+		}
 		sets = append(sets, v)
+	}
+	if err := old.prepare(); err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
 	}
 	relaid, err := types.place(mod)
 	if err != nil {
@@ -564,10 +573,12 @@ func Apply(req proto.Request) (resp proto.Response) {
 		main = trampoline.MainStack(hostSyms["runtime.main"])
 	}
 	patches, err := types.redirect(func() ([]*trampoline.Patch, error) {
-		return trampoline.RedirectAllLeft(jumps, entries(leave), patience, sets...)
+		return old.redirect(func() ([]*trampoline.Patch, error) {
+			return trampoline.RedirectAllLeft(jumps, entries(leave), patience, sets...)
+		})
 	})
-	le := (*layoutError)(nil)
-	if errors.As(err, &le) {
+	le, oe := (*layoutError)(nil), (*oldError)(nil)
+	if errors.As(err, &le) || errors.As(err, &oe) {
 		maps.DeleteFunc(mod.Types, func(name string, _ uintptr) bool { return news.in(name) })
 		record(mod.Types)
 		resp = fail(err)
@@ -635,6 +646,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		tests.set(v.name)
 		step("%s: set to its new initial value", v.name)
 	}
+	forget(again, mod)
 	for _, v := range againNames {
 		tests.set(v)
 		step("%s: set to its new initial value, which was computed", v)

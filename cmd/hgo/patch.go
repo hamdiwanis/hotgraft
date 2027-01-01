@@ -376,6 +376,14 @@ func (s *session) baseline(ctx context.Context, outDir string, overrides map[str
 // accept records c, compared with the code before it in d, as the code now
 // running.
 func (s *session) accept(c *compiled, d *diff.Result) error {
+	if s.pointers != nil && s.pkgPath != "" && !s.added {
+		// What ran until now counts later as well, and its object is gone then.
+		types, err := diff.Instances(s.base, s.pkgPath)
+		if err != nil {
+			types = diff.Pointers{"*?": false} // can't tell
+		}
+		s.pointers.Merge(types)
+	}
 	if err := copyFile(c.res.Object, s.base); err != nil {
 		return err
 	}

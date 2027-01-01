@@ -1,0 +1,713 @@
+package heap
+
+import (
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"unsafe"
+
+	"github.com/hamdiwanis/hotgraft/internal/trampoline"
+)
+
+// Holders looks for what still has the old value of a variable, or a part of
+// it, when that is about to get another one. It runs while the world is
+// stopped, right before that, so it allocates nothing then.
+//
+// First it follows the pointers from the variables, by their types, and notes
+// each block of the heap that it gets to, and each value in the program's image
+// that has no name of its own: the compiler puts parts of an initial value
+// there. Then it goes through everything else: the variables of the program, the
+// stacks of all goroutines and all blocks of the heap. A word that points to what
+// was noted is somebody who has it.
+//
+// Only the first part goes by types. The second takes each word for a pointer,
+// so it can find something that is not there, but misses nothing.
+//
+// Strings don't count, nor what they point to: nobody can change one, and code
+// has a copy of a number likewise. What another variable of the program has
+// besides the value is found like the rest.
+type Holders struct {
+	roots []Root
+	data  [][2]uintptr // the program's variables with pointers, sorted
+	skip  [][2]uintptr // parts of it that don't count
+	named []uintptr    // the addresses of those that have a name, sorted
+	own   []uintptr    // blocks that only have addresses, see Own
+	*tables
+}
+
+// Root is a variable.
+type Root struct {
+	Addr, Size uintptr
+	Type       Type // 0 if it is not known
+}
+
+// tables is what Gone needs. It doesn't look at it, nor at blocks without
+// pointers such as those of its slices.
+type tables struct {
+	blocks  []uintptr // a hash table of the blocks
+	walks   []walk    // the same of what was followed
+	queue   []walk
+	nblocks int
+	nimage  int
+	ncodes  int
+	lo, hi  uintptr // of what was noted
+	filter  [1 << 13]uint64
+	image   [1 << 10][2]uintptr
+	codes   [1 << 8]uintptr // of functions in the value that have captured something
+	pcs     [64]uintptr
+	g       [2]uintptr // a block, for isG
+	isG     bool
+	stack   stack
+	Found   Holder
+	Full    bool // the tables were too small
+	Unclear bool // the value has a pointer that says nothing about what is there
+	Busy    bool // it can't be told now
+}
+
+// Holder is who has something of the value. The zero value is nobody.
+type Holder struct {
+	Where
+	At   uintptr // the address of the pointer, unless it is a goroutine
+	Type Type    // of the block that is in, 0 if it is not known
+	PCs  [32]uintptr
+}
+
+// Where is the kind of a Holder.
+type Where uint8
+
+const (
+	Nobody Where = iota
+	Variable
+	Goroutine
+	Block
+)
+
+type walk struct{ at, typ, n uintptr }
+
+// Plain reports whether a value of the type at t has no pointers but those in
+// strings. There is no need to look for who has it then.
+func Plain(t Type) bool {
+	if t == 0 {
+		return false
+	}
+	return plain(at(uintptr(t)))
+}
+
+func plain(t *rtype) bool {
+	if t.ptrBytes == 0 {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return true
+	case reflect.Array:
+		return plain(t.elem())
+	case reflect.Struct:
+		return !slices.ContainsFunc(t.fields(), func(f field) bool { return !plain(f.typ) })
+	}
+	return false
+}
+
+// NewHolders prepares to look for who has the values of roots. data are the
+// parts of the program's image and of loaded modules with the variables that
+// have pointers, without those in skip, and named the addresses of all
+// variables.
+func NewHolders(roots []Root, data, skip [][2]uintptr, named []uintptr) (*Holders, error) {
+	if !spansKnown() {
+		return nil, errVersion
+	}
+	h := &Holders{roots: roots, data: slices.Clone(data), skip: slices.Clone(skip), named: slices.Clone(named)}
+	slices.SortFunc(h.data, func(a, b [2]uintptr) int { return int(a[0]>>1) - int(b[0]>>1) })
+	slices.Sort(h.named)
+	h.grow(1 << 12)
+	return h, nil
+}
+
+// Own leaves out a map of the agent, which has the addresses of variables. It
+// may not change until Gone.
+func (h *Holders) Own(m map[string]uintptr) {
+	p := *(*uintptr)(unsafe.Pointer(&m))
+	if p == 0 {
+		return
+	}
+	groups := func(p uintptr) {
+		if s := spanOfHeap(p); s != nil {
+			h.own = append(h.own, objBase(s, p))
+		}
+	}
+	// As in table.
+	dir, n := word(p+16), word(p+24)
+	if n == 0 {
+		groups(dir)
+	}
+	for i := range n {
+		groups(word(word(dir+i*8) + 16))
+	}
+	runtime.KeepAlive(m)
+}
+
+// grow makes room for n blocks.
+func (h *Holders) grow(n int) {
+	h.tables = &tables{blocks: make([]uintptr, 2*n), walks: make([]walk, 2*n), queue: make([]walk, 0, n)}
+}
+
+// The most blocks that a value may have.
+const maxBlocks = 1 << 20
+
+// Grow makes more room, if that is why Gone failed and it is not too much.
+func (h *Holders) Grow() bool {
+	n := cap(h.queue)
+	if !h.Full || n >= maxBlocks {
+		return false
+	}
+	*h.tables = tables{}
+	h.grow(n * 8)
+	return true
+}
+
+// Gone reports whether nobody else has something of the values. The world has to
+// be stopped.
+func (h *Holders) Gone() bool {
+	holders = h
+	ok := h.gone()
+	holders = nil
+	return ok
+}
+
+func (h *Holders) gone() bool {
+	h.Found, h.Full, h.Unclear, h.Busy = Holder{}, false, false, gcphase != 0
+	if h.Busy {
+		return false
+	}
+	clear(h.blocks)
+	clear(h.walks)
+	clear(h.filter[:])
+	h.queue, h.nblocks, h.nimage, h.ncodes, h.lo, h.hi = h.queue[:0], 0, 0, 0, ^uintptr(0), 0
+	for _, r := range h.roots {
+		if r.Type != 0 {
+			h.value(r.Addr, at(uintptr(r.Type)))
+		} else {
+			h.words(r.Addr, r.Size)
+		}
+	}
+	for i := 0; i < len(h.queue) && !h.Full && !h.Unclear; i++ {
+		w := h.queue[i]
+		if w.typ == 0 {
+			h.words(w.at, w.n)
+			continue
+		}
+		t := at(w.typ)
+		for n := range w.n {
+			h.value(w.at+n*t.size, t)
+		}
+	}
+	if h.Full || h.Unclear {
+		return false
+	}
+	if h.nblocks == 0 && h.nimage == 0 {
+		return true
+	}
+	forEachGRace(heldByG)
+	if h.Busy || h.Found.Where != Nobody {
+		return false
+	}
+	for _, d := range h.data {
+		for p := d[0]; p+8 <= d[1]; p += 8 {
+			if w := word(p); h.maybe(w) && h.hit(w) && !h.inRoot(p) && !h.inImage(p) && !h.skips(p) {
+				h.Found = Holder{Where: Variable, At: p}
+				return false
+			}
+		}
+	}
+	for _, s := range spans() {
+		if s.state == spanInUse && s.class&1 == 0 && !h.span(s) {
+			return false
+		}
+	}
+	return true
+}
+
+// span reports whether nothing in the span has something of the values.
+func (h *Holders) span(s *mspan) bool {
+	end := s.start + uintptr(s.count)*s.size
+	for p := s.start; p+8 <= end; p += 8 {
+		w := word(p)
+		if !h.maybe(w) || !h.hit(w) {
+			continue
+		}
+		i := (p - s.start) / s.size
+		b := s.start + i*s.size
+		if isFree(s, i) || h.has(b) || p-uintptr(unsafe.Pointer(h.tables)) < unsafe.Sizeof(tables{}) {
+			continue
+		}
+		if h.g, h.isG = [2]uintptr{b, b + s.size}, false; s.size < 2048 {
+			forEachGRace(isG)
+		}
+		if h.isG {
+			continue // its turn was before, and if it is over there can be anything
+		}
+		t := blockType(s, b)
+		if t != 0 && s.size > 512 && at(t).runtimes() {
+			// A P, which has the last pointers that were written, or an M. What a
+			// goroutine or a timer of the runtime has is in smaller ones.
+			continue
+		}
+		if slices.Contains(h.own, b) || t != 0 && !pointerAt(at(t), b, p, s.size) {
+			continue
+		}
+		h.Found = Holder{Where: Block, At: p, Type: Type(t)}
+		return false
+	}
+	return true
+}
+
+// pointerAt reports whether there can be a pointer at p, in the block at b of
+// values of type t.
+func pointerAt(t *rtype, b, p, size uintptr) bool {
+	if headed(b, size) {
+		b += 8
+	}
+	if t.size == 0 || p < b {
+		return p >= b
+	}
+	for off := (p - b) % t.size; ; {
+		switch t.Kind() {
+		case reflect.Array:
+			t = t.elem()
+			off %= t.size
+		case reflect.Struct:
+			i := 0
+			for fs := t.fields(); i < len(fs) && (off < fs[i].offset || off >= fs[i].offset+fs[i].typ.size); {
+				i++
+			}
+			if i == len(t.fields()) {
+				return false // between two
+			}
+			t, off = t.fields()[i].typ, off-t.fields()[i].offset
+		default:
+			return t.ptrBytes > off
+		}
+	}
+}
+
+// value notes what the value of type t at p points to.
+func (h *Holders) value(p uintptr, t *rtype) {
+	if t.ptrBytes == 0 || h.Full || h.Unclear {
+		return
+	}
+	w := word(p)
+	switch t.Kind() {
+	case reflect.Pointer:
+		if e := t.elem(); !isType(e) {
+			h.target(w, e, 1)
+		}
+	case reflect.Slice:
+		h.target(w, t.elem(), word(p+16))
+	case reflect.Map:
+		h.table(w, (*mapType)(unsafe.Pointer(t)).group)
+	case reflect.Func:
+		h.closure(w)
+	case reflect.Interface:
+		if w == 0 {
+			return
+		}
+		if len((*interfaceType)(unsafe.Pointer(t)).methods) > 0 {
+			w = word(w + 8) // from the table of methods, an internal/abi.ITab
+		}
+		if in := at(w); in.direct() {
+			h.value(p+8, in)
+		} else {
+			h.target(word(p+8), in, 1)
+		}
+	case reflect.Chan, reflect.UnsafePointer:
+		h.loose(w)
+	case reflect.Array:
+		e := t.elem()
+		for i := range (*arrayType)(unsafe.Pointer(t)).n {
+			h.value(p+i*e.size, e)
+		}
+	case reflect.Struct:
+		for _, f := range t.fields() {
+			h.value(p+f.offset, f.typ)
+		}
+	}
+}
+
+// isType reports whether t is the type of types.
+func isType(t *rtype) bool { return t == at(types[0]) || t == at(types[1]) }
+
+var types = func() [2]uintptr { // reflect.rtype, and internal/abi.Type in it
+	t := at(uintptr(TypeOf(reflect.TypeOf(reflect.TypeOf(0))))).elem()
+	return [2]uintptr{uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(t.fields()[0].typ))}
+}()
+
+type interfaceType struct {
+	rtype
+	pkgPath uintptr
+	methods []uint64
+}
+
+// target notes that there are n values of type t at p.
+func (h *Holders) target(p uintptr, t *rtype, n uintptr) {
+	size := t.size * n
+	if p == 0 || size == 0 {
+		return
+	}
+	s := spanOfHeap(p)
+	if s == nil {
+		if !h.inData(p) || h.isNamed(p) || h.inRoot(p) || h.inImage(p) {
+			return // constant, or a variable of its own
+		}
+		if h.nimage == len(h.image) {
+			h.Unclear = true
+			return
+		}
+		h.image[h.nimage] = [2]uintptr{p, p + size}
+		h.nimage++
+		h.note(p, size)
+	} else {
+		if s.class == tinyClass {
+			for i := range min(size, 16) {
+				h.block(p + i)
+			}
+			h.note(p, size)
+			return
+		}
+		b := objBase(s, p)
+		h.block(b)
+		h.note(b, s.size)
+		n = min(n, (b+s.size-p)/t.size)
+	}
+	if t.ptrBytes != 0 {
+		h.push(walk{p, uintptr(unsafe.Pointer(t)), n})
+	}
+}
+
+// table notes a map, an internal/runtime/maps.Map, with groups of type t.
+func (h *Holders) table(m uintptr, t *rtype) {
+	if m == 0 || !h.raw(m) {
+		return
+	}
+	dir, n := word(m+16), word(m+24)
+	if n == 0 {
+		h.target(dir, t, 1)
+		return
+	}
+	if !h.raw(dir) {
+		return
+	}
+	for i := range n {
+		if g := word(dir + i*8); h.raw(g) {
+			h.target(word(g+16), t, word(g+24)+1)
+		}
+	}
+}
+
+// raw notes the block that p points to, and reports whether there is one.
+func (h *Holders) raw(p uintptr) bool {
+	s := spanOfHeap(p)
+	if s == nil {
+		h.Unclear = h.Unclear || p != 0 && h.inData(p)
+		return false
+	}
+	b := objBase(s, p)
+	h.block(b)
+	h.note(b, s.size)
+	return true
+}
+
+// closure notes the value of a function.
+func (h *Holders) closure(p uintptr) {
+	if p == 0 || spanOfHeap(p) == nil {
+		return // it has captured nothing
+	}
+	h.loose(p)
+	if h.ncodes == len(h.codes) {
+		h.Full = true
+		return
+	}
+	code := word(p)
+	if !slices.Contains(h.codes[:h.ncodes], code) {
+		h.codes[h.ncodes] = code
+		h.ncodes++
+	}
+}
+
+// loose notes what p points to, if it is a pointer. Its type is not known.
+func (h *Holders) loose(p uintptr) {
+	s := spanOfHeap(p)
+	if s == nil {
+		if h.inData(p) && !h.isNamed(p) && !h.inRoot(p) && !h.inImage(p) {
+			h.Unclear = true
+		}
+		return
+	}
+	if s.class == tinyClass {
+		for q := p; q < p&^15+16; q++ {
+			h.block(q)
+		}
+		h.note(p, 1)
+		return
+	}
+	b := objBase(s, p)
+	h.block(b)
+	h.note(b, s.size)
+	if s.class&1 != 0 {
+		return
+	}
+	at, n := b, s.size
+	if headed(b, s.size) {
+		at, n = b+8, n-8
+	}
+	if t := blockType(s, b); t != 0 && word(t) > 0 {
+		h.push(walk{at, t, n / word(t)})
+	} else {
+		h.push(walk{at, 0, n})
+	}
+}
+
+// words notes what the words of a piece of memory point to.
+func (h *Holders) words(p, n uintptr) {
+	for q := p; q+8 <= p+n; q += 8 {
+		h.loose(word(q))
+	}
+}
+
+// push adds to what is to be followed, unless that was there already.
+func (h *Holders) push(w walk) {
+	i := (w.at ^ w.typ>>3) * hashBy >> 20 % uintptr(len(h.walks))
+	for ; h.walks[i].at != 0; i = (i + 1) % uintptr(len(h.walks)) {
+		if h.walks[i] == w {
+			return
+		}
+	}
+	if len(h.queue) == cap(h.queue) {
+		h.Full = true
+		return
+	}
+	h.walks[i] = w
+	h.queue = append(h.queue, w)
+}
+
+const hashBy = 0x9e3779b97f4a7c15
+
+// block adds a block, or a byte in one that several values share.
+func (h *Holders) block(p uintptr) {
+	i := p * hashBy >> 20 % uintptr(len(h.blocks))
+	for ; h.blocks[i] != 0; i = (i + 1) % uintptr(len(h.blocks)) {
+		if h.blocks[i] == p {
+			return
+		}
+	}
+	if h.nblocks == len(h.blocks)/2 {
+		h.Full = true
+		return
+	}
+	h.blocks[i] = p
+	h.nblocks++
+}
+
+func (h *Holders) has(p uintptr) bool {
+	i := p * hashBy >> 20 % uintptr(len(h.blocks))
+	for ; h.blocks[i] != 0; i = (i + 1) % uintptr(len(h.blocks)) {
+		if h.blocks[i] == p {
+			return true
+		}
+	}
+	return false
+}
+
+// note marks the pages of a piece of memory for maybe.
+func (h *Holders) note(p, size uintptr) {
+	h.lo, h.hi = min(h.lo, p), max(h.hi, p+size)
+	for q := p / pageSize; q <= (p+size-1)/pageSize; q++ {
+		i := q % uintptr(len(h.filter)*64)
+		h.filter[i/64] |= 1 << (i % 64)
+	}
+}
+
+// maybe reports whether hit can be true. Most of the time it is not.
+func (h *Holders) maybe(p uintptr) bool {
+	if p-h.lo >= h.hi-h.lo {
+		return false
+	}
+	i := p / pageSize % uintptr(len(h.filter)*64)
+	return h.filter[i/64]&(1<<(i%64)) != 0
+}
+
+// hit reports whether p points to something that was noted.
+func (h *Holders) hit(p uintptr) bool {
+	s := spanOfHeap(p)
+	switch {
+	case s == nil:
+		return h.inImage(p)
+	case s.class == tinyClass:
+		return h.has(p)
+	}
+	return h.has(objBase(s, p))
+}
+
+func (h *Holders) inImage(p uintptr) bool {
+	for i := range h.nimage {
+		if h.image[i][0] <= p && p < h.image[i][1] {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Holders) skips(p uintptr) bool {
+	for _, s := range h.skip {
+		if s[0] <= p && p < s[1] {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Holders) inRoot(p uintptr) bool {
+	for i := range h.roots {
+		if r := &h.roots[i]; r.Addr <= p && p < r.Addr+r.Size {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Holders) inData(p uintptr) bool {
+	i, j := 0, len(h.data)
+	for i < j {
+		if m := (i + j) / 2; h.data[m][1] <= p {
+			i = m + 1
+		} else {
+			j = m
+		}
+	}
+	return i < len(h.data) && h.data[i][0] <= p
+}
+
+func (h *Holders) isNamed(p uintptr) bool {
+	_, ok := slices.BinarySearch(h.named, p)
+	return ok
+}
+
+// blockType returns the address of the type of the block at b in s, 0 if it is
+// not known.
+func blockType(s *mspan, b uintptr) uintptr {
+	if s.size > 512 && s.size <= 32<<10 {
+		return word(b)
+	}
+	if !On() {
+		return 0
+	}
+	if t := typeAt(b); t != untyped {
+		return t
+	}
+	return 0
+}
+
+var holders *Holders // that Gone is at
+
+// isG finds out whether a block is a runtime.g.
+var isG = func(gp unsafe.Pointer) {
+	h := holders
+	h.isG = h.isG || h.g[0] <= uintptr(gp) && uintptr(gp) < h.g[1]
+}
+
+// heldByG looks at the stack of a goroutine.
+var heldByG = func(gp unsafe.Pointer) {
+	h := holders
+	st := readgstatus(gp) &^ gScan
+	switch {
+	case h.Busy, h.Found.Where != Nobody, st == gIdle, st == gDead, st == gDeadExtra:
+		return
+	}
+	var here byte
+	bounds := (*[2]uintptr)(gp)
+	if sp := uintptr(unsafe.Pointer(&here)); bounds[0] <= sp && sp < bounds[1] {
+		return // this one
+	}
+	held := h.look(gp)
+	// A function in the value may go on with a copy of what it has captured.
+	for skip := 0; h.ncodes > 0 && !held; {
+		n := gcallers(gp, skip, h.pcs[:])
+		for _, pc := range h.pcs[:n] {
+			if f := findfunc(pc - 1); f.fn != nil {
+				held = held || slices.Contains(h.codes[:h.ncodes], (*runtime.Func)(f.fn).Entry())
+			}
+		}
+		if n < len(h.pcs) {
+			break
+		}
+		skip += n
+	}
+	if held {
+		h.Found = Holder{Where: Goroutine}
+		gcallers(gp, 0, h.Found.PCs[:])
+	}
+}
+
+// Func returns the function that a goroutine is in, one of the program rather
+// than one of the standard library.
+func (h *Holder) Func() string {
+	first := ""
+	for _, pc := range h.PCs {
+		if pc == 0 {
+			break
+		}
+		f := findfunc(pc - 1)
+		if f.fn == nil {
+			continue
+		}
+		name := strings.Clone(funcname(f))
+		if strings.HasPrefix(name, "runtime.") {
+			continue
+		}
+		if first == "" {
+			first = name
+		}
+		if path, _, _ := strings.Cut(name, "/"); strings.HasPrefix(name, "main.") || path != name && strings.Contains(path, ".") {
+			return name
+		}
+	}
+	return first
+}
+
+// The runtime has a list of all its spans, in runtime.mheap_.
+
+//go:linkname mheap runtime.mheap_
+var mheap [allSpans + 24]byte
+
+const (
+	tinyClass = 2<<1 | 1 // the runtime's tinySpanClass
+	spanInUse = 1
+)
+
+func spans() []*mspan { return *(*[]*mspan)(unsafe.Pointer(&mheap[allSpans])) }
+
+var spansFound bool
+
+// spansKnown reports whether the list is where it is expected.
+func spansKnown() bool {
+	if !spansFound && allSpans > 0 && unsafe.Sizeof(uintptr(0)) == 8 {
+		probe = new([3]*byte)
+		ok := false
+		trampoline.Stopped(func() {
+			l := (*[3]uintptr)(unsafe.Pointer(&mheap[allSpans]))
+			ok = l[0] != 0 && l[0]%8 == 0 && l[1] > 0 && l[1] <= l[2] && l[2] < 1<<32 && mirrored(probe) &&
+				inUse(spans(), spanOfHeap(uintptr(unsafe.Pointer(probe))))
+		})
+		spansFound = ok
+	}
+	return spansFound
+}
+
+func inUse(l []*mspan, s *mspan) bool {
+	for _, x := range l {
+		if x == s {
+			return x.state == spanInUse
+		}
+	}
+	return false
+}

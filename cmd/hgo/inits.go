@@ -123,6 +123,9 @@ func newInits(ctx context.Context, cores int, e edit, overrides map[string]strin
 		Objects: map[string]string{}, Before: map[string]string{}, Importing: map[string]string{}, Beside: map[string]string{},
 		Uses: diff.Pointers{}, Near: diff.Pointers{}, Self: diff.Pointers{}, Behind: map[string]bool{}, Patched: map[string]bool{}, Once: once,
 	}
+	around.Errors = diff.MadeErrors(c.s.sources)
+	now := diff.MadeErrors(c.res.Sources)
+	maps.DeleteFunc(around.Errors, func(v string, _ bool) bool { return !now[v] })
 	var without []string
 	for _, s := range sessions {
 		around.Uses.Merge(s.pointers)
@@ -190,6 +193,18 @@ func lookAround(around *diff.Around, in *diff.Inits, e edit, overrides map[strin
 	}
 	if i := slices.IndexFunc(in.Again(), func(v string) bool { return slices.Contains(c.s.builder.Flags.LinkVars, v) }); i >= 0 {
 		return errors.New("-ldflags -X sets " + in.Again()[i])
+	}
+	for _, s := range sessions {
+		switch {
+		case !around.Uses.Generic():
+		case s.cgo || s.added:
+		default:
+			types, err := diff.Instances(s.base, s.pkgPath)
+			if err != nil {
+				return err
+			}
+			around.Uses.Merge(types)
+		}
 	}
 	for _, s := range importing(c.s, sessions) {
 		pkg, object := s.pkgPath, s.base

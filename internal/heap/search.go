@@ -265,7 +265,8 @@ type mspan struct {
 	count     uint16
 	_         [46]byte
 	class     uint8 // the lowest bit is set if the values have no pointers
-	_         [5]byte
+	state     uint8
+	_         [4]byte
 	size      uintptr // of each value, with what the runtime puts in front
 }
 

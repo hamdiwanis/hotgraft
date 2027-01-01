@@ -51,6 +51,9 @@ type Around struct {
 	Behind map[string]bool
 	// Patched are the functions that the program did not start with.
 	Patched map[string]bool
+	// Errors are the variables that are set directly to what errors.New or
+	// fmt.Errorf returns, before the save and after it.
+	Errors map[string]bool
 	// Once are functions that ran like startup code (NewStartup).
 	Once []string
 	// Types is the package, and its imports, after the save.
@@ -267,6 +270,11 @@ func (in *Inits) CheckAgain(around *Around) error {
 			_, isFunc := u.(*types.Signature)
 			switch {
 			case isError(v.Type()):
+				if !around.Errors[short(a.Name)] {
+					// It may be the error of another variable, or of the standard
+					// library. Nothing may give that another text.
+					return fail(a.Name, "code may compare errors with the old one")
+				}
 				a.Error = true
 				if by := in.usedBy(run.Func, a.Name); by != "" {
 					return fail(a.Name, "the initial value of "+short(by)+" has a copy of it")
@@ -503,6 +511,21 @@ func (o *oldValues) look(f string) (r *reach, name, why string) {
 		}
 		if n := short(rest); o.around.Uses.has("<"+n) || o.around.Uses.has("&"+n) || o.around.Uses.has("!"+n) && !slices.Contains([]string{"encoding/base64", "encoding/base32", "encoding/binary", "time"}, pkg) {
 			return r, name, leaves
+		}
+	}
+	// A function that it called and that belongs to another variable may have
+	// counted, or noted what it was given.
+	own := o.code.runs([]string{f}, nil)
+	others := &reach{by: maps.Clone(r.by), stored: maps.Clone(r.stored)}
+	for _, had := range []map[string]string{own.by, own.stored} {
+		for name := range had {
+			delete(others.by, name)
+			delete(others.stored, name)
+		}
+	}
+	if own.calls.any || own.calls.funcs || own.calls.all || len(own.calls.methods) > 0 {
+		if c := o.state(others); c != "" {
+			return r, c, leaves
 		}
 	}
 	return r, "", ""

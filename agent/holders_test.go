@@ -1,0 +1,339 @@
+package agent
+
+import (
+	"fmt"
+	"reflect"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"text/template"
+	"time"
+	"unsafe"
+
+	"github.com/hamdiwanis/hotgraft/internal/goloader"
+	"github.com/hamdiwanis/hotgraft/internal/heap"
+	"github.com/hamdiwanis/hotgraft/internal/trampoline"
+)
+
+type conf struct {
+	name string
+	tags map[string]string
+	list []*user
+	any  any
+	fn   func() string
+	next *conf
+	nums []int
+}
+
+type user struct {
+	Name string
+	Age  int
+}
+
+type account struct {
+	id    int
+	owner user
+}
+
+// These have the values that the tests look for the holders of.
+var (
+	theConf    *conf
+	theValue   conf
+	theFunc    func()
+	theFuncs   []func() string
+	theRegexp  *regexp.Regexp
+	theMap     map[string][]string
+	thePage    *template.Template
+	theNumber  *int8
+	theText    string
+	theLoop    = &worker{url: strings.ToUpper("static")} // in the image, but for the text
+	theLoops   = []*worker{{tags: []string{strings.ToUpper("static")}}, {}}
+	theLarge   map[int]*user
+	somebody   *conf
+	someTags   map[string]string
+	someText   string
+	someUser   *user
+	someValue  conf
+	someFunc   func() string
+	someNumber *int8
+	someWorker *worker
+	someList   []string
+)
+
+func noteTypes(t *testing.T) {
+	t.Helper()
+	if err := heap.Start(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type worker struct {
+	url  string
+	tags []string
+}
+
+func (w *worker) loop() {
+	<-stop
+	said = w.url
+}
+
+var (
+	said string
+	stop = make(chan bool)
+)
+
+func newConf(name string) *conf {
+	n := len(name)
+	name = strings.Clone(name)
+	return &conf{
+		name: name, tags: map[string]string{"a": name + name}, list: []*user{{name + "u", n}}, any: &account{id: n},
+		fn: func() string { return name + "!" }, next: &conf{name: name + "2"}, nums: []int{n, n},
+	}
+}
+
+// image returns what the agent passes to NewHolders.
+func image(t *testing.T) (data [][2]uintptr, named []uintptr) {
+	t.Helper()
+	if err := readHostSyms(); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range hostSyms {
+		if !strings.Contains(name, "..stmp_") {
+			named = append(named, p)
+		}
+	}
+	return goloader.ModuleData(), named
+}
+
+func holdersOf(t *testing.T, typed bool, vars ...any) *heap.Holders {
+	t.Helper()
+	var roots []heap.Root
+	for _, v := range vars {
+		p := reflect.ValueOf(v)
+		r := heap.Root{Addr: p.Pointer(), Size: p.Elem().Type().Size()}
+		if typed {
+			r.Type = heap.TypeOf(p.Elem().Type())
+		}
+		roots = append(roots, r)
+	}
+	data, named := image(t)
+	h, err := heap.NewHolders(roots, data, nil, named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Own(hostSyms)
+	return h
+}
+
+// gone looks a few times: what the tests before left is on some stack for a
+// while.
+func gone(h *heap.Holders) bool {
+	for i := range 20 {
+		runtime.GC()
+		runtime.GC()
+		ok := false
+		trampoline.Stopped(func() { ok = h.Gone() })
+		if ok {
+			return true
+		}
+		if !h.Grow() {
+			time.Sleep(time.Duration(i) * time.Millisecond)
+		}
+	}
+	return false
+}
+
+func TestHolders(t *testing.T) {
+	noteTypes(t)
+	reset := func() {
+		theConf, theValue = newConf("name"), *newConf("value")
+		theFunc, theFuncs = nil, []func() string{newConf("f").fn}
+		theRegexp = regexp.MustCompile("^a+$")
+		theMap = map[string][]string{"a": {strings.ToUpper("some text that is longer")}}
+		thePage = template.Must(template.New("page").Parse("hello {{.}}"))
+		theNumber = new(int8)
+		theText = strings.ToUpper("the text")
+		theLarge = map[int]*user{}
+		for i := range 5000 {
+			theLarge[i] = &user{Name: fmt.Sprint(i)}
+		}
+		somebody, someTags, someText, someUser, someValue, someFunc, someNumber, someWorker, someList = nil, nil, "", nil, conf{}, nil, nil, nil, nil
+	}
+	for name, v := range map[string]any{
+		"pointer": &theConf, "struct": &theValue, "functions": &theFuncs, "regexp": &theRegexp, "map": &theMap, "template": &thePage,
+		"number": &theNumber, "text": &theText, "image": &theLoop, "images": &theLoops, "large map": &theLarge,
+	} {
+		for try := 1; ; try++ {
+			reset()
+			// What has been used is no different.
+			theRegexp.MatchString("aaa")
+			_ = thePage.Execute(&strings.Builder{}, 1)
+			someText = theConf.name + theMap["a"][0]
+			h := holdersOf(t, true, v)
+			if gone(h) {
+				break
+			}
+			// A block from before the types were noted can have a number that
+			// looks like a pointer to the value, until the value is another one.
+			if try == 3 || h.Found.Where != heap.Block || h.Found.Type != 0 {
+				t.Errorf("%s: %s has it, %+v, full %v, unclear %v, busy %v", name, who(h), h.Found.Where, h.Full, h.Unclear, h.Busy)
+				break
+			}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		v    any
+		hold func() any // what the test itself has
+	}{
+		{"variable", &theConf, func() any { somebody = theConf; return nil }},
+		{"field", &theConf, func() any { someTags = theConf.tags; return nil }},
+		{"element", &theConf, func() any { someUser = theConf.list[0]; return nil }},
+		{"deep", &theConf, func() any { somebody = theConf.next; return nil }},
+		{"field's address", &theConf, func() any { return &[]*string{&theConf.name} }},
+		{"copy", &theConf, func() any { someValue = *theConf; return nil }},
+		{"copy of a struct", &theValue, func() any { someValue = theValue; return nil }},
+		{"on the heap", &theConf, func() any { return &[]*conf{theConf} }},
+		{"in a map", &theConf, func() any { return map[int]any{1: theConf.any} }},
+		{"closure", &theConf, func() any { c := theConf; return func() string { return c.name } }},
+		{"method value", &theLoop, func() any { return theLoop.loop }},
+		{"large", &theLarge, func() any { someUser = theLarge[4321]; return nil }},
+		{"function", &theFuncs, func() any { someFunc = theFuncs[0]; return nil }},
+		{"slice of a map", &theMap, func() any { someList = theMap["a"]; return nil }},
+		{"elements", &theMap, func() any { return slices.Values(theMap["a"]) }},
+		{"regexp", &theRegexp, func() any { return theRegexp.MatchString }},
+		{"small", &theNumber, func() any { someNumber = theNumber; return nil }},
+		{"image", &theLoop, func() any { someWorker = theLoop; return nil }},
+		{"part of an image", &theLoops, func() any { someList = theLoops[0].tags; return nil }},
+		{"timer", &theConf, func() any { c := theConf; return time.AfterFunc(time.Hour, func() { said = c.name }) }},
+	} {
+		reset()
+		has := c.hold()
+		h := holdersOf(t, true, c.v)
+		if gone(h) || h.Found.Where == heap.Nobody {
+			t.Errorf("%s: nobody has it, full %v, unclear %v, busy %v", c.name, h.Full, h.Unclear, h.Busy)
+		}
+		runtime.KeepAlive(has)
+	}
+	reset()
+	// Several variables are one value.
+	somebody = theConf
+	if h := holdersOf(t, true, &theConf, &somebody); !gone(h) {
+		t.Errorf("both: %s has it", who(h))
+	}
+}
+
+func who(h *heap.Holders) string {
+	return fmt.Sprintf("%#x in %s %s", h.Found.At, h.Found.Func(), func() string {
+		if h.Found.Type == 0 {
+			return "?"
+		}
+		return goloader.TypeName(uintptr(h.Found.Type))
+	}())
+}
+
+// Without its type a value is followed all the same, or the answer is no.
+func TestHoldersUntyped(t *testing.T) {
+	noteTypes(t)
+	theConf, somebody = newConf("name"), nil
+	if h := holdersOf(t, false, &theConf); !gone(h) {
+		t.Errorf("%s has it, unclear %v", who(h), h.Unclear)
+	}
+	someUser = theConf.list[0]
+	if gone(holdersOf(t, false, &theConf)) {
+		t.Error("nobody has it")
+	}
+	someUser = nil
+	if h := holdersOf(t, false, &theLoop); gone(h) || !h.Unclear {
+		t.Error("it can tell about a value in the image")
+	}
+}
+
+func TestHoldersGoroutine(t *testing.T) {
+	noteTypes(t)
+	for name, c := range map[string]struct {
+		v     any
+		start func()
+	}{
+		"method":   {&theLoop, func() { go theLoop.loop() }},
+		"argument": {&theConf, func() { go func(c *conf) { <-stop; said = c.name }(theConf) }},
+		"closure":  {&theFunc, func() { go theFunc() }},
+		"busy": {&theConf, func() {
+			go func(c *conf) {
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					for range c.nums {
+						c.nums[0]++
+					}
+				}
+			}(theConf)
+		}},
+	} {
+		theConf, somebody, someUser = newConf("name"), nil, nil
+		text := fmt.Sprint("text", name)
+		theFunc = func() { text := text; <-stop; said = text }
+		c.start()
+		time.Sleep(10 * time.Millisecond)
+		h := holdersOf(t, true, c.v)
+		if gone(h) || h.Found.Where != heap.Goroutine {
+			t.Errorf("%s: a goroutine has it, not %v %s", name, h.Found.Where, who(h))
+		} else if f := h.Found.Func(); !strings.Contains(f, "hotgraft/agent.") {
+			t.Errorf("%s: it is in %s", name, f)
+		}
+		stop <- true
+		if h := holdersOf(t, true, c.v); !gone(h) {
+			t.Errorf("%s: %s has it after the goroutine is gone", name, who(h))
+		}
+	}
+}
+
+func TestPartOf(t *testing.T) {
+	o := &olds{names: []string{"example.com/a/b.V", "main.w"}}
+	for name, want := range map[string]bool{
+		"example.com/a/b..stmp_1": true, "main..stmp_12": true, "example.com/a..stmp_1": false, "example.com..stmp_1": false, "crypto/elliptic..stmp_1": false, "main.w": false, "main.stmp_1": false,
+	} {
+		if got := o.partOf(name); got != want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestPlain(t *testing.T) {
+	for v, want := range map[any]bool{0: true, "": true, [2]string{}: true, struct {
+		a string
+		b int
+	}{}: true, new(int): false, any([1]error{}): false} {
+		if got := heap.Plain(heap.TypeOf(reflect.TypeOf(v))); got != want {
+			t.Errorf("%T: %v", v, got)
+		}
+	}
+	if heap.Plain(0) || heap.Plain(heap.TypeOf(reflect.TypeOf([]string{}))) {
+		t.Error("a slice, or nothing, is plain")
+	}
+}
+
+func BenchmarkHolders(b *testing.B) {
+	if err := heap.Start(); err != nil {
+		b.Fatal(err)
+	}
+	many := map[int]*account{}
+	for i := range 1_000_000 {
+		many[i] = &account{i, user{fmt.Sprint(i), i}}
+	}
+	theConf = newConf("name")
+	h, err := heap.NewHolders([]heap.Root{{Addr: uintptr(unsafe.Pointer(&theConf)), Size: 8, Type: heap.TypeOf(reflect.TypeOf(theConf))}}, goloader.ModuleData(), nil, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	runtime.GC()
+	for b.Loop() {
+		trampoline.Stopped(func() { h.Gone() })
+	}
+	runtime.KeepAlive(many)
+}

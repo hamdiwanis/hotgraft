@@ -60,6 +60,8 @@ func TestAgain(t *testing.T) {
 		{"read by others", "strings", "var base = `v1`\n\nvar api = `/` + strings.ToLower(base)\n\nvar full = len(api) + 1", `fmt.Sprint(base, api, full)`, "`v1`", "`v200`", "v1/v14", "v200/v2006"},
 		{"computed from it", "regexp", "var num = `[0-9]`\n\nvar nums = regexp.MustCompile(num + `+`)\n\nvar all = regexp.MustCompile(`^` + nums.String() + `$`)", `fmt.Sprint(nums, all.MatchString("12"), all.MatchString("aa"))`, "[0-9]", "[a-z]", "[0-9]+ true false", "[a-z]+ false true"},
 		{"own functions", "", "var squares = table(3)\n\nfunc table(n int) (l []int) {\n\tfor i := range n {\n\t\tl = append(l, i*i)\n\t}\n\treturn l\n}", `fmt.Sprint(squares)`, "table(3)", "table(5)", "[0 1 4]", "[0 1 4 9 16]"},
+		{"used by a goroutine that waits", "strings", "type conf struct{ name string; tags map[string]string }\n\nfunc newConf(s string) *conf { return &conf{strings.ToUpper(s), map[string]string{s: s}} }\n\nvar c = newConf(`a`)\n\nfunc (c *conf) text() string { return fmt.Sprint(c.name, ` `, c.tags) }\n\nvar asked, answers chan string\n\nfunc now() string { return c.text() }\n\nfunc work() {\n\tfor range asked {\n\t\tanswers <- now()\n\t}\n}\n\nfunc ask() string {\n\tif asked == nil {\n\t\tasked, answers = make(chan string), make(chan string)\n\t\tgo work()\n\t}\n\tasked <- ``\n\treturn <-answers\n}", `ask()`, "newConf(`a`)", "newConf(`b`)", "A map[a:a]", "B map[b:b]"},
+		{"strings that others copied", "strings", "type conf struct{ name string; tags map[string]string }\n\nvar c = &conf{strings.ToUpper(`the first name`), map[string]string{`a`: strings.ToUpper(`the first tag`)}}\n\nvar names []string\n\nfunc use() string { names = append(names, c.name, c.tags[`a`]); return c.name + c.tags[`a`] }", `use()`, "the first tag", "the second tag", "THE FIRST NAMETHE FIRST TAG", "THE FIRST NAMETHE SECOND TAG"},
 		{"several of one call", "strings", "var pre, _, found = strings.Cut(`a=b`, `=`)", `fmt.Sprint(pre, found)`, "a=b", "ab", "atrue", "abfalse"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,6 +129,12 @@ func TestAgainRestarts(t *testing.T) {
 		{"function with a state", "", "var next = counter(1)\n\nfunc counter(n int) func() int { return func() int { n++; return n } }", `fmt.Sprint(next())`, "counter(1)", "counter(5)", "7", "initial value changed, and the old one has a function that may have state, main.counter.func1: main.next"},
 		{"used by an init function", "strings", "var title = strings.ToUpper(`one`)\n\nvar first string\n\nfunc init() { first = title[:2] }", `first`, "`one`", "`two`", "TW", "initial value changed, and an init function in main may have used the old one: main.title"},
 		{"used by a function that init calls", "strings", "var title = strings.ToUpper(`one`)\n\nvar first string\n\nfunc init() { start() }\n\nfunc start() { first = title[:2] }", `first`, "`one`", "`two`", "TW", "initial value changed, and an init function in main may have used the old one: main.title"},
+		{"another name for an error of a library", "errors io", "var errDone = io.EOF\n\nvar _ = errors.New", `fmt.Sprint(io.EOF, errDone)`, "errDone = io.EOF", "errDone = errors.New(`done`)", "EOF done", "initial value changed, and code may compare errors with the old one: main.errDone"},
+		{"another name for an error", "errors", "var errFull = errors.New(`full`)\n\nvar errBusy = pick(1)\n\nfunc pick(n int) error { if n == 1 { return errFull }; return fmt.Errorf(`busy`) }", `fmt.Sprint(errFull, errBusy)`, "pick(1)", "pick(2)", "full busy", "initial value changed, and code may compare errors with the old one: main.errBusy"},
+		{"goroutine", "strings time", "type conf struct{ name string }\n\nfunc newConf(s string) *conf { return &conf{strings.ToUpper(s)} }\n\nvar c = newConf(`a`)\n\nvar last string\n\nfunc (c *conf) loop() { for { last = c.name; time.Sleep(time.Millisecond) } }\n\nfunc use() string {\n\tif last == `` {\n\t\tgo c.loop()\n\t}\n\ttime.Sleep(50 * time.Millisecond)\n\treturn last\n}", `use()`, "newConf(`a`)", "newConf(`b`)", "B", "initial value changed, and a goroutine was started with the old one: main.c"},
+		{"method of an embedded map", "", "type hits map[string]int\n\nfunc (h hits) add(k string) int { h[k]++; return h[k] }\n\ntype conf struct{ hits; name string }\n\nfunc newConf(s string) *conf { return &conf{hits{}, s} }\n\nvar c = newConf(`a`)", `fmt.Sprint(c.name, " ", c.add("x"))`, "newConf(`a`)", "newConf(`b`)", "b 2", "initial value changed, and the program may have changed it since: main.c"},
+		{"assigned by a generic function", "", "type conf struct{ name string }\n\nfunc newConf(s string) *conf { return &conf{s + `!`} }\n\nvar c = newConf(`a`)\n\nfunc set[T any](p *T, v T) { *p = v }\n\nfunc (x *conf) reset() string { s := x.name; set(x, conf{}); return s }", `c.reset()`, "newConf(`a`)", "newConf(`b`)", "", "initial value changed, and the program may have changed it since: main.c"},
+		{"called a function that counts", "", "func counter() func() int { n := 0; return func() int { n++; return n } }\n\nvar next = counter()\n\nvar id = next()", `fmt.Sprint(id, next())`, "id = next()", "id = 5", "5 2", "initial value changed, and computing the old one used main.counter.func1, which may have left something behind: main.id"},
 		{"registers", "", "var names []string\n\nvar id = register(`a`)\n\nfunc register(n string) int { names = append(names, n); return len(names) }", `fmt.Sprint(id, names)`, "`a`", "`b`", "1 [b]", "main.id"},
 		{"starts a goroutine", "", "var c = start(1)\n\nfunc start(n int) chan int { c := make(chan int); go func() { for { c <- n } }(); return c }", `fmt.Sprint(<-c)`, "start(1)", "start(2)", "2", "main.c"},
 		{"started a goroutine", "sync/atomic time", "var n atomic.Int64\n\nvar id = start(1)\n\nfunc start(d int64) int { go func() { for { n.Store(d); time.Sleep(time.Millisecond) } }(); return int(d) }", `fmt.Sprint(id)`, "start(1)", "start(2)", "2", "main.id"},
@@ -136,6 +144,36 @@ func TestAgainRestarts(t *testing.T) {
 		{"error that another has", "errors", "var errA = errors.New(fmt.Sprint(`a`))\n\nvar all = []error{errA}", `fmt.Sprint(errA, all[0] == errA)`, "`a`", "`b`", "b true", "main.errA"},
 		{"other type of error", "errors", "var errA = errors.New(fmt.Sprint(`a`))\n\nvar _ = errors.New", `fmt.Sprint(errA)`, "errors.New(fmt.Sprint(`a`))", "fmt.Errorf(`b %w`, errors.ErrUnsupported)", "b unsupported operation", "initial value changed, and code may compare errors with the old one: main.errA"},
 		{"read by one that registers", "", "var base = 1\n\nvar names []string\n\nvar id = register(base)\n\nfunc register(n int) int { names = append(names, fmt.Sprint(n)); return n }", `fmt.Sprint(id, names)`, "base = 1", "base = 2", "2 [2]", "initial value is computed from main.base, which changed, and "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startOne(t, againProg(tc.imports, tc.decls, tc.show))
+			s.Body("/")
+			decls := strings.Replace(tc.decls, tc.old, tc.new, 1)
+			if decls == tc.decls {
+				t.Fatal("no change")
+			}
+			step(t, s, "changed", againProg(tc.imports, decls, tc.show), Restart, "2 "+tc.after)
+			because(t, s, tc.reason)
+		})
+	}
+}
+
+// TestAgainHeld changes initial values that something else has, or a part of
+// them, in ways that only show in the memory of the program.
+func TestAgainHeld(t *testing.T) {
+	const conf = "type conf struct{ name string; tags map[string]string }\n\nfunc newConf(s string) *conf { return &conf{strings.ToUpper(s), map[string]string{`k`: s}} }\n\n"
+	const has = " still has something of the old one: main."
+	for _, tc := range []struct{ name, imports, decls, show, old, new, after, reason string }{
+		{"in a closure of a loop", "regexp", "type route struct{ path string; re *regexp.Regexp }\n\nvar routes = []route{{`/a`, regexp.MustCompile(`a`)}}\n\nvar mux = map[string]func() string{}\n\nfunc use() string {\n\tif len(mux) == 0 {\n\t\tfor _, r := range routes {\n\t\t\tmux[r.path] = func() string { return r.re.String() }\n\t\t}\n\t}\n\treturn mux[`/a`]()\n}", `use()`, "MustCompile(`a`)", "MustCompile(`b`)", "b", has + "routes"},
+		{"an element of a map", "", "type plan struct{ limits map[string]int }\n\nfunc newPlan(n int) plan { return plan{map[string]int{`n`: n}} }\n\nvar plans = map[string]plan{`free`: newPlan(1)}\n\ntype user struct{ plan plan }\n\nvar u *user\n\nfunc login() *user {\n\tif u == nil {\n\t\tu = &user{plans[`free`]}\n\t}\n\treturn u\n}", `fmt.Sprint(login().plan.limits["n"])`, "newPlan(1)", "newPlan(2)", "2", has + "plans"},
+		{"a copy of what it points to", "strings", conf + "var c = newConf(`a`)\n\nvar snap conf\n\nfunc use() string {\n\tif snap.tags == nil {\n\t\tsnap = *c\n\t}\n\treturn snap.tags[`k`]\n}", `use()`, "newConf(`a`)", "newConf(`b`)", "b", "initial value changed, and main.snap" + has + "c"},
+		{"a copy that a method returned", "strings", conf + "var c = newConf(`a`)\n\nfunc (c *conf) get() conf { return *c }\n\nvar all []conf\n\nfunc use() string {\n\tif all == nil {\n\t\tall = append(all, c.get())\n\t}\n\treturn all[0].tags[`k`]\n}", `use()`, "newConf(`a`)", "newConf(`b`)", "b", has + "c"},
+		{"a function in a copy", "", "type op struct{ name string; f func() string }\n\nfunc newOp(s string) op { return op{s, func() string { return s + `!` }} }\n\nvar o = newOp(`a`)\n\nvar last op\n\nfunc use() string {\n\tif last.f == nil {\n\t\tlast = o\n\t}\n\treturn last.f()\n}", `use()`, "newOp(`a`)", "newOp(`b`)", "b!", "initial value changed, and main.last" + has + "o"},
+		{"an iterator", "iter maps slices strings", "var tags = map[string]string{`a`: strings.ToUpper(`x`)}\n\nvar names iter.Seq[string]\n\nfunc list(s iter.Seq[string]) iter.Seq[string] { return s }\n\nfunc use() string {\n\tif names == nil {\n\t\tfor range 1 {\n\t\t\tnames = list(maps.Keys(tags))\n\t\t}\n\t}\n\treturn fmt.Sprint(slices.Sorted(names))\n}", `use()`, "{`a`:", "{`b`: ``, `a`:", "[a b]", "initial value changed, and other code has a copy of the old one: main.tags"},
+		{"a method that fmt calls keeps it", "strings", conf + "var c = newConf(`a`)\n\nvar last *conf\n\nfunc (x *conf) String() string {\n\tif last == nil {\n\t\tlast = x\n\t}\n\treturn last.name\n}", `fmt.Sprint(c)`, "newConf(`a`)", "newConf(`b`)", "B", "initial value changed, and main.last" + has + "c"},
+		{"a goroutine in a closure", "strings time", conf + "var c = newConf(`a`)\n\nfunc (c *conf) loop() { for { last = c.name; time.Sleep(time.Millisecond) } }\n\nvar last string\n\nfunc start() { go func() { run(); _ = 1 }() }\n\nfunc run() { c.loop() }\n\nfunc use() string {\n\tif last == `` {\n\t\tstart()\n\t}\n\ttime.Sleep(50 * time.Millisecond)\n\treturn last\n}", `use()`, "newConf(`a`)", "newConf(`b`)", "B", "main.c"},
+		{"a goroutine in a function", "time", "func newLoop(s string) func() { return func() { for { last = s; time.Sleep(time.Millisecond) } } }\n\nvar loop = newLoop(`a`)\n\nvar last string\n\nfunc start() { go func() { loop() }() }\n\nfunc use() string {\n\tif last == `` {\n\t\tstart()\n\t}\n\ttime.Sleep(50 * time.Millisecond)\n\treturn last\n}", `use()`, "newLoop(`a`)", "newLoop(`b`)", "b", "a goroutine in main.newLoop.func1" + has + "loop"},
+		{"in the program's image", "strings", "type conf struct{ name string }\n\nvar c = &conf{name: strings.ToUpper(`a`)}\n\nvar held []*conf\n\nfunc (c *conf) each(f func(*conf)) { f(c) }\n\nfunc use() string {\n\tif held == nil {\n\t\tc.each(func(c *conf) { held = append(held, c) })\n\t}\n\treturn held[0].name\n}", `use()`, "ToUpper(`a`)", "ToUpper(`b`)", "B", "main.c"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := startOne(t, againProg(tc.imports, tc.decls, tc.show))

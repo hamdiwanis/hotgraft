@@ -49,6 +49,7 @@ type newValue struct {
 	name    string
 	old     *old
 	shrinks bool
+	copies  [][2]uintptr // where its new contents are in the module
 }
 
 // old is what a variable should hold, prepared for a comparison that may not
@@ -221,6 +222,7 @@ func (v *newValue) place(mod *goloader.CodeModule) ([]trampoline.Value, error) {
 				*p = r.pin
 			}
 		}
+		v.copies = append(v.copies, [2]uintptr{from[i], from[i] + uintptr(len(b.data))})
 		w := trampoline.Value{Name: v.name, Addr: o.at[i], New: from[i], Size: uintptr(len(b.data)), Shrinks: v.shrinks}
 		if bytes.Equal(unsafe.Slice((*byte)(unsafe.Pointer(w.Addr)), w.Size), unsafe.Slice((*byte)(unsafe.Pointer(w.New)), w.Size)) {
 			w.Size = 0
@@ -241,7 +243,12 @@ func (v *newValue) record(mod *goloader.CodeModule) {
 		given[v.name] = nil // nothing of the old value is left
 	}
 	given[v.name] = append(slices.Clip(given[v.name]), mod)
+	copies = append(copies, v.copies...)
 }
+
+// copies are the parts of modules that were copied to variables. Only the agent
+// knows of them, so what they point to is not in use because of them.
+var copies [][2]uintptr
 
 // prepareValues returns those of asked that are for variables that the program
 // has.
@@ -257,7 +264,7 @@ func prepareValues(asked []proto.Value) ([]*newValue, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", v.Name, err)
 		}
-		vs = append(vs, &newValue{v.Name, o, v.Shrinks})
+		vs = append(vs, &newValue{name: v.Name, old: o, shrinks: v.Shrinks})
 	}
 	return vs, nil
 }

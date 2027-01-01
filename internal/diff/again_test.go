@@ -3,6 +3,7 @@ package diff
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -57,6 +58,15 @@ func use(any) {}
 		{"function that counts", "var a = add(1)\n\nfunc add(n int) func() int { return func() int { n++; return n } }\n\nfunc main() { use(a()) }", "add(1)", "add(2)", "main.a: the old one has a function that may have state, main.add.func1"},
 		{"function with a pointer", "var a = add(1)\n\nfunc add(n int) func() int { p := new(int); return func() int { *p++; return *p + n } }\n\nfunc main() { use(a()) }", "add(1)", "add(2)", "main.a: the old one has a function that may have state, main.add.func1"},
 		{"table of functions that count", "var a = []func() int{add(1)}\n\nfunc add(n int) func() int { return func() int { n++; return n } }\n\nfunc main() { use(a[0]()) }", "add(1)", "add(2)", "main.a: the old one has a function that may have state, main.add.func1"},
+		{"text in a map that is appended", "var a = map[string]string{`x`: str(`y`)}\n\nvar all []string\n\nfunc main() { all = append(all, a[`x`]) }", "`y`", "`z`", "main.a"},
+		{"slice in a map that is appended", "var a = map[string][]string{`x`: {str(`y`)}}\n\nvar all [][]string\n\nfunc main() { all = append(all, a[`x`]) }", "`y`", "`z`", "main.a: " + partly},
+		{"slice that is appended to", "var a = []string{str(`y`)}\n\nfunc main() { use(len(append(a, `x`))) }", "`y`", "`z`", "main.a: " + mayHave},
+		{"assigned by generic code to others", "type t struct{ m map[string]string }\n\nfunc mk(s string) *t { return &t{map[string]string{s: s}} }\n\nvar a = mk(`y`)\n\ntype other struct{ n int }\n\nvar o other\n\nfunc set[P any](p *P, v P) { *p = v }\n\nfunc main() { set(&o, other{}); use(len(a.m)) }", "`y`", "`z`", "main.a"},
+		{"assigned by generic code", "type t struct{ m map[string]string }\n\nfunc mk(s string) *t { return &t{map[string]string{s: s}} }\n\nvar a = mk(`y`)\n\nfunc set[P any](p *P, v P) { *p = v }\n\nfunc (x *t) reset() { set(x, t{}) }\n\nfunc main() { a.reset(); use(len(a.m)) }", "`y`", "`z`", "main.a: " + mayHave},
+		{"assigned by a generic method", "type t struct{ m map[string]string }\n\nfunc mk(s string) *t { return &t{map[string]string{s: s}} }\n\nvar a = mk(`y`)\n\ntype setter[P any] struct{}\n\nfunc (setter[P]) set(p *P, v P) { *p = v }\n\nfunc (x *t) reset() { setter[t]{}.set(x, t{}) }\n\nfunc main() { a.reset(); use(len(a.m)) }", "`y`", "`z`", "main.a: " + mayHave},
+		{"assigned under another name of the type", "type t struct{ m map[string]string }\n\ntype u = t\n\nfunc mk(s string) *t { return &t{map[string]string{s: s}} }\n\nvar a = mk(`y`)\n\nvar none t\n\nfunc reset(p *u) { *p = none }\n\nfunc main() { reset(&none); use(len(a.m)) }", "`y`", "`z`", "main.a: " + mayHave},
+		{"assigned to what a function returns", "type t struct{ m map[string]string }\n\nfunc mk(s string) *t { return &t{map[string]string{s: s}} }\n\nvar a = mk(`y`)\n\nfunc (x *t) self() *t { return x }\n\nfunc main() { *a.self() = t{}; use(len(a.m)) }", "`y`", "`z`", "main.a: " + kept},
+		{"assigned to what a function returns, of another type", "type t struct{ m map[string]string }\n\nfunc mk(s string) *t { return &t{map[string]string{s: s}} }\n\nvar a = mk(`y`)\n\nvar n int\n\nfunc count() *int { return &n }\n\nfunc main() { *count() = len(a.m) }", "`y`", "`z`", "main.a"},
 		{"old one appended", "var a = reg(1)\n\nvar all []int\n\nfunc reg(n int) int { all = append(all, n); return n }\n\nfunc main() { use(a) }", "reg(1)", "reg(2)", "main.a: computing the old one used main.all, which the program may change"},
 		{"old one printed", "var a = say(1)\n\nfunc say(n int) int { fmt.Println(n); return n }\n\nfunc main() { use(a) }", "say(1)", "say(2)", "main.a: computing the old one used fmt.Println, which may have left something behind"},
 		{"old one printed through a function value", "var a = call(say)\n\nfunc call(f func() int) int { return f() }\n\nfunc say() int { fmt.Println(1); return 1 }\n\nfunc main() { use(a) }", "call(say)", "call(say) + 1", "main.a: computing the old one used fmt.Println, which may have left something behind"},
@@ -77,6 +87,21 @@ func use(any) {}
 		{"pointers to what a method in another variable made", "type K struct{ n string }\n\ntype R struct{ s string; k *K }\n\ntype M struct{}\n\nfunc (M) make() *K { return &K{`k`} }\n\ntype maker interface{ make() *K }\n\nvar m maker = M{}\n\nvar a = []R{{str(`x`), m.make()}}\n\nvar held *K\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a: computing the old one used main.m, which the program may change"},
 		{"pointers into an array that it made", "type K struct{ n string }\n\ntype L [2]K\n\ntype R struct{ s string; k *K }\n\nvar a = []R{{str(`x`), mk()}}\n\nvar held *K\n\nfunc mk() *K { l := new(L); return &l[1] }\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a: " + kept + " (field k)"},
 		{"pointers to what generic code made", "type K struct{ n string }\n\ntype R struct{ s string; k *K }\n\nvar a = []R{{str(`x`), ptr(K{`k`})}}\n\nvar held *K\n\nfunc ptr[T any](v T) *T { return &v }\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a: " + kept + " (field k)"},
+		{"error of another variable", "var e = fmt.Errorf(`x`)\n\nvar a = e\n\nfunc main() { use(a) }", "a = e", "a = fmt.Errorf(`y`)", "main.a: code may compare errors with the old one"},
+		{"error that becomes that of another variable", "var e = fmt.Errorf(`x`)\n\nvar a = fmt.Errorf(`y`)\n\nfunc main() { use(a) }", "fmt.Errorf(`y`)", "e", "main.a: code may compare errors with the old one"},
+		{"error from a function", "var a = mk(1)\n\nfunc mk(n int) error { return fmt.Errorf(`%d`, n) }\n\nfunc main() { use(a) }", "mk(1)", "mk(2)", "main.a: code may compare errors with the old one"},
+		{"goroutine", "type T struct{ n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc (t *T) get() { use(t.n) }\n\nfunc main() { go a.get() }", "mk(1)", "mk(3)", "main.a: " + started},
+		{"goroutine of a function", "var a = mk(1)\n\nfunc mk(n int) func() { return func() { use(n) } }\n\nfunc main() { go a() }", "mk(1)", "mk(3)", "main.a: " + started},
+		{"goroutine of a field", "type T struct{ n int }\n\ntype U struct{ t *T }\n\nvar a = mk(1)\n\nfunc mk(n int) *U { return &U{&T{n}} }\n\nfunc (t *T) get() { use(t.n) }\n\nfunc main() { go a.t.get() }", "mk(1)", "mk(3)", "main.a: " + started},
+		{"embedded map", "type M map[string]int\n\nfunc (m M) hit() { m[`x`]++ }\n\ntype T struct{ M; n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{M{}, n} }\n\nfunc main() { a.hit() }", "mk(1)", "mk(3)", "main.a: " + mayHave},
+		{"embedded map in a method", "type M map[string]int\n\nfunc (m M) hit() { m[`x`]++ }\n\ntype T struct{ M; n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{M{}, n} }\n\nfunc (t *T) get() int { t.hit(); return t.n }\n\nfunc main() { use(a.get()) }", "mk(1)", "mk(3)", "main.a: " + mayHave + " (field M)"},
+		{"embedded number", "type N int\n\nfunc (n *N) hit() { *n++ }\n\ntype T struct{ N; n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{0, n} }\n\nfunc main() { a.hit() }", "mk(1)", "mk(3)", "main.a: " + mayHave},
+		{"embedded number in a method", "type N int\n\nfunc (n *N) hit() { *n++ }\n\ntype T struct{ N; n int }\n\nvar a = mk(1)\n\nfunc mk(n int) T { return T{0, n} }\n\nfunc (t *T) get() int { t.hit(); return t.n }\n\nfunc main() { use(a.get()) }", "mk(1)", "mk(3)", "main.a: code has a pointer to it"},
+		{"embedded map that is not changed", "type M map[string]int\n\nfunc (m M) hit() { m[`x`]++ }\n\ntype T struct{ M; n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{n: n} }\n\nfunc main() { use(a.n) }", "mk(1)", "mk(3)", "main.a"},
+		{"assigned by generic code", "type T struct{ n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc zero[P any](p *P) { var z P; *p = z }\n\nfunc (t *T) set() { zero(t) }\n\nfunc main() { a.set() }", "mk(1)", "mk(3)", "main.a: " + mayHave},
+		{"assigned by another name", "type T struct{ n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc (t *T) set() { var p = t; *p = *mk(0) }\n\nfunc main() { a.set() }", "mk(1)", "mk(3)", "main.a: " + mayHave},
+		{"assigned as another type", "type T struct{ n int }\n\ntype U T\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc (t *T) set() { p := (*U)(t); *p = U{} }\n\nfunc main() { a.set() }", "mk(1)", "mk(3)", "main.a: " + mayHave},
+		{"called one that counts", "var f = count()\n\nfunc count() func() int { n := 0; return func() int { n++; return n } }\n\nvar a = f()\n\nfunc main() { use(a + f()) }", "a = f()", "a = num(5)", "main.a: computing the old one used main.count.func1, which may have left something behind"},
 		{"gone", "var a = str(`x`)\n\nfunc main() {}", "var a = str(`x`)", "", ""},
 		{"gone with what it did", "var a = reg(1)\n\nvar all []int\n\nfunc reg(n int) int { all = append(all, n); return n }\n\nfunc main() {}", "var a = reg(1)", "", "the code of a value that is gone used main.all, which the program may change"},
 	} {
@@ -114,6 +139,13 @@ func checkAgain(t *testing.T, before, after string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, r := range []string{old.File, now.File} {
+		types, err := Instances(r, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		uses.Merge(types)
+	}
 	archives := map[string]string{}
 	data, err := fmtArchives()
 	if err != nil {
@@ -133,7 +165,9 @@ func checkAgain(t *testing.T, before, after string) string {
 		// As withInits has it. Go 1.25 leaves out the folder.
 		captures[filepath.ToSlash(dir)+"/main.go"+line], captures["main.go"+line] = desc, desc
 	}
-	around := &Around{Uses: uses, Near: uses, Self: uses, Types: types,
+	made, now2 := MadeErrors(map[string][]byte{"a.go": []byte(before)}), MadeErrors(map[string][]byte{"b.go": []byte(after)})
+	maps.DeleteFunc(made, func(v string, _ bool) bool { return !now2[v] })
+	around := &Around{Uses: uses, Near: uses, Self: uses, Types: types, Errors: made,
 		Captures: func(string) Captures { return captures }, Leaks: func(string) Leaks { return old.Leaks() }}
 	err = in.Depend(around)
 	if err == nil {
@@ -175,17 +209,32 @@ func TestPointersCopies(t *testing.T) {
 		{"f(&x.y)", "&x &y ^x.y ^y"},
 		{"f(fmt.Sprint(x))", ""},
 		{"*p = x", "*T <p @x"},
-		{"q := p; *q = t{}", "*T <q @p @t"},
+		{"q := p; *q = t{}", "*T *t <q @p @t"},
+		{"var q = p; *q = x", "*T <q @p @x"},
+		{"q := (*t)(p); *q = x", "*T *t <q @p @x"},
+		{"q := f(); *q = x", "*()f <q @x"},
+		{"*x.f() = y", "*()f @y"},
+		{"q := F(); *q = x", "*? <q @x"},
+		{"q := (func() *t)(nil)(); *q = x", "*? <q @nil @x"},
+		{"switch q := x.(type) { case *t: *q = y }", "*t <q @x @y"},
+		{"switch q := x.(type) { case *t, *T: *q = y }", "*? <q @x @y"},
+		{"q, ok := x.(*t); *q = y", "*t <q @x @y"},
+		{"q := f(); *q = 1", "<q"},
+		{"*p++", "*T <p"},
+		{"f(maps.Keys(x))", "@x"},
+		{"f(maps.Clone(x))", ""},
+		{"go x.m()", "%m %x"},
+		{"go func() { x.m() }()", ""},
 	} {
 		file := filepath.Join(t.TempDir(), fmt.Sprintf("p%d.go", i))
-		write(t, file, "package p\n\nimport \"fmt\"\n\nfunc (p *T) g() { "+tc.code+" }\n")
+		write(t, file, "package p\n\nimport (\"fmt\"; \"maps\")\n\nfunc (p *T) g() { "+tc.code+" }\n")
 		p, err := PointersIn([]string{file})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var got []string
 		for key := range p {
-			if strings.ContainsRune("@:&<*^", rune(key[0])) {
+			if strings.ContainsRune("@:&<*^%", rune(key[0])) {
 				got = append(got, key)
 			}
 		}

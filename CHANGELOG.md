@@ -5,7 +5,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 ## Unreleased
 
 ### Changed
-- A changed initial value that has to be computed no longer restarts the program if it only is a value: a regular expression, a template, a row in a map literal, an error, a table that a few calls build. hgo computes it again, with those that are computed from it, and sets it with the patch. It restarts, and says why, if code may have changed or copied the old value, if startup used it, or if computing it did more than that. [Computed values](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#computed-values)
+- A changed initial value that has to be computed no longer restarts the program if it only is a value: a regular expression, a template, a row in a map literal, an error, a table that a few calls build. hgo computes it again, with those that are computed from it, and sets it with the patch. It restarts, and says why, if code may have changed or copied the old value, if startup used it, or if computing it did more than that. Before it sets the new value, it looks through the program's memory for anything that still has the old one. [Computed values](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#computed-values)
 - Removing a global with such a value, and moving one to another line or file, no longer restarts the program either.
 
 ## v0.8.1 — 2027-01-01
