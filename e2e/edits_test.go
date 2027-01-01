@@ -109,6 +109,45 @@ func TestRemovedPackage(t *testing.T) {
 	step(t, s, "the import too", map[string]string{"main.go": without("v5")}, Patched, "v5 alone")
 }
 
+// TestPlugin edits a program that imports package plugin. Its linker gives
+// functions two names, and shortens those of types.
+func TestPlugin(t *testing.T) {
+	const imports = `	"os/signal"
+	"plugin"
+	"example.com/app/pair"`
+	const decls = `
+type key struct{ a, b string }
+
+var seen = map[any]int{}
+
+func open() string {
+	if _, err := plugin.Open("none.so"); err == nil {
+		return "opened"
+	}
+	signal.Ignore()
+	return "no plugin"
+}
+`
+	prog := func(page string) string { return serve(imports, "page()", decls+"\nfunc page() string { "+page+" }\n") }
+	pkg := func(sep string) string {
+		return "package pair\n\ntype Of[A comparable, B any] struct {\n\tA A\n\tB B\n}\n\nfunc (p Of[A, B]) Less(o Of[A, B], less func(a, b A) bool) bool { return p.A == o.A || less(p.A, o.A) }\n\nfunc Sep() string { return \"" + sep + "\" }\n"
+	}
+	s := startOne(t, map[string]string{
+		"main.go":      prog(`seen[key{"a", "b"}]++; return fmt.Sprint("v1 ", open(), pair.Sep(), seen[key{"a", "b"}])`),
+		"pair/pair.go": pkg(" 1 "),
+	})
+	step(t, s, "a function", map[string]string{"main.go": prog(`seen[key{"a", "b"}]++; return fmt.Sprint("v2 ", open(), pair.Sep(), seen[key{"a", "b"}])`)}, Patched, "v2 no plugin 1 2")
+	step(t, s, "one of another package", map[string]string{"pair/pair.go": pkg(" 2 ")}, Patched, "v2 no plugin 2 3")
+	step(t, s, "types that are new to the program", map[string]string{"main.go": prog(`
+	type longer struct{ name, and, more string; n [3]int }
+	seen[longer{name: "x"}]++
+	seen[struct{ key; n int }{key{"a", "b"}, 1}]++
+	p := pair.Of[key, map[string]longer]{A: key{"a", "b"}, B: map[string]longer{"y": {n: [3]int{1, 2, 3}}}}
+	_, isKey := any(p.A).(key)
+	_, isOld := any(seen).(map[any]int)
+	return fmt.Sprint("v3 ", len(seen), seen[longer{name: "x"}], seen[key{"a", "b"}], isKey, isOld, p.Less(p, nil), p.B["y"].n)`)}, Patched, "v3 3 1 3 true true true [1 2 3]")
+}
+
 // TestClosures edits closures that exist already, made at startup: they must
 // run their own new code with their own variables, or keep the old.
 func TestClosures(t *testing.T) {

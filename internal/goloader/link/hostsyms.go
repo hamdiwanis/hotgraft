@@ -6,6 +6,8 @@ import (
 	"debug/pe"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 )
 
 // hotgraft: the host binary's symbol table, read with the standard library.
@@ -119,7 +121,30 @@ func elfSymbols(f *elf.File) ([]hostSym, error) {
 		}
 		out = append(out, hostSym{Name: s.Name, Addr: s.Value, Code: code})
 	}
-	return out, nil
+	return withoutDoubles(out), nil
+}
+
+// withoutDoubles leaves out the second symbol of a function. In a program that
+// imports package plugin, the linker writes local.F next to each function F.
+// A package can be called local too: then there is no F at that address.
+func withoutDoubles(syms []hostSym) []hostSym {
+	const prefix = "local."
+	double := map[string]uint64{}
+	for _, s := range syms {
+		if name, ok := strings.CutPrefix(s.Name, prefix); ok && s.Code == 'T' {
+			double[name] = s.Addr
+		}
+	}
+	if len(double) == 0 {
+		return syms
+	}
+	found := map[string]bool{}
+	for _, s := range syms {
+		if addr, ok := double[s.Name]; ok && addr == s.Addr {
+			found[prefix+s.Name] = true
+		}
+	}
+	return slices.DeleteFunc(syms, func(s hostSym) bool { return found[s.Name] })
 }
 
 func machoSymbols(f *macho.File) []hostSym {
