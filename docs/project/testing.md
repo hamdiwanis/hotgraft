@@ -173,6 +173,8 @@ The tests of the VS Code extension run on Linux, macOS and Windows with one Go v
 
 When there is a release candidate of the next Go version, a separate job runs the same tests with it on Linux (amd64 and arm64), macOS arm64 and Windows amd64. A failure there does not fail a pull request, since the candidate may be at fault, but it does fail the weekly run.
 
+Sometimes GitHub has no Apple silicon machine free and gives a job up before it began (`The job was not acquired by Runner`). If a run failed for nothing else, the workflow [rerun-lost-jobs](https://github.com/hamdiwanis/hotgraft/actions/workflows/rerun-lost-jobs.yml) starts those jobs again, up to three times. It never repeats a test that failed.
+
 ## In an emulator
 
 Without the hardware, Wine runs the Windows tests on Linux, and qemu's user mode the arm64 ones, with `binfmt_misc` to start the programs that `hgo` builds. That finds most mistakes before a push. It does not replace CI on real machines:
