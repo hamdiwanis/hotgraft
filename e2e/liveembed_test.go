@@ -298,16 +298,20 @@ func TestEmbedLiveCgo(t *testing.T) {
 // TestEmbedLiveSaving: a program that writes to a file that it embeds all the
 // time restarts, as it does without -live-embeds.
 func TestEmbedLiveSaving(t *testing.T) {
-	s := startFlags(t, map[string]string{"data/log.txt": "x", "main.go": serve("\t\"embed\"\n\t\"time\"", `"fine"`, `
+	s := startFlags(t, map[string]string{"data/log.txt": "00000000", "main.go": serve("\t\"embed\"\n\t\"time\"", `"fine"`, `
 //go:embed data
 var data embed.FS
 
 func init() {
 	http.HandleFunc("/write", func(w http.ResponseWriter, r *http.Request) {
 		go func() {
-			for i := 0; ; i++ { // not in place: it would be empty now and then, as often before
-				_ = os.WriteFile("log.new", fmt.Append(nil, i), 0o600)
-				_ = os.Rename("log.new", "data/log.txt")
+			// In place, but never empty: it would be that often, and so the same.
+			// A new file in its place has to wait for the disk if that is busy.
+			for i := 0; ; i++ {
+				if f, err := os.OpenFile("data/log.txt", os.O_WRONLY, 0); err == nil {
+					_, _ = f.WriteAt(fmt.Appendf(nil, "%08d", i), 0)
+					_ = f.Close()
+				}
 				time.Sleep(time.Millisecond)
 			}
 		}()
