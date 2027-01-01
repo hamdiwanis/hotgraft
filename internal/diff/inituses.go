@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"go/types"
 	"maps"
 	"slices"
 	"strings"
@@ -55,7 +56,11 @@ var (
 // does not tell, the variable goes to Init.Reads. Packages from elsewhere are
 // not looked at: what they export can be called at any time. That they may find
 // another environment than at startup only counts if the program sets it.
-func CheckInits(objects map[string]string, without []string, pkgPath string, after Compilation, inits []proto.Init, saved map[string]*Result, uses Pointers) error {
+//
+// pkg is the package with its types, which can tell that a method does not
+// change a variable. It can be nil. again are variables of other packages that get
+// a computed value too.
+func CheckInits(objects map[string]string, without []string, pkgPath string, after Compilation, inits []proto.Init, saved map[string]*Result, uses Pointers, pkg *types.Package, again ...string) error {
 	all := map[string]string{pkgPath: after.File}
 	maps.Copy(all, objects)
 	code, err := readCode(all)
@@ -63,7 +68,8 @@ func CheckInits(objects map[string]string, without []string, pkgPath string, aft
 		return err
 	}
 	prefix := obj.PathToPrefix(pkgPath)
-	w := &initWalk{code: code, uses: uses,
+	w := &initWalk{code: code, uses: uses, pkg: pkg, again: map[string]bool{}, inits: map[string]bool{},
+		setter:  code.setter(&initSide{of: after.sets(prefix)}, pkgPath, objects),
 		changed: map[string]bool{}, fresh: map[string]bool{}, values: map[string]bool{}, moved: map[string]bool{},
 		reads: map[string]bool{}, sets: map[string]string{}, later: map[string]bool{}, old: map[string]bool{}}
 	for pkg, d := range saved {
@@ -83,26 +89,29 @@ func CheckInits(objects map[string]string, without []string, pkgPath string, aft
 		}
 		w.moved[p] = len(d.Closures) > 0
 	}
+	for _, name := range again {
+		w.values[name] = true
+	}
 	for pkg := range all {
 		w.own = append(w.own, obj.PathToPrefix(pkg))
 	}
 	for _, pkg := range without {
 		w.without = append(w.without, obj.PathToPrefix(pkg))
 	}
-	for _, in := range after.Inits {
-		for _, v := range in.Vars {
-			if v != "_" {
-				w.sets[prefix+"."+v] = prefix + "." + in.Func
-			}
-		}
+	for v, in := range after.sets(prefix) {
+		w.sets[v] = prefix + "." + in.Func
 	}
+	w.steady = &steady{uses: uses, own: func(path string) bool { return all[path] != "" }}
 	for name := range w.changed {
 		w.closures = w.closures || strings.HasPrefix(name, prefix+".init.")
 	}
 	for _, in := range inits {
-		w.fresh[in.Func] = true
+		w.fresh[in.Func], w.inits[in.Func] = true, true
 		for _, v := range in.Vars {
 			w.later[v] = true
+		}
+		for _, a := range in.Again {
+			w.again[a.Name] = true
 		}
 	}
 	for _, in := range inits {
@@ -124,6 +133,19 @@ func CheckInits(objects map[string]string, without []string, pkgPath string, aft
 	return nil
 }
 
+// sets returns the initial values by the symbols of the variables that they set.
+func (c Compilation) sets(prefix string) map[string]Init {
+	out := map[string]Init{}
+	for _, in := range c.Inits {
+		for _, v := range in.Vars {
+			if v != "_" {
+				out[prefix+"."+v] = in
+			}
+		}
+	}
+	return out
+}
+
 // initWalk is what CheckInits knows, by the names of symbols.
 type initWalk struct {
 	code code
@@ -139,7 +161,13 @@ type initWalk struct {
 	later                  map[string]bool   // variables that are not set yet
 	closures               bool              // closures in initial values changed
 	reads                  map[string]bool   // variables that may have changed
-	old                    map[string]bool   // what holdsOld said
+	// again are variables that get another value, and inits the functions for
+	// initial values, which are the only code that already finds it.
+	again, inits map[string]bool
+	setter       func(name string) string
+	pkg          *types.Package
+	steady       *steady
+	old          map[string]bool // what holdsOld said
 }
 
 // from follows what the function fn uses, and stops at the first thing that it
@@ -151,6 +179,9 @@ func (w *initWalk) from(fn string) (name, why string) {
 		name string
 		old  bool
 	}
+	// Function values that are only stored find everything as it should be by
+	// the time that someone calls them.
+	runs := w.code.runs([]string{fn}, w.setter)
 	seen := map[use]bool{}
 	todo := []use{{fn, false}}
 	for len(todo) > 0 {
@@ -165,6 +196,9 @@ func (w *initWalk) from(fn string) (name, why string) {
 			f, value := strings.CutSuffix(name, "·f")
 			root := rootOf(f)
 			sym, old := w.code[name], !w.isFresh(root)
+			if _, stored := runs.stored[f]; stored {
+				continue
+			}
 			switch {
 			case slices.ContainsFunc(w.without, func(p string) bool { return strings.HasPrefix(name, p+".") }):
 				return f, "which is in a package that uses cgo"
@@ -174,7 +208,9 @@ func (w *initWalk) from(fn string) (name, why string) {
 				return f, "but flags are parsed at startup"
 			case slices.Contains(readEnv, f) && slices.ContainsFunc(setEnv, w.uses.Names):
 				return f, "but the program sets environment variables"
-			case w.values[name]:
+			case w.again[name] && w.inits[u.name]:
+				continue // they share a copy
+			case w.values[name] || w.again[name]:
 				return f, "whose initial value changed in the same save"
 			case w.later[name]:
 				return f, "which gets its initial value later"
@@ -188,10 +224,11 @@ func (w *initWalk) from(fn string) (name, why string) {
 				old = u.old // the compiler's own
 			case !w.isFresh(name) && w.variable(name) != "":
 				typ := w.variable(name)
-				if w.uses.Changes(name, typ) || isFunc(typ) && len(sym.Reloc) == 0 {
+				keeps := w.steady.keeps(w.pkg, name)
+				if w.uses.Changes(name, typ) && !keeps || isFunc(typ) && len(sym.Reloc) == 0 {
 					return f, "which the program may change"
 				}
-				if w.uses.Copies(name) && !basic(typ) && !isFunc(typ) && typ != "type:error" && typ != "type:embed.FS" {
+				if w.uses.Copies(name) && !keeps && !basic(typ) && !isFunc(typ) && typ != "type:error" && typ != "type:embed.FS" {
 					w.reads[name] = true
 				}
 				if by, ok := w.sets[name]; ok && !basic(typ) {

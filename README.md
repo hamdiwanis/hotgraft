@@ -99,10 +99,10 @@ hgo run ./examples/life
 | Function and method bodies, closures, generics, constants (and their users in other packages) | ✅ live |
 | New functions, new imports (including packages with `init`), new globals, also with a computed value | ✅ live |
 | Function signatures, with all callers updated in the same save | ✅ live, unless something could still call the old one |
-| A global's initial value, such as a row in a table, if startup didn't use it and the program didn't change it | ✅ live |
+| A global's initial value, such as a row in a table or a regular expression, if startup didn't use it, the program didn't change it, and nothing else has a computed one | ✅ live |
 | Code in any package of your module or workspace | ✅ live |
 | New or changed struct fields | 🔄 automatic restart, or ✅ live with the experimental `-struct-fields` if the program has no old value in use |
-| Renumbered `iota` constants, globals' types, new values for globals that are computed, `init` code, embedded files, assembly, C code | 🔄 automatic restart |
+| Renumbered `iota` constants, globals' types, `init` code, embedded files, assembly, C code | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).

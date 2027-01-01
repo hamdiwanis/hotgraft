@@ -323,7 +323,7 @@ func TestWeakTypeInTwoPackages(t *testing.T) {
 	}
 	app := compile("app", "package app\n\nimport \"dep\"\n\nvar S []int16\n\nfunc F(n int16) bool { S = []int16{n, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}; return dep.F(n) }\n", "-importcfg", cfg)
 	for range 50 { // the packages are read in random order
-		linker, _, err := goloader.ReadObjFuncs(app, "app", []string{"app.F"}, map[string]uintptr{}, [][2]string{{dep, "dep"}}, nil, nil, false)
+		linker, _, err := goloader.ReadObjFuncs(app, "app", []string{"app.F"}, map[string]uintptr{}, [][2]string{{dep, "dep"}}, nil, nil, false, goloader.Made{})
 		if err != nil {
 			t.Fatal(err)
 		}

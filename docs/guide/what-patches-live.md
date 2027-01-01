@@ -21,6 +21,8 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
 | New globals whose value is computed (`var cache = newCache()`, a map literal), if [what they use is as it was at startup](#new-globals-with-a-computed-value) | <span class="chip live">live</span> |
 | A global's initial value (`var limit = 10` to `20`, a row in a table of structs), if the program [has not changed the variable and nothing at startup used it](#new-initial-values) | <span class="chip live">live</span> |
+| A global's computed initial value (a regular expression, a template, a row in a map), if it [only is a value, and only the variable has it](#computed-values), and the values of others that are computed from it | <span class="chip live">live</span> |
+| Removing a global whose computed value left nothing behind, or moving it to another line or file | <span class="chip live">live</span> |
 | Anonymous struct types, `defer`/`recover`, new goroutines | <span class="chip live">live</span> |
 | Functions that call assembly functions | <span class="chip live">live</span> |
 | Go code in a package that [uses cgo](projects.md#cgo) | <span class="chip live">live</span> |
@@ -32,12 +34,12 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | A method that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | A new name in the middle of an `iota` block, or another edit after which [a value belongs to another name](#renumbered-constants) | <span class="chip restart">restart</span> |
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
-| New globals whose value is computed in [other cases](#new-globals-with-a-computed-value), and removing one | <span class="chip restart">restart</span> |
+| New globals whose value is computed in [other cases](#new-globals-with-a-computed-value), and removing one that did more than compute a value | <span class="chip restart">restart</span> |
 | Changing a global's type, even to one of the same size | <span class="chip restart">restart</span> |
-| A global's initial value in [other cases](#new-initial-values), also if the old or the new one is computed | <span class="chip restart">restart</span> |
+| A global's initial value in [other cases](#new-initial-values), and a computed one that [something else may have](#computed-values) | <span class="chip restart">restart</span> |
 | A function that becomes a variable, or the other way round | <span class="chip restart">restart</span> |
 | A generic function that uses its type parameters in a new way (a `map[string]T` it did not have before) | <span class="chip restart">restart</span> |
-| `init` functions and other package initialization code, including the entries of a global's map literal | <span class="chip restart">restart</span> |
+| `init` functions, `var _ = register(...)` and other package initialization code | <span class="chip restart">restart</span> |
 | Removing `import _ "x"`: what the `init` of `x` registered can't be taken back | <span class="chip restart">restart</span> |
 | Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files) | <span class="chip restart">restart</span> |
 | Assembly (`.s` files) | <span class="chip restart">restart</span> |
@@ -114,7 +116,7 @@ That works for values the compiler can lay out before the program runs: numbers,
 
 - **the program changed the variable**, or anything the value contains, such as one element of a slice. The new value would undo that.
 - **startup used it.** What an `init` function or the initial value of another global made of the old value would stay as it was. hgo looks at all the code that startup may call, in every package that can use the variable, and restarts if any of it does so.
-- **the value is computed**, by a function call for example. Maps are too: the program fills them when it starts.
+- **the value is computed**, by a function call for example, unless it meets the conditions [below](#computed-values). Maps are computed too: the program fills them when it starts.
 - **the variable changes its type.**
 - **it gets shorter while in use.** A loop over a slice by index would run past the new end. If a slice or a string in the value gets shorter, a pointer `nil`, or an interface holds another type, no function that uses the variable may be running, and no code may have a pointer to it (`&limits`, or a variable that is a pointer itself). Neither may code use it that can run although it is gone from the source: a function you deleted, or a closure that [keeps its old code](#closures).
 - **code has a pointer to an element of a slice** in the value (`&limits[i]`), and that slice changes. It gets a new array, and the pointer would stay with the old one.
@@ -122,6 +124,28 @@ That works for values the compiler can lay out before the program runs: numbers,
 Code that has a pointer to the variable, or to an object in it, sees the new values too: with `var store = &Store{Limit: 10}`, the server that `main` made with `NewServer(store)` gets the new limit. A slice whose elements change gets a new array, so code that copied a slice, a string or a number out of the variable keeps what it copied: a router built in `main` from a table of routes still has the old routes. That is the same as with a function that `main` called once, and [`reload.OnPatch`](#what-was-made-at-startup) helps with both. A function in the middle of its work can see the old value first and then the new one, as if another goroutine had assigned it.
 
 A variable that gets its value from `-ldflags "-X main.version=..."` keeps that, whatever the source says, as in a fresh build.
+
+### Computed values
+
+```go
+var versionRE = regexp.MustCompile(`^v\d+$`)   // edit the expression
+
+var engines = map[string]string{              // or a row
+	"kagi": "https://kagi.com/search?q={QUERY}",
+}
+```
+
+If the initial value of a global has to be computed and is another one after a save, hgo runs its code again, with the new code of the functions that it calls, and sets the variable together with the rest of the patch. The globals whose initial values are computed from it are computed again too. hgo can't compare such a value with the one that the program started with, so it has to see in the source of your packages, and in the compiled code, that the old one can go without a trace. All of this has to be so:
+
+- **Nothing may have changed it.** No code assigns to the variable or to something in it, takes the address of it, or calls a method that could change it. hgo goes by names: `x.rules = nil` anywhere counts for each field `rules` that a pointer in the value leads to.
+- **Nothing else has it.** If code copies the variable, or a pointer, map, slice or function in it, to another variable, to a field or as an argument (`newServer(engines)`), that copy would stay the old one. Calls of its methods, lookups, loops, and functions such as `len`, `slices.Contains`, `maps.Keys` or `fmt.Println` are fine. So are copies of a number or a string, which keep what they copied, as [above](#new-initial-values).
+- **Startup did not use it**, apart from the initial values that are computed again. Your packages' `init` functions count, and so does what they may call.
+- **The old code only computed a value.** It may call functions of yours, and those of the standard library that only make something of their arguments: `regexp.MustCompile`, `template.New(...).Parse`, `strings.NewReplacer`, `errors.New`, `fmt.Sprintf`, `time.Date`, `slices.Concat` and the like. What opens a file, starts a goroutine, takes a lock, registers something or calls a library that hgo does not know may have left something behind, or would do it twice.
+- **It has no state that hgo can't see**: an interface other than `error`, a channel, a `sync.Mutex` or another struct of a library, or a function that counts in a variable of its own.
+
+For the new value the conditions of [new globals](#new-globals-with-a-computed-value) hold as well. An error variable (`var errFull = errors.New("full")`) stays the same error and only gets another text, so `errors.Is` still finds one that was returned before.
+
+A global that is gone from the source does not restart the program if its code only computed a value in this sense. The same goes for one that moved to another line or file, and for another order of values that don't depend on each other. With `-struct-fields`, a save that also changes the fields of a type restarts.
 
 ### New globals with a computed value
 
@@ -143,7 +167,7 @@ The program restarts instead if
 
 - **it uses a global that the program changes**, of any package of yours. After a start it would find the first value, and since such code normally runs before anything else, it may not take the lock that others take. hgo looks for assignments, `&x`, method calls and the like in the source, and for tables that are only passed around, it checks that they still hold what the source says.
 - **it uses something from the same save that is not live yet**: an existing function that changed, if it is called by one that didn't or used as a value, or a global with a new initial value.
-- **other initialization code changed too**: the initial value of another computed global, `var _ = register(...)`, or an `init` function. Removing a global with a computed value counts as well, since what its code did can't be undone.
+- **other initialization code changed too**: `var _ = register(...)`, an `init` function, or the initial value of another global that [can't be computed again](#computed-values). Removing a global counts as well if its code may have left something behind, since that can't be undone.
 - **it reads an environment variable, and your code sets some** (`os.Setenv`). hgo can't tell if a library does, such as one that loads a `.env` file.
 - **it defines a command line flag**, since flags are parsed at startup.
 - **it declares a type**, inside a function literal: such types are numbered through the package.

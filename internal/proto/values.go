@@ -54,4 +54,21 @@ type Init struct {
 	// refers to, to compute that of others. If the program was linked without
 	// one, it is zero, and init has not set it.
 	Unset []string `json:"unset,omitempty"`
+	// Again are those of Vars that the program has, and that get their initial
+	// value again because that changed. They get it with the rest of the patch:
+	// until then, the functions of the package's Inits share a copy of each.
+	Again []Again `json:"again,omitempty"`
+}
+
+// Again is a variable whose initial value is computed again.
+type Again struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	// Error means that it is an error that errors.New or fmt.Errorf made. Others
+	// may compare with it, so it stays the same one, with another text.
+	Error bool `json:"error,omitempty"`
+	// Text means that it is a string, and Shrinks that code which has looked at
+	// the old value may find less in the new one (Value.Shrinks).
+	Text    bool `json:"text,omitempty"`
+	Shrinks bool `json:"shrinks,omitempty"`
 }

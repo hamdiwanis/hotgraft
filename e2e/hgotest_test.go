@@ -289,7 +289,7 @@ func TestHgoTest(t *testing.T) {
 
 	// A save that restarts any program.
 	code = strings.Replace(storeGo, "map[string]int{}", "map[string]int{\"b\": 3}", 1)
-	s.run("a variable", map[string]string{"store/store.go": code}, true, "initialization changed: store.init", "run 1 of setup 2\n")
+	s.run("a variable", map[string]string{"store/store.go": code}, true, "initial value changed, and store.Seed, which runs only once, may have used the old one: store.data", "run 1 of setup 2\n")
 
 	// With room on the stack: see withRoom in the agent's tests.
 	bad := strings.Replace(tests, "runs++", "var room [32 << 10]byte; var p *int; *p = int(room[copy(room[:], t.Name())])", 1)

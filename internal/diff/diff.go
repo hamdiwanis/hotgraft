@@ -135,11 +135,13 @@ type Result struct {
 	Warnings []string // changes hotgraft cannot apply (types, globals)
 	Values   []Value  // variables whose initial value changed: set these
 	InInit   []string // those among them that PKG.init uses, or sets in part
-	// NewVars are the new variables that the package's init sets. Each has a
-	// warning. If OnlyInit is set, there are no others, but maybe one that
-	// PKG.init changed: then the program may be able to do without a restart
-	// (NewInits).
+	// NewVars are the new variables that the package's init sets, and NotLaid
+	// those with another initial value that is or was computed, as far as they
+	// are not in InInit. Each has a warning. If OnlyInit is set, there are no
+	// others, but maybe one that PKG.init changed: then the program may be able
+	// to do without a restart (NewInits).
 	NewVars  []string
+	NotLaid  []string
 	OnlyInit bool
 	OtherNew []string // the other new variables, which the compiler laid out
 	// Closures tells where the closures of the old code went, for those that
@@ -447,7 +449,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		default:
 			if v, ok := valueChange(oldHash, newHash, name); ok {
 				res.Values = append(res.Values, v)
-				if init := prefix + ".init"; refersTo(oldSyms[init], name) || refersTo(newSyms[init], name) {
+				if computed(oldSyms, prefix, name) || computed(newSyms, prefix, name) {
 					res.InInit = append(res.InInit, name)
 				}
 				continue
@@ -455,6 +457,7 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			// The running program holds the variable's current value; a new
 			// initial value only takes effect from a fresh start.
 			res.Warnings = append(res.Warnings, "initial value changed (it only applies at startup): "+name)
+			res.NotLaid = append(res.NotLaid, name)
 		}
 	}
 	slices.Sort(res.Warnings)
@@ -467,8 +470,9 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	res.Remains = res.remains(oldObj.Remains, replaced)
 	slices.Sort(res.InInit)
 	slices.Sort(res.NewVars)
+	slices.Sort(res.NotLaid)
 	slices.Sort(res.OtherNew)
-	res.OnlyInit = len(res.NewVars) > 0 && len(res.Warnings) == len(res.NewVars)+ofVars
+	res.OnlyInit = len(res.Warnings) > 0 && len(res.Warnings) == len(res.NewVars)+len(res.NotLaid)+ofVars
 	slices.SortFunc(res.Values, func(a, b Value) int { return strings.Compare(a.Name, b.Name) })
 	return res, nil
 }
@@ -1067,9 +1071,4 @@ func API(files []string) (string, error) {
 		}
 	}
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
-}
-
-// refersTo reports whether s, which can be nil, refers to the symbol name.
-func refersTo(s *obj.ObjSymbol, name string) bool {
-	return s != nil && slices.ContainsFunc(s.Reloc, func(r obj.Reloc) bool { return r.SymName == name })
 }

@@ -15,24 +15,36 @@ import (
 // compute, and what those call. What that code made of a variable stays as it
 // is when the variable gets another value.
 //
-// It is found from what the symbols of the objects refer to. That can't tell
-// what a function value or an interface is used for, so a function counts as
-// called if startup code refers to it, directly or through data, and so does a
-// method if startup code puts a value of its type in an interface.
+// It is found from what the symbols of the objects refer to (runs.go). That
+// can't tell which function value a call runs. So if startup code calls any, a
+// function counts as called if startup code refers to it, directly or through
+// data, and so does a method if startup code puts a value of its type in an
+// interface.
 type Startup struct {
-	code code
-	by   map[string]string // the init function that reaches a symbol
+	by map[string]string // the init function that reaches a symbol
 }
 
 // NewStartup reads the objects of a program's packages, by package path. Only
 // what those packages contain is looked at. more are functions that ran only
 // once too, by symbol, such as TestMain in a program of hgo test.
 func NewStartup(objects map[string]string, more ...string) (*Startup, error) {
-	code, err := readCode(objects)
+	return StartupOf(objects, nil, more...)
+}
+
+// StartupOf is NewStartup for a part of a program. imported are packages that
+// those in objects import. Their own initialization comes earlier and can't have
+// to do with a variable that is asked for, but what it calls of them is not
+// unknown.
+func StartupOf(objects, imported map[string]string, more ...string) (*Startup, error) {
+	all := maps.Clone(imported)
+	if all == nil {
+		all = map[string]string{}
+	}
+	maps.Copy(all, objects)
+	code, err := readCode(all)
 	if err != nil {
 		return nil, err
 	}
-	s := &Startup{code, map[string]string{}}
 	var roots []string
 	for pkg := range objects {
 		prefix := obj.PathToPrefix(pkg)
@@ -43,10 +55,7 @@ func NewStartup(objects map[string]string, more ...string) (*Startup, error) {
 		}
 	}
 	slices.Sort(roots)
-	for _, r := range append(roots, more...) {
-		s.visit(r, r)
-	}
-	return s, nil
+	return &Startup{code.runs(append(roots, more...), nil).by}, nil
 }
 
 // code is the symbols of several packages.
@@ -69,19 +78,6 @@ func readCode(objects map[string]string) (code, error) {
 		}
 	}
 	return all, nil
-}
-
-func (s *Startup) visit(name, root string) {
-	todo := []string{name}
-	for len(todo) > 0 {
-		name := todo[len(todo)-1]
-		todo = todo[:len(todo)-1]
-		if _, ok := s.by[name]; ok {
-			continue
-		}
-		s.by[name] = root
-		todo = append(todo, s.code.uses(name)...)
-	}
 }
 
 // uses returns what a symbol may use, call or lead to.

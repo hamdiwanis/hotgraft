@@ -102,7 +102,7 @@ func patchCmd(args []string) error {
 			return errors.New("no function bodies changed")
 		}
 		if c.res.PkgPath == "main" {
-			err = checkValues(edit{c, d}, []edit{{c, d}}, []*session{s}, nil)
+			err = checkValues(edit{c, d}, d.Values, []edit{{c, d}}, []*session{s}, nil)
 		} else if len(d.Values) > 0 {
 			// Those that import the package are not known here.
 			err = needsRestart("initial value changed, and other packages may have used the old one at startup: " + names(varsOf(d)))
@@ -165,6 +165,7 @@ type session struct {
 	imported   map[string]bool           // the import paths of everything it imports, or did earlier in the process
 	pointers   diff.Pointers             // in its code, or in what was its code earlier in the process
 	links      *diff.Links               // of base, for startupOnly; nil until it needs them
+	patched    map[string]bool           // the functions that it did not start with (hgo patch doesn't need them)
 	behind     map[string]bool           // the variables that earlier code uses which can still run (diff.Result.Behind)
 	generics   *diff.Generics            // the generic types of the running code
 	types      genericTypes              // for hgo patch; hgo run has one for all packages
@@ -267,8 +268,8 @@ type compiled struct {
 	against string
 	deps    map[string]string
 	cancel  func() // ends the compiler's report, if that is not needed
-	// inits set new variables, in initObject: the same code as in res.Object,
-	// and the functions for that.
+	// inits set new variables, and others again, in initObject: the same code as
+	// in res.Object, and the functions for that.
 	inits      []proto.Init
 	initObject string
 	// relayout is what the save does to types, over all packages; nil without
@@ -400,6 +401,12 @@ func (s *session) accept(c *compiled, d *diff.Result) error {
 		s.pointers = diff.Pointers{}
 	}
 	s.pointers.Merge(c.pointers)
+	if s.patched == nil {
+		s.patched = map[string]bool{}
+	}
+	for _, f := range d.Changed {
+		s.patched[f] = true
+	}
 	if s.behind == nil {
 		s.behind = map[string]bool{}
 	}
@@ -537,6 +544,7 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		d.Warnings = slices.DeleteFunc(d.Warnings, func(w string) bool {
 			return strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")
 		})
+		d.OnlyInit = false
 	}
 	if !d.OnlyInit || s.sources == nil || len(why) > 0 { // initsOf looks at the others
 		for _, w := range warnings(d) {

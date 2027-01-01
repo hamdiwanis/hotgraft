@@ -763,17 +763,26 @@ func (t *testRun) variables(r *runner) (map[string]int64, error) {
 }
 
 // setup returns the functions that run once, for checkValues. main leads to the
-// tests too, so it is not among them, but what it calls is.
-func (t *testRun) setup(r *runner) ([]string, error) {
+// tests too, so it is not among them, but what it calls is. others are those
+// that do so for another reason than the initialization of a package, for
+// initsOf: that looks at each part of the initialization.
+func (t *testRun) setup(r *runner) (all, others []string, err error) {
 	if t == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	once, _, err := t.once(r)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	refs := map[string]diff.Refs{}
+	for d := range r.sessions {
+		maps.Copy(refs, t.graph[d])
+	}
+	delete(refs, "main.hgoLists") // as in once
+	rest, _ := diff.Once(refs, nil)
 	delete(once, "main.main")
-	return slices.Sorted(maps.Keys(once)), nil
+	delete(rest, "main.main")
+	return slices.Sorted(maps.Keys(once)), slices.Sorted(maps.Keys(rest)), nil
 }
 
 // once returns the functions of the running program that ran before the tests,

@@ -253,12 +253,12 @@ func TestInitsRestart(t *testing.T) {
 			"func one() int { return 10 }\n\nfunc two() int { return one() + 1 }\n\nvar sum = two()\n\nfunc get() any { return sum }", "11",
 			"new global set by init, and it uses main.one, which changed in the same save: main.sum"},
 		{"uses a value that changes", "", "var limit = 10\n\nfunc get() any { return limit }", "var limit = 20\n\nvar twice = 2 * limit\n\nfunc get() any { return twice }", "40",
-			"the initialization of variables in main may have used the old one: main.limit"},
+			""},
 		{"flag", "\t\"flag\"", "func get() any { return flag.NArg() }", "var n = flag.Int(\"n\", 5, \"\")\n\nfunc get() any { return *n }", "5",
 			"new global set by init, and it uses flag.Int, but flags are parsed at startup: main.n"},
 		{"another variable is computed differently", "", "var a = add(1, 2)\n\nfunc add(a, b int) int { return a + b }\n\nfunc get() any { return a }",
 			"var a = add(1, 3)\n\nvar b = add(a, 1)\n\nfunc add(a, b int) int { return a + b }\n\nfunc get() any { return b }", "5",
-			"initialization changed: main.init; new global set by init: main.b"},
+			""},
 		{"init function", "", "var a int\n\nfunc get() any { return a }", "var a int\n\nvar b = add(1, 2)\n\nfunc init() { a = b }\n\nfunc add(a, b int) int { return a + b }\n\nfunc get() any { return a }", "3",
 			"initialization changed: main.init.0; new global set by init: main.b"},
 		{"blank", "", "func add(a, b int) int { return a + b }\n\nfunc get() any { return 1 }",
@@ -273,6 +273,10 @@ func TestInitsRestart(t *testing.T) {
 				return map[string]string{"main.go": serve(tc.imports, "get()", decls)}
 			}
 			s := startOne(t, one(tc.old))
+			if tc.reason == "" {
+				step(t, s, tc.name, one(tc.new), Patched, tc.page) // computed again (TestAgain)
+				return
+			}
 			step(t, s, tc.name, one(tc.new), Restart, tc.page)
 			for _, r := range strings.Split(tc.reason, "; ") {
 				because(t, s, r)

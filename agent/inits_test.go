@@ -15,8 +15,8 @@ import (
 )
 
 // adding returns the request for new variables, whose declarations are decls,
-// and a Greet that returns value.
-func adding(t *testing.T, value, decls string) proto.Request {
+// and a Greet that returns value. edits are as for edited.
+func adding(t *testing.T, value, decls string, edits ...string) proto.Request {
 	t.Helper()
 	withInits := func(src string) diff.Compilation {
 		sources, inits, err := diff.Initializers(map[string][]byte{"/src/testprog.go": []byte(src)}, "")
@@ -34,7 +34,7 @@ func adding(t *testing.T, value, decls string) proto.Request {
 	}
 	// At the end, so that the closures in other initial values keep their
 	// names: the process stays, and the next test begins with the first source.
-	before, after := edited(t), edited(t, `return "hello " + name }`, "return "+value+" }")+"\n"+decls
+	before, after := edited(t), edited(t, append(edits, `return "hello " + name }`, "return "+value+" }")...)+"\n"+decls
 	d, err := diff.Objects(object(before), object(after), progPkg)
 	if err != nil {
 		t.Fatal(err)
@@ -43,14 +43,14 @@ func adding(t *testing.T, value, decls string) proto.Request {
 		t.Fatalf("needs a restart: %v", d.Warnings)
 	}
 	now := withInits(after)
-	inits, err := diff.NewInits(withInits(before), now, progPkg, d)
+	in, err := diff.NewInits(withInits(before), now, progPkg, d)
 	if err == nil {
-		err = diff.CheckInits(nil, nil, progPkg, now, inits, map[string]*diff.Result{progPkg: d}, diff.Pointers{"=calls": false, "~names": false})
+		err = diff.CheckInits(nil, nil, progPkg, now, in.Run, map[string]*diff.Result{progPkg: d}, diff.Pointers{"=calls": false, "~names": false}, nil, in.Again()...)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	return proto.Request{Object: now.File, PkgPath: progPkg, Funcs: d.Changed, Closures: d.Closures, Inits: inits}
+	return proto.Request{Object: now.File, PkgPath: progPkg, Funcs: d.Changed, Closures: d.Closures, Inits: in.Run}
 }
 
 // New variables get their initial values from code.
@@ -199,4 +199,65 @@ func TestInitsReads(t *testing.T) {
 	if got := testprog.Greet("x"); got != "hello x" {
 		t.Errorf("Greet returns %q", got)
 	}
+}
+
+// Variables that the program has get another computed value.
+func TestInitsAgain(t *testing.T) {
+	greeting, places, err := testprog.Greeting, testprog.Places, testprog.ErrFull
+	const (
+		oldGreeting = `fmt.Sprint("computed ", Small(1))`
+		oldPlaces   = `{"a": {NewBox(1)}}`
+		oldErr      = `fmt.Errorf("full")`
+	)
+	again := func(req proto.Request) proto.Request { // as CheckAgain does it
+		for _, in := range req.Inits {
+			for i := range in.Again {
+				switch a := &in.Again[i]; a.Name {
+				case progPkg + ".Greeting":
+					a.Text = true
+				case progPkg + ".ErrFull":
+					a.Error = true
+				}
+			}
+		}
+		return req
+	}
+	for i := range 5 {
+		n := fmt.Sprint(i)
+		// The second reads the first, and a new one reads both.
+		apply(t, again(adding(t, "fmt.Sprint(initOfBoth"+n+", Greeting, len(Places), *Places[name][0], ErrFull)", "var initOfBoth"+n+" = len(Greeting) + len(Places)\n",
+			oldGreeting, `fmt.Sprint("number ", `+n+`)`,
+			oldPlaces, `{"x": {NewBox(len(Greeting) + `+n+`)}, "y": nil}`,
+			oldErr, `fmt.Errorf("full `+n+`")`)))
+		runtime.GC()
+		want := fmt.Sprintf("10number %d2 {%d} full %d", i, 8+i, i)
+		if got := testprog.Greet("x"); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		// Also for code that is not new.
+		if testprog.Greeting != "number "+n || *testprog.Places["x"][0] != *testprog.NewBox(8 + i) {
+			t.Errorf("the variables are %q and %v", testprog.Greeting, testprog.Places)
+		}
+		if testprog.ErrFull != err || err.Error() != "full "+n {
+			t.Errorf("the error is %v, and was %v", testprog.ErrFull, err)
+		}
+		apply(t, request(t, "Greet"))
+	}
+
+	// If one fails, all stay as they are.
+	was := testprog.Greeting
+	resp := Apply(again(adding(t, "Greeting", "func initBoom() *Box { panic(\"boom\") }\n", oldGreeting, `fmt.Sprint("other")`, oldPlaces, `{"z": {initBoom()}}`)))
+	if want := "initial value changed, and computing the new one "; resp.OK || !resp.NeedsRestart || !strings.Contains(resp.Error, want) || !strings.Contains(resp.Error, "testprog.Places") {
+		t.Errorf("%+v, want %q", resp, want)
+	}
+	if testprog.Greeting != was || testprog.Places["z"] != nil || testprog.Greet("x") != "hello x" {
+		t.Errorf("after a failure: %q, %v, %q", testprog.Greeting, testprog.Places, testprog.Greet("x"))
+	}
+
+	// Another type of error can't take the place of the old one.
+	resp = Apply(again(adding(t, "ErrFull.Error()", "", oldErr, `fmt.Errorf("full: %w", errors.ErrUnsupported)`)))
+	if want := "initial value changed, and code may compare errors with the old one: "; resp.OK || !resp.NeedsRestart || !strings.Contains(resp.Error, want) {
+		t.Errorf("%+v, want %q", resp, want)
+	}
+	testprog.Greeting, testprog.Places = greeting, places
 }

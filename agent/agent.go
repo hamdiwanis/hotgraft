@@ -292,6 +292,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	again, againNames := againVars(computed)
 	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 {
 		return live()
 	}
@@ -350,11 +351,14 @@ func Apply(req proto.Request) (resp proto.Response) {
 	for _, in := range computed {
 		load = append(load, in.Func)
 	}
-	complete := slices.Clone(made) // the variables that are not missing anything
-	for _, in := range computed {
-		complete = append(complete, in.Unset...)
+	for _, name := range againNames {
+		load = append(load, goloader.ValueOf(name))
 	}
-	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, load, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "", complete...)
+	set := goloader.Made{Vars: slices.Clone(made), Again: againNames} // in Vars, those that are not missing anything
+	for _, in := range computed {
+		set.Vars, set.Funcs = append(set.Vars, in.Unset...), append(set.Funcs, in.Func)
+	}
+	linker, needInit, err := goloader.ReadObjFuncs(pkgs[0].Object, pkgs[0].PkgPath, load, symPtr, extra, ran, init, os.Getenv("HOTGRAFT_NO_INIT") == "", set)
 	if maps := (*goloader.LeftOutMaps)(nil); errors.As(err, &maps) {
 		resp = fail(err)
 		resp.NeedsRestart = true
@@ -402,6 +406,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		for _, v := range values {
 			if slices.Contains(uses, v.name) {
 				old = append(old, v.name)
+			}
+		}
+		for _, v := range againNames {
+			if slices.Contains(uses, v) {
+				old = append(old, v)
 			}
 		}
 		if len(old) > 0 {
@@ -494,7 +503,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			resp.NeedsRestart = true
 			return resp
 		}
-		step("computed the initial values of %v", made)
+		step("computed the initial values of %v", slices.Concat(made, againNames))
 	}
 
 	for _, f := range funcs {
@@ -520,6 +529,22 @@ func Apply(req proto.Request) (resp proto.Response) {
 			return resp
 		}
 		sets = append(sets, vs...)
+	}
+	if len(again) > 0 && types.relaid {
+		// hgo doesn't ask for that: the old and the new value may be of a type
+		// that has another layout.
+		resp = fail(types.fail("and " + again[0].Name + " gets a new computed value"))
+		resp.NeedsRestart = true
+		return resp
+	}
+	for _, a := range again {
+		v, err := placeAgain(a, mod)
+		if err != nil {
+			resp = fail(err)
+			resp.NeedsRestart = true
+			return resp
+		}
+		sets = append(sets, v)
 	}
 	relaid, err := types.place(mod)
 	if err != nil {
@@ -609,6 +634,10 @@ func Apply(req proto.Request) (resp proto.Response) {
 		v.record(mod)
 		tests.set(v.name)
 		step("%s: set to its new initial value", v.name)
+	}
+	for _, v := range againNames {
+		tests.set(v)
+		step("%s: set to its new initial value, which was computed", v)
 	}
 	return live()
 }

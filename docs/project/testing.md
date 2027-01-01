@@ -31,12 +31,16 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestNewGlobal` | A global added by a patch keeps its value through later patches. |
 | `TestValues`, `TestValuesPackages` | New initial values: numbers, strings, tables of structs with functions, pointers and interfaces, longer and shorter, together with functions, and in a package that others use. |
 | `TestValuesPointer` | An object that a variable points to changes for code that copied the pointer, too. |
-| `TestValuesRestart` | Initial values that can't be set, with the reason: changed by the program, used at startup (directly, through a function value or a method), partly computed, with a pointer to an element of a slice, or shorter while in use or with a pointer to the variable. |
+| `TestValuesRestart` | Initial values that can't be set, with the reason: changed by the program, used at startup (directly, through a function value or a method), with a pointer to an element of a slice, or shorter while in use or with a pointer to the variable. |
 | `TestValuesOldCode`, `TestValuesLinked`, `TestValuesDebug` | An initial value changes together with a signature, with a function that begins to keep a pointer, or with the removal of code that used it. One that `-ldflags -X` sets stays. With `-debug`, patches that have data only work too. |
 | `TestInits`, `TestInitsPackages`, `TestInitsFiles` | New globals whose value is computed: library calls, own functions, several that use each other, `var a, b = f()`, small and large maps, closures that later saves change, in several packages, and next to embedded files, build tags and assembly. |
+| `TestAgain`, `TestAgainPackages`, `TestAgainOther` | Computed initial values that change: strings, regular expressions, templates, small and large maps, tables of structs and of functions, several from one call, those that others are computed from, also in two packages, from laid out to computed and back. Values that are gone, moved or in another order. |
+| `TestAgainErrors` | An error variable with another text is still the same error for code that got it before. |
+| `TestAgainRestarts` | Computed values that restart, with the reason: changed, copied or kept by other code, used at startup, with state, or made by code that may have left something behind. |
+| `TestAgainBusy` | Such values are set while goroutines read them and the garbage collector runs. |
 | `TestInitsCaller` | The names of the source files in what such a patch loads are those of a normal build. |
 | `TestInitsFlags`, `TestInitsSignatures`, `TestInitsTests` | The same with `-trimpath`, `-overlay`, `-ldflags -X` and `-debug`, together with a changed signature, and under `hgo test`. |
-| `TestInitsRestart`, `TestInitsFail` | New globals that restart, with the reason: they use what the program changes or what the save changes, define a flag, come with other changes to initialization, panic or block. |
+| `TestInitsRestart`, `TestInitsFail` | New globals that restart, with the reason: they use what the program changes or what the save changes, define a flag, come with changes to an `init` function, panic or block. |
 | `TestWorkspace` | A `go.work` workspace of two modules: edits in both patch, and neither `go.work` nor `go.mod` changes. |
 | `TestBuildFlags` | `-tags` selects the right files and an `-ldflags -X` value survives patches. |
 | `TestGoflags` | The same for `-tags` in `GOFLAGS`, next to `-trimpath`, `-mod` and `-buildvcs`. |
@@ -62,7 +66,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestRenumberedConstants` | A new name in the middle of an `iota` block restarts, and so does removing one there or putting one back with another number. What the program stores keeps its name. One at the end patches live. |
 | `TestGenerics` | A generic function used by another package patches there; one that needs to know more about its type parameters restarts. |
 | `TestGenericTypes` | Generic types whose layout changes while other packages have values of them, directly, in other generic types, or from before the type was deleted and put back: each restarts. One that nothing uses can change. |
-| `TestLargeMap` | A change in a large map literal restarts. |
+| `TestLargeMap` | A change in a large map literal, which a function of its own fills. |
 | `TestLeftOutVar` | The first use of a variable that the linker left out patches, and restarts if startup code computes a part of what it points to. |
 | `TestMemProfile` | The first use of the memory profile, which the linker turns off in a program without one. |
 | `TestPlugin` | A program that imports package `plugin`, in which the linker gives functions a second name and shortens those of types. |

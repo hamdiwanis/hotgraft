@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
@@ -34,10 +35,41 @@ func (linker *Linker) addValue(name string) {
 		linker.addLayout(typ)
 		return
 	}
+	if linker.ObjSymbolMap[name] != nil {
+		return // from share
+	}
 	if s, ok := linker.ObjSymbolMap[v]; ok {
 		c := *s
 		c.Name = name
 		linker.ObjSymbolMap[name] = &c
+	}
+}
+
+// share makes the functions funcs refer to ValueOf(v) in place of each variable v
+// in vars. The values of those are left out: funcs compute them.
+func (linker *Linker) share(vars, funcs []string) {
+	as := map[string]string{}
+	for _, v := range vars {
+		if s, ok := linker.ObjSymbolMap[v]; ok {
+			c := *s
+			c.Name, c.Data, c.Reloc = ValueOf(v), make([]byte, len(s.Data)), nil
+			linker.ObjSymbolMap[c.Name] = &c
+			as[v] = c.Name
+		}
+	}
+	for _, f := range funcs {
+		s, ok := linker.ObjSymbolMap[f]
+		if !ok || len(as) == 0 {
+			continue
+		}
+		c := *s
+		c.Reloc = slices.Clone(s.Reloc)
+		for i, r := range c.Reloc {
+			if name, ok := as[r.SymName]; ok {
+				c.Reloc[i].SymName = name
+			}
+		}
+		linker.ObjSymbolMap[f] = &c
 	}
 }
 

@@ -76,7 +76,7 @@ func TestCheckValues(t *testing.T) {
 			"initial value got shorter, and code that is no longer in the source may still use it: lib.X"},
 		{"pointer to a variable of the same name", value(true, "lib.X"), []*session{lib, {importPath: "unrelated", pointers: diff.Pointers{"X": true}}}, ""},
 	} {
-		err := checkValues(edit{c, tc.d}, []edit{{c, tc.d}}, tc.sessions, nil)
+		err := checkValues(edit{c, tc.d}, tc.d.Values, []edit{{c, tc.d}}, tc.sessions, nil)
 		got := ""
 		if err != nil {
 			if !errors.Is(err, errNeedsRestart) {

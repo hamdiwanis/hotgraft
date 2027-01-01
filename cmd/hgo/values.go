@@ -17,12 +17,12 @@ import (
 // longer in the source; or, for a slice, whether a pointer to an element of the
 // old array is kept somewhere.
 
-// checkValues returns why the variables of e can't get their new values, if so.
-// all are the changes of the save, and sessions the packages of the program.
+// checkValues returns why variables of e can't get their new values, if so: those
+// in values, which are in e.d. all are the changes of the save, and sessions the packages of the program.
 // once are functions that ran like startup code, and that do not run again.
-func checkValues(e edit, all []edit, sessions []*session, once []string) error {
-	c, d := e.c, e.d
-	if len(d.Values) == 0 {
+func checkValues(e edit, values []diff.Value, all []edit, sessions []*session, once []string) error {
+	c := e.c
+	if len(values) == 0 {
 		return nil
 	}
 	var why []string
@@ -35,7 +35,7 @@ func checkValues(e edit, all []edit, sessions []*session, once []string) error {
 		switch {
 		case s.cgo:
 			// There is no object of it.
-			for _, v := range d.Values {
+			for _, v := range values {
 				why = append(why, "initial value changed, and "+shortName(s.importPath)+" may have used the old one at startup (it uses cgo): "+shortName(v.Name))
 			}
 			return needsRestart(why...)
@@ -45,7 +45,17 @@ func checkValues(e edit, all []edit, sessions []*session, once []string) error {
 			objects[pkg] = object
 		}
 	}
-	startup, err := diff.NewStartup(objects, once...)
+	imported := map[string]string{}
+	for pkg := range objects {
+		if i := slices.IndexFunc(sessions, func(s *session) bool { return s.pkgPath == pkg }); i >= 0 {
+			for _, s := range imports(sessions[i], sessions) {
+				if object, ok := objectOf(s, all); ok && objects[s.pkgPath] == "" {
+					imported[s.pkgPath] = object
+				}
+			}
+		}
+	}
+	startup, err := diff.StartupOf(objects, imported, once...)
 	if err != nil {
 		return err
 	}
@@ -62,7 +72,7 @@ func checkValues(e edit, all []edit, sessions []*session, once []string) error {
 			behind[v] = true
 		}
 	}
-	for _, v := range d.Values {
+	for _, v := range values {
 		if by, ok := startup.Uses(v); ok {
 			why = append(why, "initial value changed, and "+startupCode(by)+" may have used the old one: "+shortName(v.Name))
 		} else if v.Shrinks && (v.Shared() || pointers.To(v)) {
@@ -77,6 +87,14 @@ func checkValues(e edit, all []edit, sessions []*session, once []string) error {
 		return needsRestart(why...)
 	}
 	return nil
+}
+
+// objectOf returns the object of a package after the save, if it has one.
+func objectOf(s *session, all []edit) (object string, ok bool) {
+	if i := slices.IndexFunc(all, func(e edit) bool { return e.c.s == s }); i >= 0 {
+		return all[i].c.res.Object, true
+	}
+	return s.base, !s.cgo && !s.added && s.base != ""
 }
 
 // importing returns s and the sessions of the packages that import it, directly

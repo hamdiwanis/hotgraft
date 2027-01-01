@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
 // withInits compiles src with the functions for its initial values.
@@ -99,13 +101,19 @@ var unset int
 			"gs(func1=func2 func2=func3 func2.1=func3.1)"},
 		{"closures of two on a line", "", "var g, h = each(func() int { return 2 }), each(func() int { return 3 })\n", "error: closures on the same line"},
 		{"used in a closure only", "", "var k = 3\n\nvar gs = each(func() int { k++; return k })\n", "gs(func1=func2)"},
-		{"another value of an old one", "var a = mk(1)\n", "var a = mk(2)\n\nvar b = mk(3)\n", "error: main.a has another initial value"},
-		{"an old one without a value before", "var a *T\n\nfunc use() { a = nil }\n", "var a = mk(2)\n\nvar b = mk(3)\n\nfunc use() { a = nil }\n", "error: main.a has another initial value"},
-		{"an old one is gone", "var a = mk(1)\n", "var b = mk(1)\n", "error: main.a has no computed value any more"},
-		{"old ones in another order", "var a, b = mk(1), mk(2)\n", "var b = mk(2)\n\nvar a = mk(1)\n\nvar c = mk(3)\n", "error: another order"},
+		{"another value of an old one", "var a = mk(1)\n", "var a = mk(2)\n\nvar b = mk(3)\n", "a* b"},
+		{"an old one without a value before", "var a *T\n\nfunc use() { a = nil }\n", "var a = mk(2)\n\nvar b = mk(3)\n\nfunc use() { a = nil }\n", "a* b"},
+		{"an old one is gone", "var a = mk(1)\n", "var b = mk(1)\n", "b main.hotgraft__init_a"},
+		{"old ones in another order", "var a, b = mk(1), mk(2)\n", "var b = mk(2)\n\nvar a = mk(1)\n\nvar c = mk(3)\n", "c moved"},
 		{"together with an old one", "var a = 1\n\nvar b = mk(a)\n", "var a, c = two()\n\nvar b = mk(a)\n", "error: main.a has a new value together with a new variable"},
 		{"partly laid out", "var p = &T{two2()}\n", "var p = &T{two2()}\n\nvar a = &T{two2()}\n\nvar l = []*T{nil, mk(a.n), {4}}\n\nvar ptr = &a\n", "a l"},
-		{"partly laid out, another part", "var p = &T{two2()}\n", "var p = &T{one2()}\n\nvar a = &T{two2()}\n", "error: main.p has another initial value"},
+		{"partly laid out, another part", "var p = &T{two2()}\n", "var p = &T{one2()}\n\nvar a = &T{two2()}\n", "p* a"},
+		{"computed, was not", "var a = zero\n", "var a = mk(zero).n\n", "a*"},
+		{"not computed, was", "var a = mk(zero).n\n", "var a = 5\n", "a*"},
+		{"no value, was computed", "var a = mk(zero).n\n", "var a int\n", "error: main.a has no computed value any more"},
+		{"read by another", "var l = 3\n\nvar a = mk(l)\n", "var l = 4\n\nvar a = mk(l)\n\nvar b = mk(1)\n", "l* b"},
+		{"moved down", "var a = mk(1)\n\nvar b = mk(2)\n", "\n\nvar a = mk(1)\n\n// more\nvar b = mk(2)\n\nvar c = mk(2)\n", "c"},
+		{"one of two large maps", "var a = map[int]string{0: \"a0\", 1: \"a1\", 2: \"a2\", 3: \"a3\", 4: \"a4\", 5: \"a5\", 6: \"a6\", 7: \"a7\", 8: \"a8\", 9: \"a9\", 10: \"a10\", 11: \"a11\", 12: \"a12\", 13: \"a13\", 14: \"a14\", 15: \"a15\", 16: \"a16\", 17: \"a17\", 18: \"a18\", 19: \"a19\", 20: \"a20\", 21: \"a21\", 22: \"a22\", 23: \"a23\", 24: \"a24\", 25: \"a25\", 26: \"a26\", 27: \"a27\", 28: \"a28\", 29: \"a29\", 30: \"a30\", 31: \"a31\", 32: \"a32\", 33: \"a33\", 34: \"a34\", 35: \"a35\", 36: \"a36\", 37: \"a37\", 38: \"a38\", 39: \"a39\"}\n\nvar b = map[int]string{0: \"b0\", 1: \"b1\", 2: \"b2\", 3: \"b3\", 4: \"b4\", 5: \"b5\", 6: \"b6\", 7: \"b7\", 8: \"b8\", 9: \"b9\", 10: \"b10\", 11: \"b11\", 12: \"b12\", 13: \"b13\", 14: \"b14\", 15: \"b15\", 16: \"b16\", 17: \"b17\", 18: \"b18\", 19: \"b19\", 20: \"b20\", 21: \"b21\", 22: \"b22\", 23: \"b23\", 24: \"b24\", 25: \"b25\", 26: \"b26\", 27: \"b27\", 28: \"b28\", 29: \"b29\", 30: \"b30\", 31: \"b31\", 32: \"b32\", 33: \"b33\", 34: \"b34\", 35: \"b35\", 36: \"b36\", 37: \"b37\", 38: \"b38\", 39: \"b39\", 40: \"b40\", 41: \"b41\", 42: \"b42\", 43: \"b43\", 44: \"b44\", 45: \"b45\", 46: \"b46\", 47: \"b47\", 48: \"b48\", 49: \"b49\"}\n", "var a = map[int]string{0: \"a0\", 1: \"a1\", 2: \"a2\", 3: \"a3\", 4: \"a4\", 5: \"a5\", 6: \"a6\", 7: \"a7\", 8: \"a8\", 9: \"a9\", 10: \"a10\", 11: \"a11\", 12: \"a12\", 13: \"a13\", 14: \"a14\", 15: \"a15\", 16: \"a16\", 17: \"a17\", 18: \"a18\", 19: \"a19\", 20: \"a20\", 21: \"a21\", 22: \"a22\", 23: \"a23\", 24: \"a24\", 25: \"a25\", 26: \"a26\", 27: \"a27\", 28: \"a28\", 29: \"a29\", 30: \"a30\", 31: \"a31\", 32: \"a32\", 33: \"a33\", 34: \"a34\", 35: \"a35\", 36: \"a36\", 37: \"a37\", 38: \"a38\", 39: \"a39\", 40: \"a40\"}\n\nvar b = map[int]string{0: \"b0\", 1: \"b1\", 2: \"b2\", 3: \"b3\", 4: \"b4\", 5: \"b5\", 6: \"b6\", 7: \"b7\", 8: \"b8\", 9: \"b9\", 10: \"b10\", 11: \"b11\", 12: \"b12\", 13: \"b13\", 14: \"b14\", 15: \"b15\", 16: \"b16\", 17: \"b17\", 18: \"b18\", 19: \"b19\", 20: \"b20\", 21: \"b21\", 22: \"b22\", 23: \"b23\", 24: \"b24\", 25: \"b25\", 26: \"b26\", 27: \"b27\", 28: \"b28\", 29: \"b29\", 30: \"b30\", 31: \"b31\", 32: \"b32\", 33: \"b33\", 34: \"b34\", 35: \"b35\", 36: \"b36\", 37: \"b37\", 38: \"b38\", 39: \"b39\", 40: \"b40\", 41: \"b41\", 42: \"b42\", 43: \"b43\", 44: \"b44\", 45: \"b45\", 46: \"b46\", 47: \"b47\", 48: \"b48\", 49: \"b49\"}\n", "a*"},
 		{"blank", "var _ = mk(1)\n", "var _ = mk(1)\n\nvar a = mk(1)\n", "a"},
 		{"another blank", "var _ = mk(1)\n", "var _ = mk(2)\n\nvar a = mk(1)\n", "error: a variable _ has another initial value"},
 		{"new blank", "", "var _ = mk(2)\n\nvar a = mk(1)\n", "error: a variable _ has another initial value"},
@@ -122,10 +130,17 @@ var unset int
 			if !d.OnlyInit {
 				t.Fatalf("other changes: %v", d.Warnings)
 			}
-			inits, err := NewInits(withInits(t, dir, "c", before, importcfg(t)), withInits(t, dir, "d", after, importcfg(t)), "main", d)
+			changes, err := NewInits(withInits(t, dir, "c", before, importcfg(t)), withInits(t, dir, "d", after, importcfg(t)), "main", d)
 			var got []string
+			var inits []proto.Init
+			if err == nil {
+				inits = changes.Run
+			}
 			for _, in := range inits {
 				s := strings.ReplaceAll(strings.Join(in.Vars, "+"), "main.", "")
+				if len(in.Again) > 0 {
+					s += "*" // the program has it
+				}
 				var cs []string
 				for _, c := range slices.Sorted(maps.Keys(in.Closures)) {
 					cs = append(cs, strings.TrimPrefix(c, in.Func+".")+"="+strings.TrimPrefix(in.Closures[c], "main.init."))
@@ -140,6 +155,11 @@ var unset int
 			}
 			if err != nil {
 				got = []string{"error: " + err.Error()}
+			} else {
+				if changes.moved {
+					got = append(got, "moved")
+				}
+				got = append(got, changes.gone...)
 			}
 			if s := strings.Join(got, " "); s != tc.want && !(strings.HasPrefix(tc.want, "error: ") && strings.HasPrefix(s, tc.want)) {
 				t.Errorf("got %s\nwant %s", s, tc.want)
@@ -228,7 +248,10 @@ type stringers []stringer
 		{"new function calls a changed one", "var a = one()\n", ""},
 		{"old function calls a changed one", "var a = viaOne()\n", "main.one, which changed in the same save"},
 		{"value of a changed function", "var a = call(one)\n", "main.one, which changed in the same save"},
-		{"changed value", "var a = number + limit\n", "main.limit, whose initial value changed in the same save"},
+		{"changed value", "var a = number + limit\n", ""},
+		{"changed value, through a function", "var a = f()\n\nfunc f() int { return limit }\n", "main.limit, whose initial value changed in the same save"},
+		{"table of functions", "var a = map[string]func() int{\"one\": one, \"via\": viaOne, \"count\": func() int { return count }}\n", ""},
+		{"table of functions, and a call", "var a = []int{[]func() int{viaOne}[0]()}\n", "main.one, which changed in the same save"},
 		{"method of an interface", "var a = text(T{0})\n", "reads main.names"},
 		{"function with a state", "var a = next()\n", "main.next, which the program may change"},
 		{"function without a state", "var a = static()\n", ""},
@@ -331,7 +354,7 @@ func checkInits(t *testing.T, libs map[string]string, importcfg string, before, 
 		t.Fatalf("other changes: %v", d.Warnings)
 	}
 	c := withInits(t, dir, "d", after[0], importcfg)
-	inits, err := NewInits(withInits(t, dir, "c", before[0], importcfg), c, "main", d)
+	in, err := NewInits(withInits(t, dir, "c", before[0], importcfg), c, "main", d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +373,7 @@ func checkInits(t *testing.T, libs map[string]string, importcfg string, before, 
 	}
 	all := map[string]*Result{"main": d}
 	maps.Copy(all, saved)
-	err = CheckInits(libs, without, "main", c, inits, all, uses)
+	err = CheckInits(libs, without, "main", c, in.Run, all, uses, nil)
 	var use *InitUse
 	if errors.As(err, &use) {
 		return use.Name + ", " + use.Why
@@ -359,7 +382,7 @@ func checkInits(t *testing.T, libs map[string]string, importcfg string, before, 
 		t.Fatal(err)
 	}
 	var reads []string
-	for _, in := range inits {
+	for _, in := range in.Run {
 		for _, v := range in.Reads {
 			reads = append(reads, "reads "+v.Name)
 		}

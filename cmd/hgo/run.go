@@ -594,33 +594,40 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	if w.layouts, err = structFields(edits, w.left, r.sessions); err != nil {
 		return nil, err
 	}
-	for _, e := range edits {
-		if len(e.d.Values) == 0 {
-			continue
-		}
-		once, err := r.tests.setup(r)
-		if err != nil {
+	sessions := slices.Collect(maps.Values(r.sessions))
+	var once, others []string
+	if slices.ContainsFunc(edits, func(e edit) bool { return len(e.d.Values) > 0 || e.computes() }) {
+		if once, others, err = r.tests.setup(r); err != nil {
 			return nil, err
 		}
-		if err := checkValues(e, edits, slices.Collect(maps.Values(r.sessions)), once); err != nil {
+	}
+	for _, e := range edits {
+		e.c.inits, e.c.initObject = nil, "" // of an earlier round
+		values := e.d.Values
+		if e.computes() { // initsOf looks at the others
+			of := e.ofInit()
+			values = slices.DeleteFunc(slices.Clone(values), func(v diff.Value) bool { return slices.Contains(of, v.Name) })
+		}
+		if err := checkValues(e, values, edits, sessions, once); err != nil {
 			return nil, &refusedError{err}
 		}
 	}
-	sessions := slices.Collect(maps.Values(r.sessions))
-	err = inOrder(w.ctx, limit, order, nil, saved, func(d string) (task, error) {
+	// A package waits for those that it imports: what these compute again is not
+	// there before the patch is live.
+	err = inOrder(w.ctx, limit, order, r.dependencies(), saved, func(d string) (task, error) {
 		i := slices.IndexFunc(edits, func(e edit) bool { return e.c.s.dir == d })
-		if i < 0 {
-			return nil, nil
-		}
-		e := edits[i]
-		e.c.inits, e.c.initObject = nil, "" // of an earlier round
-		if !e.d.OnlyInit {
+		if i < 0 || !edits[i].computes() {
 			return nil, nil
 		}
 		return func(ctx context.Context, cores int) error {
-			return initsOf(ctx, cores, e, w.objects, edits, sessions)
+			return initsOf(ctx, cores, edits[i], w.objects, edits, sessions, once, others)
 		}, nil
 	}, func(string) {})
+	if err == nil {
+		for _, e := range edits {
+			e.dropInit()
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

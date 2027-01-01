@@ -120,6 +120,45 @@ func TestValues(t *testing.T) {
 	}
 }
 
+// onHeap points to what only it and heapNext have.
+var onHeap, heapNext *[4]int
+
+// A value that is on the heap is written while the garbage collector is at work,
+// and it loses neither that nor the one before, which a goroutine still has.
+func TestValuesHeap(t *testing.T) {
+	done, stop := make(chan bool), make(chan bool)
+	go func() {
+		defer close(done)
+		var garbage [][]byte
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+				for i := range 500 {
+					garbage = append(garbage, make([]byte, i%64))
+				}
+				garbage = garbage[:0]
+			}
+		}
+	}()
+	onHeap = &[4]int{}
+	for i := range 200 {
+		old := onHeap
+		heapNext = &[4]int{i, i, i, i}
+		if _, err := RedirectAll(nil, Value{Name: "onHeap", Addr: uintptr(unsafe.Pointer(&onHeap)), New: uintptr(unsafe.Pointer(&heapNext)), Size: unsafe.Sizeof(onHeap), Heap: true}); err != nil {
+			t.Fatal(err)
+		}
+		heapNext = nil
+		if last := max(i-1, 0); *onHeap != [4]int{i, i, i, i} || *old != [4]int{last, last, last, last} {
+			t.Fatalf("%d: %v, and before %v", i, *onHeap, *old)
+		}
+	}
+	close(stop)
+	<-done
+}
+
 //go:noinline
 func redirected() string { return "old" }
 

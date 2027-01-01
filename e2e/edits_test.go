@@ -227,7 +227,7 @@ func TestLargeMap(t *testing.T) {
 		return map[string]string{"main.go": serve("", "table[7]", "var table = map[int]string{\n"+sb.String()+"}\n")}
 	}
 	s := startOne(t, prog("a"))
-	step(t, s, "values", prog("b"), Restart, "b7")
+	step(t, s, "values", prog("b"), Patched, "b7")
 }
 
 // TestComeBack removes declarations and puts them back changed: the process

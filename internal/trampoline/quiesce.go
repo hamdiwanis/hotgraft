@@ -172,6 +172,9 @@ func whenQuiet(ws []*write, apply func() verdict) error {
 	v, in := fine, uintptr(0)
 	left := setting.left || slices.ContainsFunc(ws, func(w *write) bool { return w.left && !w.done })
 	err := retry(func() bool {
+		if setting.heap {
+			waitForMark()
+		}
 		stop := stopTheWorld(0)
 		for _, w := range ws {
 			w.busy = false

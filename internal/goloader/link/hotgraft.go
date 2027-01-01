@@ -18,6 +18,15 @@ import (
 // ranTask stands for the init tasks of packages that were initialized.
 var ranTask = initTask{state: 2}
 
+// Made tells ReadObjFuncs about the variables that its caller sets.
+type Made struct {
+	Vars []string
+	// Again are variables of the host that Funcs, among the functions that
+	// ReadObjFuncs adds, compute again. These get a copy of each, ValueOf(v),
+	// and everything else goes on with the host's.
+	Again, Funcs []string
+}
+
 // ReadObjFuncs is a hotgraft addition. It reads one compiled package object
 // but adds only the named functions, plus whatever they reference that the
 // host does not already provide. Every symbol present in symPtr resolves to
@@ -47,10 +56,10 @@ var ranTask = initTask{state: 2}
 // extra. If several packages define a symbol, the last one's counts, and that
 // of file before all.
 //
-// The caller sets the variables in made itself, before anything uses them, or
+// The caller sets the variables in made.Vars itself, before anything uses them, or
 // they are to be zero. What the object has for them is left out: it can be a
 // part of the value, of which the package's init would do the rest.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool, made ...string) (linker *Linker, needInit []string, err error) {
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool, set Made) (linker *Linker, needInit []string, err error) {
 	linker = initLinker()
 	if err := linker.readObj(file, pkgPath); err != nil {
 		return nil, nil, err
@@ -61,6 +70,8 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 		}
 	}
 	linker.resolveSymbols()
+	made := set.Vars
+	linker.share(set.Again, set.Funcs)
 	for _, name := range made {
 		if s, ok := linker.ObjSymbolMap[name]; ok {
 			c := *s

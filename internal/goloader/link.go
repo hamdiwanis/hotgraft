@@ -86,10 +86,13 @@ func UnSerialize(reader io.Reader) (*Linker, error) {
 }
 
 // ReadObjFuncs is a hotgraft addition; see link.ReadObjFuncs.
-func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool, made ...string) (*Linker, []string, error) {
-	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, imports, runInit, made...)
+func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintptr, extra [][2]string, inited map[string]bool, imports []string, runInit bool, made Made) (*Linker, []string, error) {
+	linker, needInit, err := link.ReadObjFuncs(file, pkgPath, funcs, symPtr, extra, inited, imports, runInit, made)
 	return (*Linker)(linker), needInit, err
 }
+
+// Made is a hotgraft addition; see link.Made.
+type Made = link.Made
 
 // MethodNames is a hotgraft addition; see link.MethodNames.
 func MethodNames(typ uintptr) []string { return link.MethodNames(typ) }

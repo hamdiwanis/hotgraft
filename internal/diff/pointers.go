@@ -24,6 +24,13 @@ import (
 // it, or to a part of it or something it points to. "!x": code calls a method
 // of it, or of a part of it. "~x": code copies it, or a part of it, to where it
 // does not show what happens to the copy, such as an argument.
+//
+// For values that are computed again (steady.go) there is more. "@x": code
+// copies x itself, not only a part. ":x": x is a key in a composite literal,
+// which may be a field or a variable. "&x" and "<x" are the two kinds of "=x":
+// code takes the address, or does something else. "*T": code assigns to what a
+// parameter or receiver of type *T points to. "^x.m" and "^m" are "x.m" and "m"
+// where nothing calls m: if it is a method, its value has a copy of x.
 type Pointers map[string]bool
 
 // PointersIn finds the Pointers in Go files.
@@ -43,8 +50,12 @@ func PointersIn(files []string) (Pointers, error) {
 			}
 			path = append(path, n)
 			if id, ok := n.(*ast.Ident); ok {
-				if how := changes(path); how != "" {
+				how := changes(path)
+				if how != "" {
 					p[how+id.Name] = false
+				}
+				if more := copies(path, how); more != "" {
+					p[more+id.Name] = false
 				}
 			}
 			switch n := n.(type) {
@@ -60,13 +71,23 @@ func PointersIn(files []string) (Pointers, error) {
 					p.add(s.X, false)
 				}
 			case *ast.SelectorExpr:
+				value := isValue(path)
+				if value {
+					p["^"+n.Sel.Name] = false
+				}
+				add := func(x *ast.Ident) {
+					p[x.Name+"."+n.Sel.Name] = false
+					if value {
+						p["^"+x.Name+"."+n.Sel.Name] = false
+					}
+				}
 				for e := n.X; e != nil; {
 					switch x := e.(type) {
 					case *ast.Ident:
-						p[x.Name+"."+n.Sel.Name] = false
+						add(x)
 						e = nil
 					case *ast.SelectorExpr:
-						p[x.Sel.Name+"."+n.Sel.Name] = false
+						add(x.Sel)
 						e = x.X
 					case *ast.IndexExpr:
 						e = x.X
@@ -79,6 +100,12 @@ func PointersIn(files []string) (Pointers, error) {
 			case *ast.FuncDecl:
 				if n.Recv != nil {
 					p["."+n.Name.Name] = false
+				}
+			case *ast.AssignStmt:
+				for _, e := range n.Lhs {
+					if t := pointee(e); t != "" {
+						p["*"+t] = false
+					}
 				}
 			}
 			return true
@@ -149,6 +176,165 @@ func changes(path []ast.Node) string {
 		e = path[i].(ast.Expr)
 	}
 	return ""
+}
+
+// copies returns "@", ":", "&" or "<", as in Pointers, for the identifier at the
+// end of path, or "" if it is none of these. how is what changes said.
+func copies(path []ast.Node, how string) string {
+	e := path[len(path)-1].(ast.Expr)
+	if how == "=" {
+		for i := len(path) - 2; i >= 0; i-- {
+			switch n := path[i].(type) {
+			case *ast.ParenExpr, *ast.StarExpr, *ast.SelectorExpr, *ast.IndexExpr:
+				continue
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					return "&"
+				}
+			}
+			break
+		}
+		return "<"
+	}
+	for i := len(path) - 2; i >= 0; i-- {
+		switch n := path[i].(type) {
+		case *ast.ParenExpr:
+		case *ast.SelectorExpr:
+			if n.X == e {
+				return ""
+			}
+		case *ast.IndexExpr:
+			if n.X == e {
+				return ""
+			}
+			return "@"
+		case *ast.KeyValueExpr:
+			if n.Key == e {
+				return ":"
+			}
+			return "@"
+		case *ast.CallExpr:
+			if n.Fun == e || reads(n.Fun) {
+				return ""
+			}
+			return "@"
+		case *ast.ReturnStmt, *ast.CompositeLit, *ast.SliceExpr, *ast.TypeAssertExpr, *ast.SendStmt:
+			return "@"
+		case *ast.AssignStmt:
+			if slices.Contains(n.Rhs, e) {
+				return "@"
+			}
+			return ""
+		case *ast.ValueSpec:
+			if slices.Contains(n.Values, e) {
+				return "@"
+			}
+			return ""
+		case *ast.StarExpr, *ast.RangeStmt:
+			return "" // a part
+		default:
+			if how == "~" {
+				return "@"
+			}
+			return ""
+		}
+		e = path[i].(ast.Expr)
+	}
+	return ""
+}
+
+// reads reports whether fun, which is called, only reads its arguments and
+// keeps none of them.
+func reads(fun ast.Expr) bool {
+	switch f := fun.(type) {
+	case *ast.Ident:
+		return f.Obj == nil && (f.Name == "len" || f.Name == "cap")
+	case *ast.SelectorExpr:
+		if pkg, ok := f.X.(*ast.Ident); ok && pkg.Obj == nil {
+			return matches(readers[pkg.Name], f.Sel.Name)
+		}
+	}
+	return false
+}
+
+// readers are such functions, by the name of their package. What they return
+// has at most elements of their arguments.
+var readers = map[string][]string{
+	"errors":  {"Is"},
+	"fmt":     {"Print*", "Sprint*", "Fprint*"},
+	"maps":    {"Clone", "Equal", "EqualFunc", "Keys", "Values", "All"},
+	"slices":  {"All", "Backward", "BinarySearch*", "Clone", "Collect", "Concat", "Contains*", "Equal*", "Index*", "Max*", "Min*", "Sorted*", "Values"},
+	"strings": anything,
+}
+
+// isValue reports whether the selector at the end of path may be the value of a
+// method: nothing calls it, or selects something of it.
+func isValue(path []ast.Node) bool {
+	e := path[len(path)-1].(ast.Expr)
+	for i := len(path) - 2; i >= 0; i-- {
+		switch n := path[i].(type) {
+		case *ast.ParenExpr:
+			e = n
+		case *ast.CallExpr:
+			return n.Fun != e
+		case *ast.SelectorExpr:
+			return false
+		default:
+			return true
+		}
+	}
+	return true
+}
+
+// pointee returns the name of the type T if e, which is assigned to, is *x with
+// a parameter or receiver x of type *T.
+func pointee(e ast.Expr) string {
+	star, ok := ast.Unparen(e).(*ast.StarExpr)
+	if !ok {
+		return ""
+	}
+	id, ok := ast.Unparen(star.X).(*ast.Ident)
+	if !ok || id.Obj == nil {
+		return ""
+	}
+	// From y := x to x.
+	for range 10 {
+		a, ok := id.Obj.Decl.(*ast.AssignStmt)
+		if !ok {
+			break
+		}
+		i := slices.IndexFunc(a.Lhs, func(e ast.Expr) bool { l, ok := e.(*ast.Ident); return ok && l.Name == id.Name })
+		if i < 0 || len(a.Rhs) != len(a.Lhs) {
+			break
+		}
+		x, ok := ast.Unparen(a.Rhs[i]).(*ast.Ident)
+		if !ok || x.Obj == nil || x.Obj == id.Obj {
+			break
+		}
+		id = x
+	}
+	f, ok := id.Obj.Decl.(*ast.Field)
+	if !ok {
+		return ""
+	}
+	t, ok := f.Type.(*ast.StarExpr)
+	if !ok {
+		return ""
+	}
+	for x := t.X; ; {
+		switch n := x.(type) {
+		case *ast.Ident:
+			return n.Name
+		case *ast.SelectorExpr:
+			return n.Sel.Name
+		case *ast.IndexExpr:
+			x = n.X
+		case *ast.IndexListExpr:
+			x = n.X
+		default:
+			return ""
+		}
+	}
 }
 
 // add adds the names in e, an operand whose address is taken. itself is

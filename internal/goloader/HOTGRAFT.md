@@ -205,3 +205,6 @@ Go 1.28 release candidate.
   uses a C function of its package that the host was linked without. cgo declares
   it as a variable of one byte, which was loaded in its place, and the call ran
   that.
+- `link/value.go`: `ReadObjFuncs` takes `Made` in place of the names of variables
+  that are computed. Its functions share a variable `X·value` of the module for
+  one that the host has, so that the host's is only written with the jumps.

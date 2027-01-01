@@ -1,0 +1,252 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// againProg is a server with the package-level declarations decls, whose page
+// starts with the number of visits. The expression show is the rest of it.
+func againProg(imports, decls, show string) map[string]string {
+	for i, imp := range strings.Fields(imports) {
+		if i == 0 {
+			imports = ""
+		}
+		imports += "\t\"" + imp + "\"\n"
+	}
+	return map[string]string{"use/use.go": "package use\n\nfunc Call(f func(string) string, s string) string { return f(s) }\n\nvar Kept func(string) string\n\nfunc Keep(f func(string) string) { Kept = f }\n", "main.go": serve(strings.TrimSuffix(imports, "\n"), "page()", `
+var visits int
+
+func page() string {
+	visits++
+	return fmt.Sprint(visits, " ", show())
+}
+
+func show() string { return `+show+` }
+
+`+decls+"\n")}
+}
+
+// rows returns n rows of a map literal.
+func rows(key string, n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "`%s%d`: `%d`, ", key, i, i)
+	}
+	return b.String()
+}
+
+// TestAgain changes computed initial values of variables that the program has.
+func TestAgain(t *testing.T) {
+	for _, tc := range []struct{ name, imports, decls, show, old, new, before, after string }{
+		{"regexp", "regexp", "var word = regexp.MustCompile(`[a-z]+`)", `word.FindString("abc 12")`, "[a-z]", "[0-9]", "abc", "12"},
+		{"replacer", "strings", "var r = strings.NewReplacer(`a`, `b`)", `r.Replace("aaa")`, "`b`", "`c`", "bbb", "ccc"},
+		{"template", "strings text/template", "var tmpl = template.Must(template.New(`x`).Parse(`hello {{.}}`))\n\nfunc render(s string) string {\n\tvar b strings.Builder\n\tif err := tmpl.Execute(&b, s); err != nil {\n\t\treturn err.Error()\n\t}\n\treturn b.String()\n}", `render("you")`, "hello {{.}}", "bye {{.}}!", "hello you", "bye you!"},
+		{"string", "strings", "var title = strings.ToUpper(`one`)", `title + fmt.Sprint(len(title))`, "`one`", "`seven`", "ONE3", "SEVEN5"},
+		{"shorter string", "strings", "var title = strings.ToUpper(`seven`)", `title + fmt.Sprint(len(title))`, "`seven`", "`one`", "SEVEN5", "ONE3"},
+		{"number", "strings", "var n = len(strings.Fields(`a b`))", `fmt.Sprint(n)`, "a b", "a b c", "2", "3"},
+		{"map", "strings", "var engines = map[string]string{\n\t`a`: strings.ToUpper(`x`),\n\t`b`: `two`,\n}", `engines["a"] + engines["b"] + fmt.Sprint(len(engines))`, "`two`,", "`2`,\n\t`c`: `three`,", "Xtwo2", "X23"},
+		{"large maps", "", "var a = map[string]string{" + rows("a", 30) + "}\n\nvar b = map[string]string{" + rows("b", 40) + "`x`: `1`}\n\nvar c = map[string]string{" + rows("c", 50) + "}", `fmt.Sprint(len(a), a["a7"], len(b), b["x"], len(c), c["c9"])`, "`x`: `1`", "`x`: `2`, `y`: `3`", "307411509", "307422509"},
+		{"rows with pointers to variables", "slices", "type kind struct{ name string }\n\nvar one, two = kind{`one`}, kind{`two`}\n\ntype step struct{ stmts []string; kind *kind }\n\nvar steps = []step{{slices.Concat([]string{`a`}, []string{`b`}), &one}}\n\ntype conn struct{ kind *kind }\n\nfunc use(c conn) (l []step) {\n\tfor _, s := range steps {\n\t\tif s.kind == c.kind {\n\t\t\tl = append(l, s)\n\t\t}\n\t}\n\treturn l\n}", `fmt.Sprint(len(use(conn{&one})), len(use(conn{&two})))`, "&one}}", "&one}, {nil, &two}}", "1 0", "1 1"},
+		{"map of sets", "", "var reserved = map[string]struct{}{`con`: {}, `nul`: {}}\n\nfunc is(s string) bool { _, ok := reserved[s]; return ok }", `fmt.Sprint(is("con"), is("aux"))`, "`nul`: {}", "`nul`: {}, `aux`: {}", "true false", "true true"},
+		{"table of functions", "strings", "var gens = map[string]func(string) string{\n\t`up`: strings.ToUpper,\n\t`pre`: prefix(`<`),\n}\n\nfunc prefix(p string) func(string) string { return func(s string) string { return p + s } }", `gens["up"]("a") + gens["pre"]("b")`, "prefix(`<`),", "prefix(`>`),\n\t`low`: strings.ToLower,", "A<b", "A>b"},
+		{"config", "path/filepath", "type config struct{ Path string; Limit int }\n\nfunc (c *config) text() string { return fmt.Sprint(c.Path, c.Limit) }\n\nvar conf = &config{Path: filepath.ToSlash(filepath.Join(`a`, `b`)), Limit: 1}", `conf.text()`, "`b`)), Limit: 1", "`c`)), Limit: 2", "a/b1", "a/c2"},
+		{"list of structs", "slices", "type step struct{ name string; stmts []string }\n\nvar steps = []step{{`one`, slices.Concat([]string{`a`}, []string{`b`})}, {`two`, nil}}", `fmt.Sprint(steps)`, "{`two`, nil}", "{`two`, nil}, {`three`, []string{`c`}}", "[{one [a b]} {two []}]", "[{one [a b]} {two []} {three [c]}]"},
+		{"laid out before", "strings", "var _ = strings.ToUpper\n\nvar title = `one`", `title`, "= `one`", "= strings.ToUpper(`two`)", "one", "TWO"},
+		{"laid out now", "strings", "var _ = strings.ToUpper\n\nvar title = strings.ToUpper(`two`)", `title`, "= strings.ToUpper(`two`)", "= `one`", "TWO", "one"},
+		{"read by others", "strings", "var base = `v1`\n\nvar api = `/` + strings.ToLower(base)\n\nvar full = len(api) + 1", `fmt.Sprint(base, api, full)`, "`v1`", "`v200`", "v1/v14", "v200/v2006"},
+		{"computed from it", "regexp", "var num = `[0-9]`\n\nvar nums = regexp.MustCompile(num + `+`)\n\nvar all = regexp.MustCompile(`^` + nums.String() + `$`)", `fmt.Sprint(nums, all.MatchString("12"), all.MatchString("aa"))`, "[0-9]", "[a-z]", "[0-9]+ true false", "[a-z]+ false true"},
+		{"own functions", "", "var squares = table(3)\n\nfunc table(n int) (l []int) {\n\tfor i := range n {\n\t\tl = append(l, i*i)\n\t}\n\treturn l\n}", `fmt.Sprint(squares)`, "table(3)", "table(5)", "[0 1 4]", "[0 1 4 9 16]"},
+		{"several of one call", "strings", "var pre, _, found = strings.Cut(`a=b`, `=`)", `fmt.Sprint(pre, found)`, "a=b", "ab", "atrue", "abfalse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := startFlags(t, againProg(tc.imports, tc.decls, tc.show), "-v")
+			if got := s.Body("/"); got != "2 "+tc.before+"\n" {
+				t.Fatalf("the page is %q", got)
+			}
+			decls := strings.Replace(tc.decls, tc.old, tc.new, 1)
+			if decls == tc.decls {
+				t.Fatal("no change")
+			}
+			step(t, s, "changed", againProg(tc.imports, decls, tc.show), Patched, "3 "+tc.after)
+			// And once more, from what the patch set.
+			step(t, s, "back", againProg(tc.imports, tc.decls, tc.show), Patched, "4 "+tc.before)
+			step(t, s, "with new code", againProg(tc.imports, decls, "`new ` + "+tc.show), Patched, "5 new "+tc.after)
+		})
+	}
+}
+
+// TestAgainErrors changes the text of errors that the program has.
+func TestAgainErrors(t *testing.T) {
+	prog := func(text, show string) map[string]string {
+		return againProg("errors", `
+var errGone = errors.New(name("`+text+`"))
+
+var errFull = fmt.Errorf("`+text+`: %w", errors.ErrUnsupported)
+
+func name(s string) string { return fmt.Sprint(s) }
+
+// last is an error from before.
+var last error
+
+func fail() error {
+	if last == nil {
+		last = errGone
+	}
+	return last
+}
+`, show)
+	}
+	const show = `fmt.Sprint(fail(), " ", errors.Is(fail(), errGone), last == errGone, errFull, errors.Is(errFull, errors.ErrUnsupported))`
+	s := startOne(t, prog("gone", show))
+	if got := s.Body("/"); got != "2 gone true true gone: unsupported operation true\n" {
+		t.Fatalf("the page is %q", got)
+	}
+	step(t, s, "text", prog("it is gone", show), Patched, "3 it is gone true true it is gone: unsupported operation true")
+	step(t, s, "shorter", prog("no", show), Patched, "4 no true true no: unsupported operation true")
+}
+
+// TestAgainRestarts changes initial values that may not be computed again.
+func TestAgainRestarts(t *testing.T) {
+	for _, tc := range []struct{ name, imports, decls, show, old, new, after, reason string }{
+		{"assigned", "strings", "var title = strings.ToUpper(`one`)\n\nfunc set() { title = `x` }", `title`, "`one`", "`two`", "TWO", "initial value changed, and the program may have changed it since: main.title"},
+		{"element assigned", "strings", "var m = map[string]string{`a`: strings.ToUpper(`x`)}\n\nfunc set() { m[`b`] = `c` }", `fmt.Sprint(m)`, "`x`", "`y`", "map[a:Y]", "initial value changed, and the program may have changed it since: main.m"},
+		{"pointer", "strings", "var title = strings.ToUpper(`one`)\n\nvar p *string\n\nfunc set() { p = &title }", `title`, "`one`", "`two`", "TWO", "initial value changed, and the program may have changed it since: main.title"},
+		{"field of what it points to", "strings", "type conf struct{ name string }\n\nvar c = &conf{strings.ToUpper(`x`)}\n\nfunc (c *conf) set() { c.name = `z` }", `c.name`, "`x`", "`y`", "Y", "initial value changed, and the program may have changed it since: main.c"},
+		{"held elsewhere", "regexp", "var re = regexp.MustCompile(`a`)\n\ntype user struct{ re *regexp.Regexp }\n\nvar u *user\n\nfunc use() string {\n\tif u == nil {\n\t\tu = &user{re}\n\t}\n\treturn u.re.String()\n}", `use()`, "`a`", "`b`", "b", "initial value changed, and other code has a copy of the old one: main.re"},
+		{"method value held elsewhere", "regexp", "var re = regexp.MustCompile(`a`)\n\nvar match func(string) bool\n\nfunc use(s string) bool {\n\tif match == nil {\n\t\tmatch = re.MatchString\n\t}\n\treturn match(s)\n}", `fmt.Sprint(use("b"))`, "`a`", "`b`", "true", "initial value changed, and other code has a copy of the old one: main.re"},
+		{"rows with pointers that it made", "", "type kind struct{ name string }\n\ntype step struct{ kind *kind }\n\nfunc ptr[T any](v T) *T { return &v }\n\nvar steps = []step{{ptr(kind{`a`})}}\n\nvar last *kind", `func() string { if last == nil { last = steps[0].kind }; return last.name }()`, "kind{`a`}", "kind{`b`}", "b", "initial value changed, and other code has a copy of the old one (field kind): main.steps"},
+		{"kept by another package", "example.com/app/use", "var f = prefix(`<`)\n\nfunc prefix(p string) func(string) string { return func(s string) string { return p + s } }\n\nfunc call() string {\n\tif use.Kept == nil {\n\t\tuse.Keep(f)\n\t}\n\treturn use.Kept(`a`)\n}", `call()`, "prefix(`<`)", "prefix(`>`)", ">a", "initial value changed, and other code has a copy of the old one: main.f"},
+		{"a method keeps it", "strings", "type conf struct{ name string }\n\nvar c = &conf{strings.ToUpper(`x`)}\n\nvar get func() string\n\nfunc (c *conf) getter() func() string { return func() string { return c.name } }\n\nfunc use() string {\n\tif get == nil {\n\t\tget = c.getter()\n\t}\n\treturn get()\n}", `use()`, "`x`", "`y`", "Y", "initial value changed, and other code has a copy of the old one: main.c"},
+		{"cache", "sync", "type cache struct {\n\tmu sync.Mutex\n\tm  map[string]int\n}\n\nfunc newCache(n int) *cache { return &cache{m: make(map[string]int, n)} }\n\nvar c = newCache(1)\n\nfunc (c *cache) hit() int { c.mu.Lock(); defer c.mu.Unlock(); c.m[`a`]++; return c.m[`a`] }", `fmt.Sprint(c.hit())`, "newCache(1)", "newCache(2)", "2", "initial value changed, and the program may have changed it since: main.c"},
+		{"sync.Map", "sync", "var m = newMap(1)\n\nfunc newMap(n int) *sync.Map { m := &sync.Map{}; m.Store(1, n); return m }", `fmt.Sprint(m.Load(1))`, "newMap(1)", "newMap(2)", "2 true", "initial value changed, and computing the old one used sync.(*Map).Store, which may have left something behind: main.m"},
+		{"function with a state", "", "var next = counter(1)\n\nfunc counter(n int) func() int { return func() int { n++; return n } }", `fmt.Sprint(next())`, "counter(1)", "counter(5)", "7", "initial value changed, and the old one has a function that may have state, main.counter.func1: main.next"},
+		{"used by an init function", "strings", "var title = strings.ToUpper(`one`)\n\nvar first string\n\nfunc init() { first = title[:2] }", `first`, "`one`", "`two`", "TW", "initial value changed, and an init function in main may have used the old one: main.title"},
+		{"used by a function that init calls", "strings", "var title = strings.ToUpper(`one`)\n\nvar first string\n\nfunc init() { start() }\n\nfunc start() { first = title[:2] }", `first`, "`one`", "`two`", "TW", "initial value changed, and an init function in main may have used the old one: main.title"},
+		{"registers", "", "var names []string\n\nvar id = register(`a`)\n\nfunc register(n string) int { names = append(names, n); return len(names) }", `fmt.Sprint(id, names)`, "`a`", "`b`", "1 [b]", "main.id"},
+		{"starts a goroutine", "", "var c = start(1)\n\nfunc start(n int) chan int { c := make(chan int); go func() { for { c <- n } }(); return c }", `fmt.Sprint(<-c)`, "start(1)", "start(2)", "2", "main.c"},
+		{"started a goroutine", "sync/atomic time", "var n atomic.Int64\n\nvar id = start(1)\n\nfunc start(d int64) int { go func() { for { n.Store(d); time.Sleep(time.Millisecond) } }(); return int(d) }", `fmt.Sprint(id)`, "start(1)", "start(2)", "2", "main.id"},
+		{"can hold anything", "strings", "var m = map[string]any{`a`: strings.ToUpper(`x`)}", `fmt.Sprint(m)`, "`x`", "`y`", "map[a:Y]", "initial value changed, and it can hold anything: main.m"},
+		{"reads a file", "", "var home = read(`/none1`)\n\nfunc read(f string) string { _, err := os.ReadFile(f); return fmt.Sprint(err) }", `home`, "none1", "none2", "open /none2: no such file or directory", "initial value changed, and computing the old one used os.ReadFile, which may have left something behind: main.home"},
+		{"panics", "strings", "var n = one(`x`)\n\nfunc one(s string) string { if s == `p` && visits > 0 { panic(s) }; return strings.ToUpper(s) }", `n`, "`x`", "`p`", "P", "main.n"},
+		{"error that another has", "errors", "var errA = errors.New(fmt.Sprint(`a`))\n\nvar all = []error{errA}", `fmt.Sprint(errA, all[0] == errA)`, "`a`", "`b`", "b true", "main.errA"},
+		{"other type of error", "errors", "var errA = errors.New(fmt.Sprint(`a`))\n\nvar _ = errors.New", `fmt.Sprint(errA)`, "errors.New(fmt.Sprint(`a`))", "fmt.Errorf(`b %w`, errors.ErrUnsupported)", "b unsupported operation", "initial value changed, and code may compare errors with the old one: main.errA"},
+		{"read by one that registers", "", "var base = 1\n\nvar names []string\n\nvar id = register(base)\n\nfunc register(n int) int { names = append(names, fmt.Sprint(n)); return n }", `fmt.Sprint(id, names)`, "base = 1", "base = 2", "2 [2]", "initial value is computed from main.base, which changed, and "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := startOne(t, againProg(tc.imports, tc.decls, tc.show))
+			s.Body("/")
+			decls := strings.Replace(tc.decls, tc.old, tc.new, 1)
+			if decls == tc.decls {
+				t.Fatal("no change")
+			}
+			step(t, s, "changed", againProg(tc.imports, decls, tc.show), Restart, "2 "+tc.after)
+			because(t, s, tc.reason)
+		})
+	}
+}
+
+// TestAgainOther removes, moves and reorders variables with computed values.
+func TestAgainOther(t *testing.T) {
+	const (
+		a = "var a = regexp.MustCompile(`a`)\n\n"
+		b = "var b = regexp.MustCompile(`b`)\n\n"
+		c = "var c = register(`c`)\n\n"
+		d = "var d = register(`d`)\n\n"
+		f = "var names []string\n\nfunc register(n string) int { names = append(names, n); return len(names) }\n\n"
+	)
+	prog := func(show string, decls ...string) map[string]string {
+		return againProg("regexp", "var _ *regexp.Regexp\n\n"+f+strings.Join(decls, ""), show)
+	}
+	s := startOne(t, prog("fmt.Sprint(a, b, c, d, names)", a, b, c, d))
+	if got := s.Body("/"); got != "2 a b 1 2 [c d]\n" {
+		t.Fatalf("the page is %q", got)
+	}
+	step(t, s, "another order", prog("fmt.Sprint(a, b, c, d, names)", b, c, a, d), NoChange, "3 a b 1 2 [c d]")
+	files := prog("fmt.Sprint(a, b, c, d, names)", b, c, d)
+	files["more.go"] = "package main\n\nimport \"regexp\"\n\n" + a
+	step(t, s, "another file", files, NoChange, "4 a b 1 2 [c d]")
+	files = prog("fmt.Sprint(b, c, d, names)", b, c, d)
+	files["more.go"] = "package main\n"
+	step(t, s, "removed", files, Patched, "5 b 1 2 [c d]")
+	step(t, s, "back, with another value", prog("fmt.Sprint(a, b, c, d, names)", strings.Replace(a, "`a`", "`z`", 1), b, c, d), Patched, "6 z b 1 2 [c d]")
+	step(t, s, "another order of calls that do something", prog("fmt.Sprint(a, b, c, d, names)", a, b, d, c), Restart, "2 a b 2 1 [d c]")
+	step(t, s, "one that did something removed", prog("fmt.Sprint(a, b, c, names)", a, b, c), Restart, "2 a b 1 [c]")
+}
+
+// TestAgainPackages changes a computed value that another package uses.
+func TestAgainPackages(t *testing.T) {
+	prog := func(pattern, use string) map[string]string {
+		files := againProg("example.com/app/lib example.com/app/use", "var _ = lib.Find", `lib.Find("ab12") + use.Get()`)
+		files["lib/lib.go"] = "package lib\n\nimport \"regexp\"\n\nvar Word = regexp.MustCompile(`" + pattern + "`)\n\nfunc Find(s string) string { return Word.FindString(s) }\n"
+		files["use/use.go"] = "package use\n\nimport \"example.com/app/lib\"\n\n" + use
+		return files
+	}
+	const get = "func Get() string { return lib.Word.FindString(`cd34`) }\n"
+	s := startOne(t, prog("[a-z]+", get))
+	if got := s.Body("/"); got != "2 abcd\n" {
+		t.Fatalf("the page is %q", got)
+	}
+	step(t, s, "used at any time", prog("[0-9]+", get), Patched, "3 1234")
+	step(t, s, "used by a new variable", prog("[a-z]", get+"\nvar First = lib.Word.FindString(`x1`)\n"), Restart, "2 ac")
+	step(t, s, "used at startup", prog("[0-9]", get+"\nvar First = lib.Word.FindString(`x1`)\n"), Restart, "2 13")
+	because(t, s, "initial value changed, and the initialization of variables in use may have used the old one: lib.Word")
+}
+
+// TestAgainBusy changes a value all the time that many goroutines use.
+func TestAgainBusy(t *testing.T) {
+	prog := func(n int) map[string]string {
+		var words strings.Builder
+		for i := range 20 + n%7 {
+			fmt.Fprintf(&words, "`%d-%d`: strings.Repeat(`x`, %d), ", n, i, i)
+		}
+		return againProg("strings errors sync/atomic time", `
+var words = map[string]string{`+words.String()+`}
+
+var text = strings.Repeat("x", `+fmt.Sprint(1+n%5*40)+`)
+
+var errText = errors.New(strings.Repeat("x", `+fmt.Sprint(1+n%3*70)+`))
+
+var bad atomic.Int64
+
+var checking bool
+
+func run() string {
+	for range 4 {
+		if !checking {
+			go func() {
+				for {
+					check()
+					time.Sleep(20 * time.Microsecond)
+				}
+			}()
+		}
+	}
+	checking = true
+	return ""
+}
+
+func check() {
+	n := 0
+	for _, w := range words {
+		n += strings.Count(w, "x") - len(w)
+	}
+	if t := text; n != 0 || strings.Count(t, "x") != len(t) {
+		bad.Add(1)
+	}
+	if t := errText.Error(); strings.Count(t, "x") != len(t) {
+		bad.Add(1)
+	}
+}
+`, `run() + fmt.Sprint(len(words), len(text), len(errText.Error()), bad.Load())`)
+	}
+	s := startOne(t, prog(0))
+	s.Body("/")
+	for n := 1; n <= 12; n++ {
+		step(t, s, fmt.Sprint("change ", n), prog(n), Patched, fmt.Sprint(n+2, " ", 20+n%7, " ", 1+n%5*40, " ", 1+n%3*70, " 0"))
+	}
+}

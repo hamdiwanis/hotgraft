@@ -479,3 +479,10 @@ func TakeConf() (show func() string, change func(by int)) {
 			c.Max, n.Max, b.side = c.Max+by, n.Max+by, b.side+float64(by)
 		}
 }
+
+// The initial values of these are computed, and nothing else uses them.
+var (
+	Greeting = fmt.Sprint("computed ", Small(1))
+	Places   = map[string][]*Box{"a": {NewBox(1)}}
+	ErrFull  = fmt.Errorf("full")
+)

@@ -71,8 +71,9 @@ func page() string {
 	step(t, s, "rows removed", prog("20", `"hey"`, a, show), Patched, "8 20 hey [a1[x]<nil> f10]")
 	step(t, s, "with a function", prog("30", `"hey"`, "", `"v2 "+`+show), Patched, "v2 9 30 hey []")
 	step(t, s, "back", prog("10", `"hi"`, a, show), Patched, "10 10 hi [a1[x]<nil> f10]")
-	step(t, s, "computed", prog("double(5)", `"hi"`, a, show), Restart, "2 10 hi [a1[x]<nil> f10]")
+	step(t, s, "computed", prog("double(5)", `"hi"`, a, show), Patched, "11 10 hi [a1[x]<nil> f10]")
 	step(t, s, "computed elements", prog("10", `"hi"`, `{name: "a", n: double(1)}`, show), Restart, "2 10 hi [a2[]<nil>]")
+	because(t, s, "initial value changed, and other code has a copy of the old one (field next): main.rows")
 	step(t, s, "another type", prog("10.5", `"hi"`, a, show), Restart, "2 10.5 hi [a1[x]<nil> f10]")
 	log := s.Log()
 	for _, want := range []string{"patched main.limit ·", "patched main.title ·", "patched main.rows ·", "patched main.page, main.limit, main.rows ·"} {
@@ -102,7 +103,7 @@ func TestValuesRestart(t *testing.T) {
 		{"used by another variable", "double", "var limit = V\n\nvar double = twice()\n\nfunc twice() int { return 2 * limit }", [2]string{"10", "20"}, [2]string{"20", "40"},
 			"initial value changed, and the initialization of variables in main may have used the old one: main.limit"},
 		{"partly computed", "limits", "var limits = [2]int{V, one()}\n\nfunc one() int { return 1 }", [2]string{"10", "20"}, [2]string{"[10 1]", "[20 1]"},
-			"initial value changed, and the initialization of variables in main may have used the old one: main.limits"},
+			""}, // computed again (TestAgain)
 		{"pointer to an element", "hold()", "var list = []int{V, 1}\n\nvar held *int\n\nfunc hold() int {\n\tif held == nil {\n\t\theld = &list[0]\n\t}\n\treturn *held\n}", [2]string{"10", "20"}, [2]string{"10", "20"},
 			"initial value changed, and code has a pointer to an element: main.list"},
 		{"used by a function that startup may call", "sum", "var limit = V\n\nvar sum int\n\nfunc each(f func(int)) { f(1) }\n\nfunc init() { each(func(n int) { sum += n * limit }) }",
@@ -113,6 +114,10 @@ func TestValuesRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := startOne(t, one(tc.show, strings.ReplaceAll(tc.decls, "V", tc.values[0])))
+			if tc.reason == "" {
+				step(t, s, tc.name, one(tc.show, strings.ReplaceAll(tc.decls, "V", tc.values[1])), Patched, tc.pages[1])
+				return
+			}
 			step(t, s, tc.name, one(tc.show, strings.ReplaceAll(tc.decls, "V", tc.values[1])), Restart, tc.pages[1])
 			because(t, s, tc.reason)
 		})

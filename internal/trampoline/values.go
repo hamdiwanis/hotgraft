@@ -3,6 +3,7 @@ package trampoline
 import (
 	"runtime"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -56,7 +57,10 @@ import (
 // This is right as long as neither what the variable pointed to nor what it
 // points to now is only reachable through the variable. Holds has to see to
 // that: both are memory of the program's image or of modules, and modules are
-// never unloaded.
+// never unloaded. For a value on the heap (Value.Heap), the stop has to be one at
+// which the collector is not marking. Then there is nothing to tell it: when it
+// marks the next time, it finds the new value in the variable, and the old one
+// wherever a goroutine still has it.
 
 // Value is a variable to write.
 type Value struct {
@@ -70,6 +74,8 @@ type Value struct {
 	// called while the world is stopped: it may not allocate or block. It can
 	// be nil, for memory that the Holds of another Value looks at.
 	Holds func() bool
+	// Heap means that what is there, or comes there, can point to the heap.
+	Heap bool
 	// Type is set for a type descriptor instead of a variable. Code that refers
 	// to one doesn't read it, so a goroutine may stop there.
 	Type bool
@@ -79,6 +85,16 @@ type Value struct {
 type funcInfo struct {
 	fn    *runtime.Func
 	datap unsafe.Pointer
+}
+
+// writeBarrier begins like the variable of the runtime, which tells whether the
+// garbage collector is marking.
+//
+//go:linkname writeBarrier runtime.writeBarrier
+var writeBarrier struct {
+	enabled bool
+	_       [3]byte
+	_       uint64
 }
 
 //go:linkname findfunc runtime.findfunc
@@ -94,8 +110,10 @@ var setting struct {
 	left    bool    // like write.left, for the values
 	lo, hi  uintptr // all variables are in [lo, hi), but not types
 	shrinks bool    // one of them does
+	heap    bool    // one of them has Value.Heap
 	changed string  // one that did not hold what was expected
 	busy    bool
+	marking bool     // and that is because the garbage collector is marking
 	by      funcInfo // the function that a goroutine in the way is in
 	of      string   // the variable it refers to
 	pcs     [64]uintptr
@@ -111,7 +129,7 @@ type use struct {
 
 func setValues(vs []Value) {
 	setting.list, setting.lo, setting.hi, setting.shrinks, setting.changed = vs, 0, 0, false, ""
-	setting.left, setting.by, setting.of = false, funcInfo{}, ""
+	setting.left, setting.by, setting.of, setting.heap = false, funcInfo{}, "", false
 	clear(setting.memo[:])
 	for _, v := range vs {
 		if v.Type {
@@ -122,13 +140,26 @@ func setValues(vs []Value) {
 		}
 		setting.hi = max(setting.hi, v.Addr+v.Size)
 		setting.shrinks = setting.shrinks || v.Shrinks
+		setting.heap = setting.heap || v.Heap
 	}
 }
 
 // settable reports whether the values can be written in this stop of the world.
 func settable() bool {
+	if setting.marking = setting.heap && writeBarrier.enabled; setting.marking {
+		setting.busy, setting.of = true, setting.list[0].Name
+		return false
+	}
 	forEachGRace(lookG)
 	return !setting.busy
+}
+
+// waitForMark waits a while for the garbage collector to have marked everything,
+// if it is at it. Stopping the world again and again would only hold it up.
+func waitForMark() {
+	for i := 0; i < 100 && writeBarrier.enabled; i++ {
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // expected reports whether every variable holds what it should. Only when it is
@@ -182,6 +213,8 @@ func valueError(err error) error {
 	switch {
 	case setting.changed != "":
 		return &ValueError{Name: setting.changed}
+	case err == errBusy && setting.busy && setting.marking:
+		return &ValueError{setting.of, "the garbage collector"}
 	case err == errBusy && setting.busy:
 		return &ValueError{setting.of, funcname(setting.by)}
 	}
