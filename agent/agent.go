@@ -446,9 +446,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	if types.relaid && len(needInit)+len(computed) > 0 {
 		// It could make values with the new layout while the type has the old one.
-		resp = fail(types.fail("and new code has to be initialized before"))
-		resp.NeedsRestart = true
-		return resp
+		if uses := types.usedEarly(linker, needInit, computed, req.Affected); uses != "" {
+			resp = fail(types.fail("and new code that has to be initialized before uses " + uses))
+			resp.NeedsRestart = true
+			return resp
+		}
 	}
 	for _, name := range req.Linked {
 		if _, ok := linker.SymMap[name]; ok && symPtr[name] == 0 {

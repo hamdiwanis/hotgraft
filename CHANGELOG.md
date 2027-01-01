@@ -10,6 +10,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 
 ### Changed
 - An exported method that is new, removed or has another signature patches live in a program that looks methods up by name only in templates (`text/template`, `html/template`), and a template can use it right away. It restarted the program, with `... and text/template looks up methods by name`. Programs in which other code looks for methods, such as GORM, `net/rpc` or testify's suites, still restart. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#methods-for-templates)
+- With `-struct-fields`, a save that changes the fields of a type and also adds an error (`var ErrFull = errors.New("full")`), another variable with a computed value, or a package that has one, is patched. It restarted the program with `new code has to be initialized before`. It still does if the code that computes the value could have to do with the type.
 
 ### Fixed
 - A new exported method was not seen by code that goes through the methods of a type with `reflect.Type.Methods` or `reflect.Value.Methods` (Go 1.26), or that looks methods up by name in a generic function. The program restarts now.

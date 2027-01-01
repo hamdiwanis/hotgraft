@@ -168,6 +168,8 @@ Go 1.28 release candidate.
   `os/signal` and `runtime/trace` in every program.
 - `link/hotgraft.go` `HostUses` lists what init code of new packages refers to
   in the host.
+- `link/hotgraft.go` `InitUses` lists all that code refers to that has to run
+  before the rest of a patch, for a patch that changes the layout of a type.
 - `link/hotgraft.go` `MethodNames` lists the methods in a type descriptor of
   the process, and `obj/dynamic.go` reads what a compiled package can find
   methods by at run time (interface types, lookups by name): hgo restarts if

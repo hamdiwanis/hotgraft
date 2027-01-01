@@ -332,6 +332,7 @@ It also restarts, to be on the safe side, if
 - a package-level variable had a value of the type from the start, or the value is a constant one that is in an interface. A variable or such a constant that an earlier save removed counts too;
 - something may have noted what the fields are, such as a cache with `reflect.Type` keys. That goes for tags too. hgo empties those of the packages above. Others restart the program, unless it [empties them itself](#emptying-a-cache);
 - the values are too small to find: less than 16 bytes without a pointer, or nothing but one string or slice if the type has methods. The same goes for slices of a type without pointers;
+- the save also brings code that has to be [initialized](#new-globals-with-a-computed-value), and that uses the type, or a function or variable of the packages with the change. A new error (`errors.New`) or regular expression doesn't;
 - the changed type is generic, and the new code no longer has an instance that the program had, such as `Page[int]`;
 - the type is declared inside a function, or a package that uses it has assembly or C code, or turns an `unsafe.Pointer` into one: that value can be outside the Go heap, in memory from `mmap` for example;
 - the `init` of a package may have made a value before hotgraft was there.

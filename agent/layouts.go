@@ -192,6 +192,94 @@ func prepareLayouts(req *proto.Layouts, closures map[uintptr]string) (*layouts, 
 	return ls, err
 }
 
+// usedEarly returns what the init of the packages pkgs and the functions of
+// inits use that could have to do with the changed types, "" if nothing. They
+// are new code and run while the types still have the old layout. Code that
+// makes a value, or takes one out of an interface, refers to the type. If not,
+// it gets one from the program's own functions and variables: affected are the
+// packages that can have those.
+func (ls *layouts) usedEarly(linker *goloader.Linker, pkgs []string, inits []proto.Init, affected []string) string {
+	own := fresh{pkgs: map[string]string{}}
+	for _, p := range affected {
+		own.pkgs[goloader.PathToPrefix(p)] = p
+	}
+	var funcs []string
+	for _, in := range inits {
+		funcs = append(funcs, in.Func)
+	}
+	changed := map[string]bool{}
+	for _, l := range ls.list {
+		changed[l.name] = true
+	}
+	seen := map[reflect.Type]bool{}
+	all, host := goloader.InitUses(linker, pkgs, funcs)
+	slices.Sort(all)
+	for _, name := range all {
+		typ := name
+		if itab, ok := strings.CutPrefix(name, "go:itab."); ok {
+			typ, _, _ = strings.Cut(itab, ",")
+			typ = "type:" + typ
+		}
+		if code := strings.HasPrefix(typ, "type:."); code || !strings.HasPrefix(typ, "type:") {
+			// The init of a package comes after those of its imports, and
+			// type:.eq.T compares two values.
+			if host[name] && !strings.HasSuffix(name, "..inittask") && (own.owner(name) != "" || code && own.in(name)) {
+				return strings.ReplaceAll(name, "%2e", ".")
+			}
+			continue
+		}
+		p := shared[typ]
+		if p == 0 {
+			p = goloader.HostType(typ)
+		}
+		if changed[typ] || host[name] && ls.leadsTo(typeAt(p), own, seen) {
+			return strings.ReplaceAll(strings.TrimPrefix(typ, "type:"), "%2e", ".")
+		}
+	}
+	return ""
+}
+
+// leadsTo reports whether code that has the type t can get to one of the
+// changed types with reflect, or might. It adds to seen the types that don't.
+func (ls *layouts) leadsTo(t reflect.Type, own fresh, seen map[reflect.Type]bool) bool {
+	if t == nil || seen[t] {
+		return false
+	}
+	seen[t] = true
+	if ls.search.Concerns(heap.TypeOf(t)) {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Chan:
+		return ls.leadsTo(t.Elem(), own, seen)
+	case reflect.Map:
+		return ls.leadsTo(t.Key(), own, seen) || ls.leadsTo(t.Elem(), own, seen)
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if ls.leadsTo(t.Field(i).Type, own, seen) {
+				return true
+			}
+		}
+	case reflect.Func:
+		for i := range t.NumIn() {
+			if ls.leadsTo(t.In(i), own, seen) {
+				return true
+			}
+		}
+		for i := range t.NumOut() {
+			if ls.leadsTo(t.Out(i), own, seen) {
+				return true
+			}
+		}
+	case reflect.Interface:
+		// Its methods can have one as a parameter or result. To ask reflect for
+		// them would make the linker keep the methods of all types.
+		return t.NumMethod() > 0 && t != reflect.TypeFor[error]() &&
+			(t.PkgPath() == "" || strings.Contains(t.Name(), "[") || slices.ContainsFunc(slices.Collect(maps.Values(own.pkgs)), func(p string) bool { return p == t.PkgPath() }))
+	}
+	return false
+}
+
 // addMade adds the types that reflect made of the changed ones.
 func (ls *layouts) addMade() (err error) {
 	for _, name := range []string{"reflect.ptrMap", "reflect.lookupCache"} {

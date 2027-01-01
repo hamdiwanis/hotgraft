@@ -115,6 +115,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestStructFieldsOnly` | The same for types with nothing but a string or a slice in them. |
 | `TestBeforeTypeChange` | A program empties its own caches with `reload.BeforeTypeChange` and is patched. The function may panic. If it is removed, or doesn't return, the program restarts. |
 | `TestKeepValues` | The recipe of the guide: a cache with 1,000 values is written down before the change of its type and read after, in the same process. |
+| `TestStructFieldsInit`, `TestStructFieldsNewVariable` | Fields change in a save that also brings a new error, a package with one, or a variable of the type: it patches, and the garbage collector knows the new fields. If the code that runs first could have to do with the type, it restarts. |
 | `TestStructFieldsBusy`, `TestStructFieldsTests` | Fields change under load, where no answer may mix two versions, and under `hgo test`. |
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |

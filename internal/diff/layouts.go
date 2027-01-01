@@ -415,6 +415,11 @@ func (r *Result) structs(types *Relayout) {
 			r.Outdated = append(r.Outdated, name)
 		}
 	}
+	if r.OnlyInit {
+		// New variables change what sets all of them. The code for the others
+		// is the same, or NewInits finds that it is not.
+		r.Outdated = slices.DeleteFunc(r.Outdated, func(name string) bool { return name == r.prefix+".init" })
+	}
 	r.Outdated = append(r.Outdated, r.Wrappers...)
 	slices.Sort(r.Outdated)
 	r.Constants = boxedTypes(r.old.syms, r.prefix+"..", r.Outdated)

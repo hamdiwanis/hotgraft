@@ -507,3 +507,109 @@ func says(t *testing.T, s *Session, why string) {
 		t.Errorf("hgo did not say %q:\n%s", why, s.Log())
 	}
 }
+
+// TestStructFieldsNewVariable adds a variable of the type in the save that
+// changes it. The garbage collector has to know where the new fields are.
+func TestStructFieldsNewVariable(t *testing.T) {
+	prog := func(fields, vars, body string) map[string]string {
+		return map[string]string{"main.go": serve("\t\"runtime\"\n\t\"strings\"", "get()", `
+type T struct {
+`+fields+`}
+
+`+vars+`
+func get() string {
+	t := &T{N: 1}
+	runtime.GC()
+	`+body+`
+	return strings.Repeat("x", t.N)
+}
+`)}
+	}
+	const check = `last.S, list[1].S = strings.Repeat("a", 100), strings.Repeat("b", 100)
+	for range 3 {
+		runtime.GC()
+		for range 1000 {
+			_ = strings.Repeat("-", 100)
+		}
+	}
+	if last.S != strings.Repeat("a", 100) || list[1].S != strings.Repeat("b", 100) {
+		return "lost " + last.S + " " + list[1].S
+	}`
+	s := startFlags(t, prog("\tN, O, P int\n", "", ""), structFields)
+	step(t, s, "new variables", prog("\tN, O, P int\n\tS string\n", "var last T\n\nvar list [2]T\n", check), Patched, "x")
+}
+
+// TestStructFieldsInit changes a type in a save with code that has to be
+// initialized before the rest of it is live. The type has the old fields then.
+func TestStructFieldsInit(t *testing.T) {
+	prog := func(fields, init, more string) map[string]string {
+		out := map[string]string{
+			"main.go": serve("\t\"example.com/app/lib\"", "lib.Get()", ""),
+			"lib/lib.go": `package lib
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+var Err = errors.New("first")
+
+var _, _ = json.Marshal, fmt.Errorf
+
+type T struct {
+	A string
+	B int
+` + fields + `}
+
+type Box struct{ In *T }
+
+var limit = 3
+
+func Limit() int { return limit }
+
+func Get() string {
+	b, err := json.Marshal(Box{&T{A: "a"}})
+	return string(b) + fmt.Sprint(err, Limit())
+}
+` + init,
+		}
+		if more != "" {
+			out["more/more.go"] = more
+			out["main.go"] = serve("\t\"example.com/app/lib\"\n\t\"example.com/app/more\"", "lib.Get() + more.Err.Error()", "")
+		}
+		return out
+	}
+	const old = `{"In":{"A":"a","B":0}}<nil> 3`
+	const now = `{"In":{"A":"a","B":0,"C":0}}<nil> 3`
+	start := func(t *testing.T) *Session {
+		s := startFlags(t, prog("", "", ""), structFields)
+		if got := s.Body("/"); got != old+"\n" {
+			t.Fatal(got)
+		}
+		return s
+	}
+	const field = "\tC int\n"
+	t.Run("new error", func(t *testing.T) {
+		s := start(t)
+		step(t, s, "variables", prog(field, "\nvar ErrLate = fmt.Errorf(\"late: %w, %v\", Err, map[string][]int{\"x\": {1}})\n", ""), Restart, now)
+		because(t, s, "type changed: lib.T, and new code that has to be initialized before uses example.com/app/lib.Err")
+		s = start(t)
+		step(t, s, "variables", prog(field, "\nvar ErrLate = fmt.Errorf(\"late: %v\", map[string][]int{\"x\": {1}})\n", ""), Patched, now)
+		step(t, s, "a package", prog("", "\nvar ErrLate = fmt.Errorf(\"late: %v\", map[string][]int{\"x\": {1}})\n", "package more\n\nimport \"errors\"\n\nvar Err = errors.New(\" more\")\n"), Patched, old+" more")
+	})
+	for _, tc := range []struct{ name, init, more, uses string }{
+		{"a value", "\nvar Zero = new(T)\n", "", "example.com/app/lib.T"},
+		{"reflect", "\nvar Zero = json.Unmarshal([]byte(`{}`), new(Box))\n", "", "*example.com/app/lib.Box"},
+		{"a package", "", "package more\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\n\t\"example.com/app/lib\"\n)\n\nvar Err = errors.New(fmt.Sprint(lib.Box{}))\n", "example.com/app/lib.Box"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := start(t)
+			save(t, s, prog(field, tc.init, tc.more))
+			if v, detail := s.Verdict(); v != Restart {
+				t.Fatalf("%s %s, want a restart", v, detail)
+			}
+			because(t, s, "type changed: lib.T, and new code that has to be initialized before uses "+tc.uses)
+		})
+	}
+}

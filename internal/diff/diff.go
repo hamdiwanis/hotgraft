@@ -487,15 +487,15 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	slices.Sort(res.Warnings)
 	res.Warnings = slices.Compact(res.Warnings)
 	res.pairs = pairs
-	if newObj.Structs != nil {
-		res.structs(newObj.Structs)
-	}
 	res.replaced = res.replaces()
 	res.Remains = res.remains(oldObj.Remains, replaced)
 	slices.Sort(res.InInit)
 	slices.Sort(res.NewVars)
 	slices.Sort(res.OtherNew)
 	res.OnlyInit = len(res.NewVars) > 0 && len(res.Warnings) == len(res.NewVars)+ofVars
+	if newObj.Structs != nil {
+		res.structs(newObj.Structs)
+	}
 	slices.SortFunc(res.Values, func(a, b Value) int { return strings.Compare(a.Name, b.Name) })
 	slices.SortFunc(res.Embeds, func(a, b EmbedVar) int { return strings.Compare(a.Name, b.Name) })
 	return res, nil

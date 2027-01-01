@@ -99,6 +99,11 @@ func HostUses(linker *Linker, pkgs, made []string) []string {
 	return (*link.Linker)(linker).HostUses(pkgs, made)
 }
 
+// InitUses is a hotgraft addition; see link.Linker.InitUses.
+func InitUses(linker *Linker, pkgs, funcs []string) (all []string, host map[string]bool) {
+	return (*link.Linker)(linker).InitUses(pkgs, funcs)
+}
+
 // LeftOutMaps is a hotgraft addition; see link.LeftOutMaps.
 type LeftOutMaps = link.LeftOutMaps
 
