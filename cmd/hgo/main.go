@@ -83,6 +83,7 @@ func usage() {
 %s
   -go GO          go command used to build and patch (default "go")
   -struct-fields  experimental: patch changed struct fields if no old value is in use
+  -live-embeds    put changed //go:embed files into the running program
   -debug          turn off optimizations, for use with a debugger
   -poll D         how often to check files for changes (default 20ms)
   -on-patch CMD   shell command to run after each save that is live

@@ -20,7 +20,8 @@ type Patch struct {
 	// main.render, example.com/app/store.(*DB).Get.
 	Funcs []string
 	// Vars are the package-level variables that got an initial value: another
-	// one, or that of a new variable if it is computed.
+	// one, or that of a new variable if it is computed. Those with a //go:embed
+	// line are among them if their files changed (OnEmbedChange).
 	Vars []string
 }
 
@@ -42,6 +43,42 @@ type Patch struct {
 func OnPatch(f func(Patch)) (remove func()) {
 	return onpatch.Add(func(p onpatch.Patch) { f(Patch(p)) })
 }
+
+// OnEmbedChange says that the program can take changes of the files that it
+// embeds with //go:embed while it runs. Without that such a save restarts it,
+// since most programs read these files once, when they start: nobody would see
+// the new ones. The returned function removes f again.
+//
+//	reload.OnEmbedChange(func([]string) bool {
+//		t, err := template.ParseFS(files, "templates/*.html")
+//		if err != nil {
+//			log.Print(err)
+//			return false
+//		}
+//		templates.Store(t)
+//		return true
+//	})
+//
+// As long as at least one function is registered, hgo puts the new contents into
+// the variables of the running program, and then calls f with the files that
+// were changed, added or removed: each by the import path of its package and its
+// name there, example.com/app/web/templates/a.html. f makes what the program made
+// of these files again, and reports whether the program is up to date. If one of
+// the functions returns false, panics or takes longer than ten seconds, the
+// program restarts after all.
+//
+// f can be nil. That means: the program reads its files whenever it needs them,
+// so there is nothing to do.
+//
+// The functions are called like those of OnPatch, one after another in a
+// goroutine that is none of the program's, and once for a whole save, when all of
+// it is in place, new code as well. Those of OnPatch come after them, with the
+// variables in Patch.Vars. They are not called if the program restarts.
+//
+// Files that are open keep their old contents, and so do copies of a string or a
+// []byte. Copies of an embed.FS have the new files, as what http.FS or fs.Sub
+// made of it does.
+func OnEmbedChange(f func(files []string) bool) (remove func()) { return onpatch.AddEmbeds(f) }
 
 // BeforeTypeChange registers f to be called right before a save changes the
 // fields or tags of struct types in the running program, which hgo only does

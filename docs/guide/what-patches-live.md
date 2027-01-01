@@ -39,7 +39,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | A generic function that uses its type parameters in a new way (a `map[string]T` it did not have before) | <span class="chip restart">restart</span> |
 | `init` functions and other package initialization code, including the entries of a global's map literal | <span class="chip restart">restart</span> |
 | Removing `import _ "x"`: what the `init` of `x` registered can't be taken back | <span class="chip restart">restart</span> |
-| Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files) | <span class="chip restart">restart</span> |
+| Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files). With [`reload.OnEmbedChange` or `-live-embeds`](projects.md#embedded-files-without-a-restart) they are <span class="chip live">live</span> | <span class="chip restart">restart</span> |
 | Assembly (`.s` files) | <span class="chip restart">restart</span> |
 | C code, the first call of a C function, and any change in a package with `//export` or SWIG ([cgo](projects.md#cgo)) | <span class="chip restart">restart</span> |
 | `go.mod` or `go.work`, or a dependency of a `replace` directive, once a save needs them | <span class="chip restart">restart</span> |
@@ -182,6 +182,7 @@ func main() {
 - `OnPatch` returns a function that removes the registration, for one that belongs to a request or a connection.
 - They are not called at startup or after a restart, when the program makes everything anyway.
 - Adding a call of `OnPatch` to `main` or `init` registers nothing until the program restarts, as with any code there.
+- What was made of files embedded with `//go:embed` has a function of its own, [`reload.OnEmbedChange`](projects.md#embedded-files-without-a-restart).
 
 If only a [closure](#closures) in such a function changed, a handler that it registered for example, hgo says nothing: the handler is live.
 

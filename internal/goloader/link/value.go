@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/constants"
+	"github.com/hamdiwanis/hotgraft/internal/goloader/mmap"
 )
 
 // hotgraft: the initial value of a variable the host has. A module's code
@@ -129,4 +130,16 @@ func HostData(symPtr map[string]uintptr) ([][2]uintptr, error) {
 		}
 	}
 	return out, nil
+}
+
+// UnprotectData makes data at addr writable, if it is in host, which is from
+// HostData. restore undoes that. The data of patches is in memory that stays
+// writable.
+func UnprotectData(host [][2]uintptr, addr, size uintptr) (restore func() error, err error) {
+	for _, r := range host {
+		if r[0] <= addr && addr < r[1] {
+			return mmap.Unprotect(addr, size)
+		}
+	}
+	return func() error { return nil }, nil
 }

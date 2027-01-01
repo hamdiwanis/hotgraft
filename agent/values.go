@@ -82,14 +82,11 @@ func oldValue(v proto.Value, addr uintptr, types func(name string) uintptr) (*ol
 	if len(v.Old) == 0 {
 		return nil, errUnknown
 	}
-	if hostData == nil {
-		data, err := goloader.HostData(hostSyms)
-		if err != nil {
-			return nil, err
-		}
-		hostData = data
+	known, err := imageOf(v.Name)
+	if err != nil {
+		return nil, err
 	}
-	o := &old{blocks: make([]block, len(v.Old)), at: make([]uintptr, len(v.Old))}
+	o := &old{blocks: make([]block, len(v.Old)), at: make([]uintptr, len(v.Old)), known: known}
 	o.at[0] = addr
 	for i, b := range v.Old {
 		refs := make([]ref, 0, len(b.Refs))
@@ -123,13 +120,26 @@ func oldValue(v proto.Value, addr uintptr, types func(name string) uintptr) (*ol
 		}
 		o.blocks[i] = block{b.Data, refs}
 	}
-	o.known = slices.Clone(hostData)
-	for _, mod := range given[v.Name] {
-		start, end := mod.Data()
-		o.known = append(o.known, [2]uintptr{start, end})
-	}
-	slices.SortFunc(o.known, func(a, b [2]uintptr) int { return cmp.Compare(a[0], b[0]) })
 	return o, nil
+}
+
+// imageOf returns the memory that the value of a variable can be in: data of the
+// binary, and of the modules that have it.
+func imageOf(name string) ([][2]uintptr, error) {
+	if hostData == nil {
+		data, err := goloader.HostData(hostSyms)
+		if err != nil {
+			return nil, err
+		}
+		hostData = data
+	}
+	known := slices.Clone(hostData)
+	for _, mod := range given[name] {
+		start, end := mod.Data()
+		known = append(known, [2]uintptr{start, end})
+	}
+	slices.SortFunc(known, func(a, b [2]uintptr) int { return cmp.Compare(a[0], b[0]) })
+	return known, nil
 }
 
 // has reports whether n bytes at p are memory that the variable's value may
@@ -263,12 +273,19 @@ func prepareValues(asked []proto.Value) ([]*newValue, error) {
 }
 
 // valueFailure says why the values were not written, for the reasons of a
-// restart, if err is a trampoline.ValueError.
-func valueFailure(err error) error {
+// restart, if err is a trampoline.ValueError. embeds are those of variables with
+// embedded files.
+func valueFailure(err error, embeds []*newEmbed) error {
 	var ve *trampoline.ValueError
-	switch {
-	case !errors.As(err, &ve):
+	if !errors.As(err, &ve) {
 		return err
+	}
+	embed := slices.ContainsFunc(embeds, func(e *newEmbed) bool { return e.Name == ve.Name })
+	switch {
+	case embed && ve.Func == "":
+		return embedFailure(ve.Name, errEmbedChanged)
+	case embed:
+		return embedFailure(ve.Name, errors.New(ve.Func+" was using the variable all the time"))
 	case ve.Func == "":
 		return errors.New("initial value changed, but the program had changed the variable: " + ve.Name)
 	}

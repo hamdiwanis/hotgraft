@@ -87,6 +87,12 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestEmbedDuringBuild` | Embedded files saved while the program is built, or missing for a build. |
 | `TestEmbedOwn` | A program that writes to a file it embeds while it starts is built once for each save, also if it exits before its agent starts. |
 | `TestEmbedNewPackage` | Files embedded by a package that a patch brings in, also one written after the code. |
+| `TestEmbedLive` | With `reload.OnEmbedChange`, files of two packages change, are added and removed, alone and with Go code, in an `embed.FS`, a `string` and a `[]byte`. It restarts with the reasons of both if the code can't be patched, if the function returns false or panics, if the program set the variable, and if the `//go:embed` lines changed too. |
+| `TestEmbedLiveNew` | The same for a package and a variable that a patch brought. A later restart has the same files. |
+| `TestEmbedLiveFlag` | `-live-embeds` for a program that says nothing: hgo tells once what stays as it was, and `-json` has the files. |
+| `TestEmbedLiveBusy` | Files change 20 times while requests read them all the time. Each finds whole files. |
+| `TestEmbedLiveCgo` | A package with cgo gets new files, and one with `//export` restarts. |
+| `TestEmbedLiveSaving` | A program that writes to a file it embeds all the time restarts, once. |
 | `TestEditorFiles` | Lock files and drafts next to the source change nothing. |
 | `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
 | `TestRecover` | Panics recovered in patched functions, with each kind of `defer`. |
@@ -120,7 +126,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestHgoTestOnPatch` | The tests wait for the functions registered with `reload.OnPatch`. |
 | `TestHgoTestProcess` | What a test can see of its process is as under `go test`: folder, environment, arguments, goroutines, stacks. |
 | `TestHgoTestRemovedPackage` | A package that only the tests import is deleted together with the import. |
-| `TestHgoTestMainPackage`, `TestHgoTestModules`, `TestHgoTestEmbed` | Tests of a main package, with build flags in a module with an old go line and in a workspace, and with embedded files. |
+| `TestHgoTestMainPackage`, `TestHgoTestModules`, `TestHgoTestEmbed`, `TestHgoTestEmbedLive` | Tests of a main package, with build flags in a module with an old go line and in a workspace, and with embedded files, also with `-live-embeds`. |
 | `TestHgoTestRefused` | Flags of `go test` and packages that `hgo test` refuses, with the messages. |
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |

@@ -48,6 +48,7 @@ type (
 	patchedEvent struct {
 		Functions  []string `json:"functions"`
 		Variables  []string `json:"variables"`
+		Files      []string `json:"files"`
 		DurationMS float64  `json:"duration_ms"`
 		Kept       []string `json:"kept_closures"`
 		Startup    []string `json:"startup_only"`

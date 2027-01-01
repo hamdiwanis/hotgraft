@@ -195,7 +195,8 @@ Go 1.28 release candidate.
   of a variable the host has. It is loaded as data under that name, and
   `CodeModule.Values` has its address. `CodeModule.Data` is the memory that values
   of a module are in, and `HostData` that of the host. `HostTypes` finds the
-  types and itabs that a value refers to.
+  types and itabs that a value refers to. `UnprotectData` makes data of the host
+  writable for a moment, also if it is read-only.
 - `link/ld.go`: a module may have data only. `buildModule` indexed an empty
   table of functions.
 - `link/ld.go`, `link/utils.go`: on amd64 the space behind a function is filled

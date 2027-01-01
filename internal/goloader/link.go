@@ -133,6 +133,11 @@ func (codeModule *CodeModule) Data() (start, end uintptr) {
 	return (*link.CodeModule)(codeModule).Data()
 }
 
+// UnprotectData is a hotgraft addition; see link.UnprotectData.
+func UnprotectData(host [][2]uintptr, addr, size uintptr) (restore func() error, err error) {
+	return link.UnprotectData(host, addr, size)
+}
+
 // LayoutOf, Layout, OwnTypes, NewLayout, UnprotectTypes, EachHostType, TypeName, GenericOf, HideTypes, InitedBefore,
 // ModuleData and TypeLists are hotgraft additions; see link/layout.go.
 func LayoutOf(name string) string { return link.LayoutOf(name) }

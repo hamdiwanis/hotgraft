@@ -85,7 +85,7 @@ Tests that pass with `go test -count=2` can run twice in one process, so they ar
 
 ## What starts a run
 
-A save that changes code of the package, its tests or any other package of your module or workspace that they use. A comment doesn't, and neither do files that the tests read, such as those in `testdata`. Files embedded with `//go:embed` restart the test program.
+A save that changes code of the package, its tests or any other package of your module or workspace that they use. A comment doesn't, and neither do files that the tests read, such as those in `testdata`. Files embedded with `//go:embed` restart the test program, unless it runs with [`-live-embeds` or has a function for them](projects.md#embedded-files-without-a-restart).
 
 A save during a run is patched when the run is over. If the run still goes on 5 seconds after the save, because of an endless loop for example, hgo ends it and starts anew.
 

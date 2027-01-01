@@ -229,6 +229,7 @@ type event struct {
 
 	Functions    []string
 	Variables    []string
+	Files        []string
 	DurationMS   float64  `json:"duration_ms"`
 	KeptClosures []string `json:"kept_closures"`
 	StartupOnly  []string `json:"startup_only"`

@@ -193,8 +193,12 @@ func TestJoinNames(t *testing.T) {
 			t.Errorf("joinNames(%d) = %q, want %q", limit, got, want)
 		}
 	}
+	with := change{files: []string{"web/b.txt", "web/a.txt", "web/b.txt"}}.env()
+	if !slices.Contains(with, "HOTGRAFT_FILES=web/a.txt\nweb/b.txt") {
+		t.Errorf("env = %q", with)
+	}
 	env := change{restarted: true, pid: 7}.env()
-	if want := []string{"HOTGRAFT_EVENT=restarted", "HOTGRAFT_PID=7", "HOTGRAFT_FUNCS=", "HOTGRAFT_VARS="}; !slices.Equal(env, want) {
+	if want := []string{"HOTGRAFT_EVENT=restarted", "HOTGRAFT_PID=7", "HOTGRAFT_FUNCS=", "HOTGRAFT_VARS=", "HOTGRAFT_FILES="}; !slices.Equal(env, want) {
 		t.Errorf("env = %q, want %q", env, want)
 	}
 }

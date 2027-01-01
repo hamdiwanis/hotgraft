@@ -120,6 +120,68 @@ func TestValues(t *testing.T) {
 	}
 }
 
+// readFiles and waitFiles are named like functions of package embed.
+//
+//go:linkname readFiles embed.readFiles
+//go:noinline
+func readFiles(stop *bool) {
+	for !*stop {
+		sink += pair[0] + pair[2]
+	}
+}
+
+//go:linkname waitFiles embed.waitFiles
+//go:noinline
+func waitFiles(ready chan<- bool, until <-chan bool) {
+	n := pair[0]
+	ready <- true
+	<-until
+	sink += n
+}
+
+// The slice of an embed.FS is not written while code of package embed may have
+// read half of it. That others have its address does not matter.
+func TestValuesFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(ready chan<- bool, stop *bool, until <-chan bool)
+		want string // the function in the way, if any
+	}{
+		{"reading it", func(ready chan<- bool, stop *bool, _ <-chan bool) { ready <- true; readFiles(stop) }, "embed.readFiles"},
+		{"waiting in package embed", func(ready chan<- bool, _ *bool, until <-chan bool) { waitFiles(ready, until) }, ""},
+		{"code that has the address", func(ready chan<- bool, stop *bool, _ <-chan bool) { startPointer(ready, stop) }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ready, until, done := make(chan bool), make(chan bool), make(chan bool)
+			stop := new(bool)
+			go func() {
+				tc.run(ready, stop, until)
+				close(done)
+			}()
+			<-ready
+			time.Sleep(5 * time.Millisecond)
+			v := value(false)
+			v.Files = true
+			_, err := RedirectAll(nil, v)
+			got := pair
+			pair = pairOld
+			*stop = true
+			close(until)
+			<-done
+			if tc.want == "" {
+				if err != nil || got != pairNext {
+					t.Errorf("%v, %v", got, err)
+				}
+				return
+			}
+			var ve *ValueError
+			if !errors.As(err, &ve) || ve.Name != "pair" || ve.Func != tc.want || got != pairOld {
+				t.Errorf("got %v and %v, want that %s was using it", got, err, tc.want)
+			}
+		})
+	}
+}
+
 //go:noinline
 func redirected() string { return "old" }
 

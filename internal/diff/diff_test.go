@@ -164,7 +164,7 @@ var fmtArchives = sync.OnceValues(func() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, err := archives.Go{Cmd: filepath.Join(runtime.GOROOT(), "bin", "go"), Env: []string{"GOTOOLCHAIN=local"}}.Linked(dir, []string{"fmt", "testing"})
+	files, err := archives.Go{Cmd: filepath.Join(runtime.GOROOT(), "bin", "go"), Env: []string{"GOTOOLCHAIN=local"}}.Linked(dir, []string{"embed", "fmt", "testing"})
 	if err != nil {
 		return nil, err
 	}

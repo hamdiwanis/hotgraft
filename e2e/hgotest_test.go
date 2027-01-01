@@ -608,6 +608,19 @@ func TestHgoTestEmbed(t *testing.T) {
 	s.run("a new file", map[string]string{"testdata/b.txt": "b"}, true, "embedded file added", "In 2 two <nil>", "Out2 2 two <nil>")
 }
 
+// TestHgoTestEmbedLive is TestHgoTestEmbed with -live-embeds: the next run of the
+// tests has the new files, in the same process.
+func TestHgoTestEmbedLive(t *testing.T) {
+	file := func(pkg, name string) string {
+		return "package " + pkg + "\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed testdata/*.txt\nvar files embed.FS\n\nvar runs int\n\nfunc Test" + name + "(t *testing.T) {\n\truns++\n\tents, _ := files.ReadDir(\"testdata\")\n\tdata, err := files.ReadFile(\"testdata/a.txt\")\n\tt.Log(\"" + name + "\", len(ents), string(data), err, runs)\n}\n"
+	}
+	s := startTests(t, map[string]string{"in_test.go": file("app", "In"), "out_test.go": file("app_test", "Out"), "testdata/a.txt": "one"}, "-v", "-live-embeds")
+	s.run("first run", nil, true, "In 1 one <nil> 1", "Out 1 one <nil> 1")
+	s.run("a file", map[string]string{"testdata/a.txt": "two"}, true, "patched "+filepath.FromSlash("testdata/a.txt"), "In 1 two <nil>", "Out 1 two <nil>")
+	s.run("a new file", map[string]string{"testdata/b.txt": "b"}, true, "patched "+filepath.FromSlash("testdata/b.txt"), "In 2 two <nil>", "Out 2 two <nil>")
+	s.run("and a test", map[string]string{"testdata/a.txt": "three", "out_test.go": file("app_test", "Out2")}, true, "patched", "In 2 three <nil>", "Out2 2 three <nil>")
+}
+
 // TestHgoTestModules has the ways in which hgo adds its agent to a module, and
 // flags of go build.
 func TestHgoTestModules(t *testing.T) {

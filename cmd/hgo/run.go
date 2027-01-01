@@ -36,6 +36,7 @@ func runCmd(args []string) error {
 	fs.BoolVar(&verbose, "v", verbose, "print timings, loaded packages and code pool use, and what go build -v prints")
 	flags := newBuildFlags(fs)
 	flags.structFieldsFlag(fs)
+	flags.liveEmbedsFlag(fs)
 	fs.BoolVar(&flags.debug, "debug", false, "turn off optimizations, for debuggers: slower, but every variable can be inspected; -gcflags='all=-N -l' is the same")
 	fs.Usage = func() { flagUsage(fs, "hgo run [flags] PKG [ARGS...]", buildFlagUsage) }
 	_ = fs.Parse(args)
@@ -305,11 +306,11 @@ func (r *runner) patch(dirs []string) {
 				err = &refusedError{err}
 			}
 			r.methods.dynamic = methods.dynamic
-			if errors.As(err, new(interrupted)) {
-				cancel()
-				r.refused(err)
-				return
-			}
+		}
+		if errors.As(err, new(interrupted)) {
+			cancel()
+			r.refused(err)
+			return
 		}
 		if r.over() {
 			cancel()
@@ -318,13 +319,18 @@ func (r *runner) patch(dirs []string) {
 			}
 			return
 		}
-		changed := r.savedSince(w)
+		changed := r.savedSince(w, err)
 		if len(changed) == 0 && !r.embeds.dirty && err != errSaved {
 			break
 		}
 		// If only one package changes, what was compiled is what was on disk
-		// when that one was.
-		if try >= 3 && len(changed) <= 1 {
+		// when that one was. Embedded files have to be known, for the program
+		// is told which ones changed.
+		if try >= 3 && len(changed) <= 1 && !(w.embeds.can() && r.embeds.dirty) {
+			break
+		}
+		if try == 10 && w.embeds.can() && r.embeds.dirty {
+			err = needsRestart("embedded files change all the time")
 			break
 		}
 		if try == 10 {
@@ -352,6 +358,7 @@ func (r *runner) patch(dirs []string) {
 
 	var patched, vars []string
 	var at []proto.Frame
+	files := r.embedFiles(edits)
 	if err == nil {
 		if patched, vars, at, err = apply(edits, r.affected(edits), w.left, w.layouts); err != nil {
 			err = &refusedError{err}
@@ -383,24 +390,43 @@ func (r *runner) patch(dirs []string) {
 		if len(e.c.relayout.Relaid()) == 0 { // the agent has found none then
 			old = append(old, e.d.Kept...)
 		}
-		r.embeds.patched(e.c.s.dir, r.builder.Embeds(e.c.s.dir), e.c.began)
+		if dir := e.c.s.dir; e.c.embeds != "" {
+			r.embeds.accept(dir, r.builder.Embeds(dir))
+		} else {
+			r.embeds.patched(dir, r.builder.Embeds(dir), e.c.began)
+		}
 	}
+	embeds := len(r.embeds.why) > 0
+	r.embeds.why, r.embeds.files = nil, nil
 	r.signatures.patched(w.replaced, edits)
 	patched = r.tests.edited(patched)
 	// An instance of a generic function is in every package using it.
 	old = sortedOnce(old)
-	if len(patched)+len(vars) == 0 {
-		idle("saved, no function bodies changed")
+	if len(patched)+len(vars)+len(files) == 0 {
+		if embeds {
+			idle("saved, no embedded file changed")
+		} else {
+			idle("saved, no function bodies changed")
+		}
 		emit("unchanged", noDetails{})
 		return
 	}
 	took := time.Since(t0)
-	done("patched %s · %s", names(slices.Concat(patched, vars)), ms(took))
+	// Files have a list of their own: many functions would hide them.
+	what := slices.DeleteFunc([]string{names(slices.Concat(patched, vars)), few(files)}, func(s string) bool { return s == "" })
+	done("patched %s · %s", strings.Join(what, ", "), ms(took))
 	kept(old)
+	if len(files) > 0 && !w.embeds.told && !r.toldEmbeds {
+		r.toldEmbeds = true
+		detail("what the program made of embedded files before, such as parsed templates, stays as it was")
+	}
 	startup := r.startupOnly(edits, at) // can take a moment in a large program
 	atStartup(startup)
-	emit("patched", patchedEvent{fullNames(patched), fullNames(vars), float64(took.Microseconds()) / 1000, fullNames(old), fullNames(startup)})
-	r.live(change{pid: r.app.cmd.Process.Pid, funcs: patched, vars: vars})
+	for _, e := range edits {
+		vars = append(vars, embedVars(e.d)...)
+	}
+	emit("patched", patchedEvent{fullNames(patched), fullNames(vars), slices.Concat([]string{}, files), float64(took.Microseconds()) / 1000, fullNames(old), fullNames(startup)})
+	r.live(change{pid: r.app.cmd.Process.Pid, funcs: patched, vars: vars, files: files})
 	// Of the others, that they run on with their old code says less.
 	if rest := slices.DeleteFunc(slices.Clone(patched), func(f string) bool { return slices.Contains(startup, f) }); len(rest) > 0 {
 		r.lookLater(rest)
@@ -434,6 +460,7 @@ type work struct {
 	left     map[string]string
 	types    genericTypes   // of the program with the new code
 	layouts  *proto.Layouts // nil if no type gets another layout
+	embeds   *liveEmbeds    // nil if no embedded file is to be patched in
 }
 
 // compile compiles the packages in r.pending and those that depend on them,
@@ -446,6 +473,10 @@ func (r *runner) compile(w *work) ([]edit, error) {
 		return nil, err
 	}
 	r.embeds.resolve(r.builder)
+	var err error
+	if w.embeds, err = r.liveEmbeds(); err != nil {
+		return nil, err
+	}
 	// Compile against the code now running: the archives go list reported may
 	// predate the program's own packages' last changes.
 	w.objects = map[string]string{}
@@ -455,6 +486,11 @@ func (r *runner) compile(w *work) ([]edit, error) {
 		}
 	}
 	todo := maps.Clone(r.pending)
+	if w.embeds.can() {
+		for d := range w.embeds.dirs {
+			todo[d] = true
+		}
+	}
 	stale := map[string]bool{} // imports, directly or not, a package whose API changed
 	apis := map[string]string{}
 	order, limit := r.order(), r.builder.Flags.Jobs()
@@ -472,11 +508,11 @@ func (r *runner) compile(w *work) ([]edit, error) {
 		}
 		return nil
 	}
-	err := inOrder(w.ctx, limit, order, r.dependencies(), saved, func(d string) (task, error) {
+	err = inOrder(w.ctx, limit, order, r.dependencies(), saved, func(d string) (task, error) {
 		s := r.sessions[d]
 		against := r.against(s, apis)
 		apis[s.importPath] = s.api + against
-		if !todo[d] || s.cgo && len(r.embeds.why) > 0 { // restarts for that
+		if !todo[d] || s.cgo && len(r.embeds.why) > 0 && !w.embeds.can() { // restarts for that
 			return nil, nil
 		}
 		if s.cgo {
@@ -485,7 +521,7 @@ func (r *runner) compile(w *work) ([]edit, error) {
 		i, c, objects := slices.Index(order, d), w.done[d], maps.Clone(w.objects)
 		imported := !s.added && len(r.importers(s.importPath)) > 0
 		return func(ctx context.Context, cores int) error {
-			if c == nil || c.against != against || c.outdated(objects) || !r.builder.Current(c.res) {
+			if c == nil || c.against != against || c.embeds != w.embeds.state(d) || c.outdated(objects) || !r.builder.Current(c.res) {
 				ctx, cancel := context.WithCancel(ctx)
 				var err error
 				c, err = s.compile(ctx, w.out, objects, cores)
@@ -496,7 +532,7 @@ func (r *runner) compile(w *work) ([]edit, error) {
 					cancel()
 					return err
 				}
-				c.against, c.cancel, c.deps = against, cancel, map[string]string{}
+				c.against, c.embeds, c.cancel, c.deps = against, w.embeds.state(d), cancel, map[string]string{}
 				for _, imp := range s.imports {
 					if o, ok := objects[imp]; ok {
 						c.deps[imp] = o
@@ -538,7 +574,10 @@ func (r *runner) compile(w *work) ([]edit, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(r.embeds.why) > 0 {
+	if len(r.embeds.why) > 0 && !w.embeds.can() {
+		if w.embeds != nil {
+			return nil, needsRestart(sortedOnce(w.embeds.why)...)
+		}
 		return nil, needsRestart()
 	}
 
@@ -607,6 +646,11 @@ func (r *runner) compile(w *work) ([]edit, error) {
 		}
 	}
 	sessions := slices.Collect(maps.Values(r.sessions))
+	for _, e := range edits {
+		if err := checkEmbeds(e, edits, sessions); err != nil {
+			return nil, err
+		}
+	}
 	err = inOrder(w.ctx, limit, order, nil, saved, func(d string) (task, error) {
 		i := slices.IndexFunc(edits, func(e edit) bool { return e.c.s.dir == d })
 		if i < 0 {
@@ -664,9 +708,14 @@ func (r *runner) over() bool {
 
 // savedSince returns the packages that were saved since r.seen, when w was
 // compiled. A save that changes nothing, or that the compiler has read
-// already, doesn't count.
-func (r *runner) savedSince(w *work) []string {
+// already, doesn't count. err is what compile returned.
+func (r *runner) savedSince(w *work, err error) []string {
 	r.lookAtEmbeds(r.poll)
+	if w.embeds != nil || errors.Is(err, errNeedsRestart) {
+		// The compiler may have read new contents of a file that the program is
+		// told nothing about, or that are all there is to restart for.
+		r.embeds.changedIn(slices.Collect(maps.Keys(w.done)))
+	}
 	cur := r.look()
 	for d, c := range w.done {
 		if !c.res.Unchanged() {
@@ -1063,6 +1112,7 @@ type runner struct {
 	control         *control
 	still           *stillLook // nil if there is none to come
 	tests           *testRun   // hgo test; nil in hgo run
+	toldEmbeds      bool       // what -live-embeds leaves as it was
 }
 
 // count is the number of the program's own packages.

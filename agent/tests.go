@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"time"
 	"unsafe"
 
 	"github.com/hamdiwanis/hotgraft/internal/proto"
@@ -111,7 +112,7 @@ func test(req proto.Request) proto.Response {
 	case tests.mark == "":
 		return proto.Response{Error: "not a program of hgo test"}
 	case req.Test == proto.TestRun:
-		callbacksDone() // they may be making anew what the tests use
+		callbacksDone(time.Time{}) // they may be making anew what the tests use
 		run := &testRequest{vars: req.Vars, resp: resp, done: make(chan struct{})}
 		tests.run <- run // waits for TestMain to get to m.Run
 		<-run.done

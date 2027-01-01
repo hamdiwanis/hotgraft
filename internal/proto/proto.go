@@ -4,8 +4,11 @@
 package proto
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"iter"
 	"net"
 	"os"
 	"path/filepath"
@@ -47,6 +50,18 @@ type Request struct {
 	Values []Value `json:"values,omitempty"`
 	// Layouts are the types whose fields changed, if there are any.
 	Layouts *Layouts `json:"layouts,omitempty"`
+	// Embeds are package-level variables, of any package, whose embedded files
+	// changed. What is new is in the file EmbedData. EmbedFiles names the files,
+	// each after the import path of its package, for the functions that the
+	// program registered with reload.OnEmbedChange. They are called before the
+	// answer, which has in Response.Outdated why the program has to restart after
+	// all.
+	Embeds     []Embed  `json:"embeds,omitempty"`
+	EmbedData  string   `json:"embed_data,omitempty"`
+	EmbedFiles []string `json:"embed_files,omitempty"`
+	// CanEmbed asks whether the program can take Embeds. Such a request patches
+	// nothing.
+	CanEmbed bool `json:"can_embed,omitempty"`
 	// Inits set the new variables whose initial value has to be computed. The
 	// agent calls them in this order, once, before the new code takes effect.
 	Inits []Init `json:"inits,omitempty"`
@@ -125,6 +140,46 @@ func (r Request) All() []Package {
 	return append([]Package{{r.Object, r.PkgPath, r.Funcs, r.Closures, r.Values, r.Inits, r.Init}}, r.Packages...)
 }
 
+// EmbedKind is the type of a variable with embedded files.
+type EmbedKind string
+
+const (
+	EmbedFS     EmbedKind = "embed.FS"
+	EmbedString EmbedKind = "string"
+	EmbedBytes  EmbedKind = "[]uint8"
+)
+
+// Embed is a variable whose embedded files changed.
+type Embed struct {
+	Name string    `json:"name"` // the symbol
+	Kind EmbedKind `json:"kind"`
+	// Old is the EmbedSum of what the variable should have now.
+	Old   string      `json:"old"`
+	Files []EmbedFile `json:"files"` // one without a name for a string or a []byte
+	// Shrinks is as in Value.
+	Shrinks bool `json:"shrinks,omitempty"`
+}
+
+// EmbedFile is a file in Embed, or a folder, in the order the compiler has them.
+type EmbedFile struct {
+	Name string `json:"name,omitempty"`
+	Size int64  `json:"size"`
+	Hash []byte `json:"hash,omitempty"` // as in an embed.FS
+	// Off is where the contents are in Request.EmbedData. It is -1 if the
+	// variable has the file already, under the same name.
+	Off int64 `json:"off"`
+}
+
+// EmbedSum sums up the files of an embed.FS. For a string or a []byte, there is
+// one without a name, whose hash is that of its contents.
+func EmbedSum(files iter.Seq[EmbedFile]) string {
+	h := sha256.New()
+	for f := range files {
+		fmt.Fprintf(h, "%d %s %d %x\n", len(f.Name), f.Name, f.Size, f.Hash)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // Layouts are types that get another layout, in all packages of a patch. The
 // patch is only good if no value with the old one is left. Only a program that
 // started with LayoutEnv set can tell.
@@ -201,6 +256,13 @@ type Response struct {
 	// Still answers Request.Still, with functions that a goroutine is in an old
 	// version of, and none in the newest.
 	Still []string `json:"still,omitempty"`
+	// CanEmbed answers Request.CanEmbed, and OnEmbed tells whether the program
+	// registered a function for that.
+	CanEmbed bool `json:"can_embed,omitempty"`
+	OnEmbed  bool `json:"on_embed,omitempty"`
+	// Outdated is why one of those functions could not make the program up to
+	// date. The patch is in.
+	Outdated string `json:"outdated,omitempty"`
 	// Main is where the main goroutine was just before the patch, from the
 	// innermost function to main.main. It is empty if that is not known.
 	Main []Frame `json:"main,omitempty"`

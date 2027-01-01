@@ -274,6 +274,11 @@ type compiled struct {
 	// relayout is what the save does to types, over all packages; nil without
 	// -struct-fields.
 	relayout *diff.Relayout
+	// embeds is the state of its embedded files (liveEmbeds.state), if they are to
+	// be patched in, else "". files are those that changed, as runner.embedFiles
+	// sets them.
+	embeds string
+	files  []string
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
@@ -514,7 +519,8 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		why = append(why, fmt.Sprintf("constants renumbered: %s was %s, which is %s now", shortName(in+name), value, shortName(in+owner)))
 	}
 	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Leaks: s.leaks, Gone: s.gone, Remains: s.remains},
-		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Export: c.export, Replaced: c.replaced, Structs: c.relayout}, c.res.PkgPath)
+		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Export: c.export, Replaced: c.replaced, Structs: c.relayout,
+			Embeds: s.embedding(c), SetEmbeds: c.embeds != ""}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
@@ -533,9 +539,10 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	}
 	why = append(why, refusals(refused)...)
 	if c.same {
-		// It did the same at startup: only a variable is elsewhere.
+		// It did the same at startup: only a variable is elsewhere. But an
+		// embedded file may have been saved meanwhile.
 		d.Warnings = slices.DeleteFunc(d.Warnings, func(w string) bool {
-			return strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")
+			return (strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")) && !slices.Contains(d.EmbedWarnings, w)
 		})
 	}
 	if !d.OnlyInit || s.sources == nil || len(why) > 0 { // initsOf looks at the others
@@ -568,9 +575,10 @@ type edit struct {
 
 // quiet reports whether the program does not need to know: nothing it runs
 // changes.
-func (e edit) quiet() bool {
-	return e.d.Nothing() && len(e.c.init)+len(e.c.inits) == 0
-}
+func (e edit) quiet() bool { return !e.code() && len(e.d.Embeds) == 0 }
+
+// code reports whether more changes than embedded files.
+func (e edit) code() bool { return !e.d.NoCode() || len(e.c.init)+len(e.c.inits) > 0 }
 
 // apply patches the edits into the process, all at once or, if it returns an
 // error, not at all. Then it records them as running. affected, left and layouts
@@ -583,6 +591,9 @@ func apply(edits []edit, affected []string, left map[string]string, layouts *pro
 	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
 	if !quiet {
 		req := proto.Request{Affected: affected, Left: left, Layouts: layouts, Main: true}
+		if err := embedRequest(&req, edits, embedData(edits)); err != nil {
+			return nil, nil, nil, err
+		}
 		for _, e := range edits {
 			if len(e.d.Added) > 0 {
 				details("new: %s", names(e.d.Added))
@@ -592,7 +603,7 @@ func apply(edits []edit, affected []string, left map[string]string, layouts *pro
 			case e.c.s.added:
 				// The others may use its code, which is all new.
 				req.Archives = append(req.Archives, proto.Archive{Path: res.Object, PkgPath: res.PkgPath})
-			case !e.quiet() || len(e.d.Added) > 0:
+			case e.code() || len(e.d.Added) > 0:
 				object := res.Object
 				if len(e.c.inits) > 0 {
 					object = e.c.initObject
@@ -626,6 +637,9 @@ func apply(edits []edit, affected []string, left map[string]string, layouts *pro
 	}
 	if quiet {
 		return nil, nil, nil, nil
+	}
+	if resp.Outdated != "" {
+		return nil, nil, nil, needsRestart(resp.Outdated)
 	}
 	took := fmt.Sprintf("apply %s, total %s, code pool %d KiB", ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
 	for _, e := range edits {

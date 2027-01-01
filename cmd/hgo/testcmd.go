@@ -97,6 +97,7 @@ func testCmd(args []string) error {
 	fresh := fs.Bool("fresh", false, "run go test itself for each save, with any of its flags and packages: slower, but nothing that an earlier run or the setup left behind can change a result")
 	flags := newBuildFlags(fs)
 	flags.structFieldsFlag(fs)
+	flags.liveEmbedsFlag(fs)
 	fs.BoolVar(&flags.debug, "debug", false, "turn off optimizations, for debuggers; -gcflags='all=-N -l' is the same")
 	line := map[string]string{}
 	for _, f := range testFlags {
@@ -187,6 +188,7 @@ func testCmd(args []string) error {
 	}
 	flags.test = true
 	r := &runner{goBin: t.goBin, dir: t.pkg.mainDir, args: t.args, flags: flags, poll: *poll, tmp: tmp, bin: bin, sigs: make(chan os.Signal, 2), tests: t}
+	r.embeds.of = map[string]string{t.pkg.extDir: t.pkg.dir}
 	signal.Notify(r.sigs, os.Interrupt, syscall.SIGTERM)
 	if !signal.Ignored(syscall.SIGHUP) { // it is under nohup
 		signal.Notify(r.sigs, syscall.SIGHUP) // the terminal was closed

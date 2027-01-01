@@ -112,11 +112,11 @@ func readHostSyms() error {
 }
 
 // Apply loads the requested functions and redirects the host's copies to
-// them, and gives variables their new initial values, all at once: until then
-// the program runs the old code alone, and if anything fails before that, it
-// goes on with it. The code of all packages is one module, so they can use what
-// is new in each other, whichever way, and what several of them bring (an
-// instance of a generic function, a type) is there once.
+// them, and gives variables their new initial values and embedded files, all at
+// once: until then the program runs the old code alone, and if anything fails
+// before that, it goes on with it. The code of all packages is one module, so
+// they can use what is new in each other, whichever way, and what several of
+// them bring (an instance of a generic function, a type) is there once.
 //
 // Loaded code is never unloaded: a goroutine may still be running it, or a
 // closure, method value or string may still point into it, and nothing short of
@@ -156,6 +156,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.Micros, resp.Instance = time.Since(t0).Microseconds(), instance
 		if resp.OK {
 			resp.Values = len(asked)
+			if len(req.Embeds) > 0 {
+				if resp.Outdated = embedsChanged(req.EmbedFiles); resp.Outdated != "" {
+					return // it restarts
+				}
+			}
 			patched(onpatch.Patch{Funcs: slices.DeleteFunc(req.Patched, func(f string) bool {
 				// hgo can't tell whether an earlier patch had the package.
 				pkg, ok := strings.CutSuffix(f, ".init")
@@ -186,6 +191,9 @@ func Apply(req proto.Request) (resp proto.Response) {
 
 	if req.View != nil {
 		return show(req.View)
+	}
+	if req.CanEmbed {
+		return proto.Response{OK: true, CanEmbed: canEmbed(), OnEmbed: len(onpatch.Embeds()) > 0}
 	}
 	if hostSyms == nil {
 		if err := readHostSyms(); err != nil {
@@ -269,6 +277,33 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	embeds, err := prepareEmbeds(req.Embeds, req.EmbedData)
+	if err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
+	// noCode ends a patch that has no code to load.
+	noCode := func() proto.Response {
+		if len(embeds) == 0 {
+			return live()
+		}
+		vs, restore, err := placeEmbeds(embeds)
+		if err == nil {
+			_, err = trampoline.RedirectAll(nil, vs...)
+			restore()
+		}
+		if err != nil {
+			resp = fail(valueFailure(err, embeds))
+			resp.NeedsRestart = true
+			return resp
+		}
+		for _, e := range embeds {
+			e.record()
+			step("%s: has its new files", e.Name)
+		}
+		return live()
+	}
 	types, err := prepareLayouts(req.Layouts, gone)
 	if err != nil {
 		resp = fail(err)
@@ -293,7 +328,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		return resp
 	}
 	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 {
-		return live()
+		return noCode()
 	}
 
 	// Nothing calls the others: the linker left them out, or no patch used
@@ -305,7 +340,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 	}
 	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 {
-		return live()
+		return noCode()
 	}
 
 	var extra [][2]string // the other objects to take code from
@@ -378,6 +413,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	if len(embeds) > 0 && len(needInit)+len(computed) > 0 {
+		// It runs before the variables get their new files, and would use the
+		// old ones.
+		resp = fail(fmt.Errorf("embedded files changed, and new code has to be initialized before: %s", strings.Join(slices.Concat(made, needInit), ", ")))
+		resp.NeedsRestart = true
+		return resp
+	}
 	if types.relaid && len(needInit)+len(computed) > 0 {
 		// It could make values with the new layout while the type has the old one.
 		resp = fail(types.fail("and new code has to be initialized before"))
@@ -412,7 +454,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 	}
 	step("read %d object(s) and %d archive(s)", len(pkgs), len(req.Archives))
 	if len(load) == 0 && len(needInit) == 0 {
-		return live()
+		return noCode()
 	}
 	if os.Getenv("HOTGRAFT_DEBUG") != "" {
 		for name, sym := range linker.SymMap {
@@ -515,12 +557,20 @@ func Apply(req proto.Request) (resp proto.Response) {
 	for _, v := range values {
 		vs, err := v.place(mod)
 		if err != nil {
-			resp = fail(valueFailure(err))
+			resp = fail(valueFailure(err, nil))
 			resp.NeedsRestart = true
 			return resp
 		}
 		sets = append(sets, vs...)
 	}
+	files, restore, err := placeEmbeds(embeds)
+	if err != nil {
+		resp = fail(err)
+		resp.NeedsRestart = true
+		return resp
+	}
+	defer restore()
+	sets = append(sets, files...)
 	relaid, err := types.place(mod)
 	if err != nil {
 		resp = fail(err)
@@ -558,7 +608,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	case errors.As(err, &ve):
-		resp = fail(valueFailure(err))
+		resp = fail(valueFailure(err, embeds))
 		resp.NeedsRestart = true
 		return resp
 	}
@@ -609,6 +659,10 @@ func Apply(req proto.Request) (resp proto.Response) {
 		v.record(mod)
 		tests.set(v.name)
 		step("%s: set to its new initial value", v.name)
+	}
+	for _, e := range embeds {
+		e.record()
+		step("%s: has its new files", e.Name)
 	}
 	return live()
 }

@@ -9,6 +9,7 @@
 - **Did hgo say that closures keep their old code?** Closures that existed before the patch can't run code that captures other variables. See [Closures](what-patches-live.md#closures).
 - **Is the file in a watched package?** hgo watches the packages of your module or workspace that the program imports. The `watching ... N packages` line says how many.
 - **Is it not a Go file?** hgo restarts the program for files that a watched package embeds with `//go:embed`. It doesn't watch others, such as templates the program reads from disk: the program has to read them again itself. See [Embedded files](projects.md#embedded-files).
+- **Is it a template, and hgo said `patched`?** With `-live-embeds`, a template that the program parsed when it started stays as it was. Parse it again with [`reload.OnEmbedChange`](projects.md#embedded-files-without-a-restart).
 - **Is the program built by hgo?** A program started any other way isn't watched. Use `hgo run`, or `hgo patch`.
 
 ## `no hgo run is running`
@@ -82,7 +83,7 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `global changed type`: a package-level variable has a new type.
 - `function became a variable`, `variable became a function`: code in the program still uses the old one.
 - `generic function uses its type parameters differently`: running callers pass it a table of the types it needs, and the new body needs more.
-- `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time, unless it does so [while it starts](projects.md#embedded-files); let it write somewhere else.
+- `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time, unless it does so [while it starts](projects.md#embedded-files); let it write somewhere else. For a program that can take new files while it runs, see [Embedded files without a restart](projects.md#embedded-files-without-a-restart).
 - `assembly changed`: assembly is never patched.
 - `dependency changed`, `go.mod changed`: a save needs a package that isn't the one the program was built with.
 - `method set changed`: a type gained or lost a method that code looks for while the program runs, such as `String` or, for a template, any exported one ([more](what-patches-live.md#methods-and-interfaces)). Editing the method's body afterwards patches live.
