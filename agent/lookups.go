@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"unsafe"
 
@@ -181,6 +182,23 @@ func nextLookups(changes map[string]proto.Lookups, mod *goloader.CodeModule) (*l
 	}
 	tables = append(tables, &next)
 	return &next, nil
+}
+
+// lookedUpEarly returns what the init of the packages pkgs and the functions of
+// inits use that could have to do with a type whose methods change, and one of
+// those types. It is "" if nothing does.
+func lookedUpEarly(linker *goloader.Linker, pkgs []string, inits []proto.Init, affected []string, changes map[string]proto.Lookups) (typ, uses string) {
+	changed, at := map[string]bool{}, map[reflect.Type]bool{}
+	for _, typ := range slices.Sorted(maps.Keys(changes)) {
+		for _, name := range []string{"type:" + typ, "type:*" + typ} {
+			changed[name] = true
+			if p := cmp.Or(goloader.HostType(name), shared[name]); p != 0 {
+				at[typeAt(p)] = true
+			}
+		}
+	}
+	first := slices.Min(slices.Collect(maps.Keys(changes)))
+	return strings.ReplaceAll(strings.TrimPrefix(first, "*"), "%2e", "."), usedEarly(linker, pkgs, inits, affected, changed, func(t reflect.Type) bool { return at[t] })
 }
 
 // lookupsValue is the trampoline.Value that puts *next into newest. It stands

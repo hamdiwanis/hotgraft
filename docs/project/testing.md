@@ -55,6 +55,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestSignaturePackages` | Two signatures change in one save, with callers in other packages, under load. So does that of a method that a type of another package has by embedding. A loop in another package restarts. |
 | `TestTemplateMethods` | Methods that only a template uses are added, changed, get another signature, are replaced by one of the type's own, removed and put back, also in a type of another package that is embedded: each save patches live, and so does all of that after a restart. `String` restarts. |
 | `TestTemplateRestarts` | A method for a template restarts if something else could look for it: a lookup that remembers the answer, one by number, a loop over the methods, one with a fixed name. So does the first template after the method came, and another signature while a template is in the method. |
+| `TestTemplateInit` | A method for a template comes together with a new error, and with a variable whose value a template makes, which restarts. After a save that brought a package, one that only adds a method is a patch. |
 | `TestTemplateStructFields` | A type gets or loses a field and a method for a template in one save, with methods from earlier saves. |
 | `TestManyPackages` | A constant that 20 packages use changes five times, while clients send requests and goroutines call all 20 in a loop: none gets old code after new. |
 | `TestOneOfTwo` | Saves of three packages of which one doesn't compile change nothing until it does. |

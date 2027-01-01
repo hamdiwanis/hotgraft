@@ -641,7 +641,8 @@ func apply(edits []edit, affected []string, left map[string]string, layouts *pro
 				req.PatchedVars = append(req.PatchedVars, e.vars()...)
 			}
 		}
-		if len(req.Patched)+len(req.PatchedVars) == 0 {
+		// Those packages may have been initialized by an earlier patch.
+		if len(req.PatchedVars) == 0 && !slices.ContainsFunc(req.Patched, func(f string) bool { return !strings.HasSuffix(f, ".init") }) {
 			looked := lookedUp(edits, methods)
 			req.Patched, patched = slices.Concat(req.Patched, looked), looked
 		}

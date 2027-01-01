@@ -351,9 +351,6 @@ func Apply(req proto.Request) (resp proto.Response) {
 			return resp
 		}
 	}
-	if len(funcs) == 0 && len(init) == 0 && len(values) == 0 && len(computed) == 0 && len(types.list) == 0 && len(methods) == 0 {
-		return noCode()
-	}
 
 	// Nothing calls the others: the linker left them out, or no patch used
 	// them yet. Code that does brings them as they are then.
@@ -444,10 +441,19 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
-	if types.relaid && len(needInit)+len(computed) > 0 {
-		// It could make values with the new layout while the type has the old one.
+	if len(types.list) > 0 && len(needInit)+len(computed) > 0 {
+		// It could make values with the new layout while the type has the old
+		// one, or read the old tags.
 		if uses := types.usedEarly(linker, needInit, computed, req.Affected); uses != "" {
 			resp = fail(types.fail("and new code that has to be initialized before uses " + uses))
+			resp.NeedsRestart = true
+			return resp
+		}
+	}
+	if len(req.Methods) > 0 && len(needInit)+len(computed) > 0 {
+		// A template that it runs would not find the new methods yet.
+		if typ, uses := lookedUpEarly(linker, needInit, computed, req.Affected, req.Methods); uses != "" {
+			resp = fail(fmt.Errorf("method set changed: %s, and new code that has to be initialized before uses %s", typ, uses))
 			resp.NeedsRestart = true
 			return resp
 		}

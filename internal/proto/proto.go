@@ -80,9 +80,10 @@ type Request struct {
 	Packages []Package `json:"packages,omitempty"`
 	// Affected are the import paths of the program's packages whose code can
 	// come to run what this request patches: the patched packages, and those
-	// that import one, directly or not. If the init of a package that is new to
-	// the program calls into one, it would do so before the redirect and could
-	// keep what the old code returned, so the agent asks for a restart.
+	// that import one, directly or not (a main package as "main" too). If the
+	// init of a package that is new to the program calls into one, it would do
+	// so before the redirect and could keep what the old code returned, so the
+	// agent asks for a restart.
 	Affected []string `json:"affected,omitempty"`
 	// Archives are compiled packages to take code from when the patch uses
 	// something the running program never linked (a std function it never

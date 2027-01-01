@@ -194,11 +194,22 @@ func prepareLayouts(req *proto.Layouts, closures map[uintptr]string) (*layouts, 
 
 // usedEarly returns what the init of the packages pkgs and the functions of
 // inits use that could have to do with the changed types, "" if nothing. They
-// are new code and run while the types still have the old layout. Code that
+// are new code and run while the types still have the old fields and tags.
+func (ls *layouts) usedEarly(linker *goloader.Linker, pkgs []string, inits []proto.Init, affected []string) string {
+	changed := map[string]bool{}
+	for _, l := range ls.list {
+		changed[l.name] = true
+	}
+	return usedEarly(linker, pkgs, inits, affected, changed, func(t reflect.Type) bool { return ls.search.Concerns(heap.TypeOf(t)) })
+}
+
+// usedEarly returns what the init of the packages pkgs and the functions of
+// inits use that could have to do with the types changed, by symbol, "" if
+// nothing. is reports whether a type is one of them, or has one in it. Code that
 // makes a value, or takes one out of an interface, refers to the type. If not,
 // it gets one from the program's own functions and variables: affected are the
 // packages that can have those.
-func (ls *layouts) usedEarly(linker *goloader.Linker, pkgs []string, inits []proto.Init, affected []string) string {
+func usedEarly(linker *goloader.Linker, pkgs []string, inits []proto.Init, affected []string, changed map[string]bool, is func(reflect.Type) bool) string {
 	own := fresh{pkgs: map[string]string{}}
 	for _, p := range affected {
 		own.pkgs[goloader.PathToPrefix(p)] = p
@@ -206,10 +217,6 @@ func (ls *layouts) usedEarly(linker *goloader.Linker, pkgs []string, inits []pro
 	var funcs []string
 	for _, in := range inits {
 		funcs = append(funcs, in.Func)
-	}
-	changed := map[string]bool{}
-	for _, l := range ls.list {
-		changed[l.name] = true
 	}
 	seen := map[reflect.Type]bool{}
 	all, host := goloader.InitUses(linker, pkgs, funcs)
@@ -223,8 +230,11 @@ func (ls *layouts) usedEarly(linker *goloader.Linker, pkgs []string, inits []pro
 		if code := strings.HasPrefix(typ, "type:."); code || !strings.HasPrefix(typ, "type:") {
 			// The init of a package comes after those of its imports, and
 			// type:.eq.T compares two values.
-			if host[name] && !strings.HasSuffix(name, "..inittask") && (own.owner(name) != "" || code && own.in(name)) {
-				return strings.ReplaceAll(name, "%2e", ".")
+			// What the dictionary of a generic function refers to is not known
+			// here, but its name has the type arguments.
+			dict := strings.Contains(name, "..dict.")
+			if host[name] && !strings.HasSuffix(name, "..inittask") && (own.owner(name) != "" || (code || dict) && own.in(name)) {
+				return strings.NewReplacer("%2e", ".", "..dict.", ".").Replace(name)
 			}
 			continue
 		}
@@ -232,42 +242,42 @@ func (ls *layouts) usedEarly(linker *goloader.Linker, pkgs []string, inits []pro
 		if p == 0 {
 			p = goloader.HostType(typ)
 		}
-		if changed[typ] || host[name] && ls.leadsTo(typeAt(p), own, seen) {
+		if changed[typ] || host[name] && leadsTo(typeAt(p), own, is, seen) {
 			return strings.ReplaceAll(strings.TrimPrefix(typ, "type:"), "%2e", ".")
 		}
 	}
 	return ""
 }
 
-// leadsTo reports whether code that has the type t can get to one of the
-// changed types with reflect, or might. It adds to seen the types that don't.
-func (ls *layouts) leadsTo(t reflect.Type, own fresh, seen map[reflect.Type]bool) bool {
+// leadsTo reports whether code that has the type t can get to one for which is
+// is true with reflect, or might. It adds to seen the types that don't.
+func leadsTo(t reflect.Type, own fresh, is func(reflect.Type) bool, seen map[reflect.Type]bool) bool {
 	if t == nil || seen[t] {
 		return false
 	}
 	seen[t] = true
-	if ls.search.Concerns(heap.TypeOf(t)) {
+	if is(t) {
 		return true
 	}
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Chan:
-		return ls.leadsTo(t.Elem(), own, seen)
+		return leadsTo(t.Elem(), own, is, seen)
 	case reflect.Map:
-		return ls.leadsTo(t.Key(), own, seen) || ls.leadsTo(t.Elem(), own, seen)
+		return leadsTo(t.Key(), own, is, seen) || leadsTo(t.Elem(), own, is, seen)
 	case reflect.Struct:
 		for i := range t.NumField() {
-			if ls.leadsTo(t.Field(i).Type, own, seen) {
+			if leadsTo(t.Field(i).Type, own, is, seen) {
 				return true
 			}
 		}
 	case reflect.Func:
 		for i := range t.NumIn() {
-			if ls.leadsTo(t.In(i), own, seen) {
+			if leadsTo(t.In(i), own, is, seen) {
 				return true
 			}
 		}
 		for i := range t.NumOut() {
-			if ls.leadsTo(t.Out(i), own, seen) {
+			if leadsTo(t.Out(i), own, is, seen) {
 				return true
 			}
 		}

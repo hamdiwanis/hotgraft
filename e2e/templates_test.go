@@ -154,6 +154,34 @@ func find(name string) bool {
 	})
 }
 
+// TestTemplateInit adds a method in a save that also brings code to initialize,
+// which runs before templates find the method.
+func TestTemplateInit(t *testing.T) {
+	prog := func(text, decls string) map[string]string {
+		return map[string]string{"main.go": strings.Replace(templates(text, "type Item struct{ N int }\n\nfunc data() any { return Item{3} }\n\n"+decls), "import (", "import (\n\t\"errors\"", 1) + "\nvar errOne = errors.New(\"one\")\n"}
+	}
+	const (
+		total = "func (i Item) Total() int { return i.N * 2 }\n\n"
+		twice = "func (i Item) Twice() int { return i.N + i.N }\n\n"
+		two   = "var errTwo = errors.New(\"two\")\n\n"
+	)
+	s := startOne(t, prog("{{.N}}", ""))
+	step(t, s, "an error", prog("{{.Total}}", total+two), Patched, "6")
+	step(t, s, "a template that runs at once", prog("{{.Twice}}", total+twice+two+"var page = show()\n"), Restart, "6")
+	because(t, s, "method set changed: main.Item, and new code that has to be initialized before uses main.")
+
+	// A save that only adds a method is a patch too, also after one that brought
+	// a package.
+	s = startOne(t, prog("{{.N}}", ""))
+	csv := func(decls string) map[string]string {
+		files := prog("{{.Total}}", decls)
+		files["main.go"] = strings.NewReplacer("import (", "import (\n\t\"encoding/csv\"", "return Item{3}", "return Item{csv.NewReader(nil).FieldsPerRecord + 3}").Replace(files["main.go"])
+		return files
+	}
+	step(t, s, "a package", csv(""), Patched, ":1:2: executing \"\" at <.Total>: can't evaluate field Total in type main.Item")
+	step(t, s, "only a method", csv(total), Patched, "6")
+}
+
 // TestTemplateStructFields gives a type a field and a method for a template in
 // one save: what the agent knows of the type's methods goes on to count after
 // the type's fields changed.

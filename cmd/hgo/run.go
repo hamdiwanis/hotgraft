@@ -1062,21 +1062,26 @@ func (r *runner) importers(pkg string) []string {
 }
 
 // affected returns the import paths of the packages in edits, and of those
-// that import one, directly or not.
+// that import one, directly or not. If one is a main package, "main" is there
+// too, since that is what its symbols have.
 func (r *runner) affected(edits []edit) []string {
-	seen := map[string]bool{}
-	var add func(pkg string)
-	add = func(pkg string) {
+	seen, main := map[string]bool{}, false
+	var add func(pkg, pkgPath string)
+	add = func(pkg, pkgPath string) {
+		main = main || pkgPath == "main"
 		if pkg == "" || seen[pkg] {
 			return
 		}
 		seen[pkg] = true
 		for _, d := range r.importers(pkg) {
-			add(r.sessions[d].importPath)
+			add(r.sessions[d].importPath, r.sessions[d].pkgPath)
 		}
 	}
 	for _, e := range edits {
-		add(e.c.res.ImportPath)
+		add(e.c.res.ImportPath, e.c.res.PkgPath)
+	}
+	if main {
+		seen["main"] = true
 	}
 	return slices.Sorted(maps.Keys(seen))
 }

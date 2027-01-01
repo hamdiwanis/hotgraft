@@ -457,7 +457,9 @@ func (s *Search) boxed(t *rtype, p, q, size uintptr) bool {
 	for {
 		switch t.Kind() {
 		case reflect.Interface:
-			return off == 0
+			// Nothing is found in a nil pointer: it is there for its type, as the
+			// key of a map for example.
+			return off == 0 && (at(word(q)).Kind() != reflect.Pointer || word(q+8) != 0)
 		case reflect.Array:
 			t = t.elem()
 			off %= t.size

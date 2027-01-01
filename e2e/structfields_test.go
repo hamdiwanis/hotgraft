@@ -272,6 +272,8 @@ func TestStructFieldsRestart(t *testing.T) {
 			"type changed: main.T, and one that is made with unsafe may be outside the heap: main.T"},
 		{"noted", "\t\"reflect\"", "len(kept)", "var kept = map[reflect.Type]int{}\n\nfunc init() { go func() { kept[reflect.TypeFor[T]()] = reflect.TypeFor[T]().NumField() }() }\n",
 			"type changed: main.T, and a package may have noted its fields in a value of type map.group[reflect.Type]int"},
+		{"noted for a nil pointer", "", "len(kept)", "var kept = map[any]int{}\n\nfunc init() { go func() { kept[(*T)(nil)] = 2 }() }\n",
+			"type changed: main.T, and a package may have noted its fields in a value of type map.group[interface {}]int"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := "type T struct {\n\tA string\n\tB int\n}\n\n" + get + tc.decls
@@ -610,4 +612,23 @@ func Get() string {
 			because(t, s, "type changed: lib.T, and new code that has to be initialized before uses "+tc.uses)
 		})
 	}
+
+	// Values stay as they are then, but the code would read the old tags.
+	t.Run("tags", func(t *testing.T) {
+		tagged := func(init string) map[string]string {
+			files := prog("", init, "")
+			files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], "\tA string\n", "\tA string `json:\"x\"`\n", 1)
+			return files
+		}
+		s := start(t)
+		step(t, s, "a variable that has nothing to do with it", tagged("\nvar ErrLate = errors.New(\"late\")\n"), Patched, `{"In":{"x":"a","B":0}}<nil> 3`)
+		s = start(t)
+		step(t, s, "a variable made with one", tagged("\nvar Page, _ = json.Marshal(new(T))\n"), Restart, `{"In":{"x":"a","B":0}}<nil> 3`)
+		because(t, s, "type changed: lib.T, and new code that has to be initialized before uses *example.com/app/lib.T")
+		s = start(t)
+		files := tagged("\nvar Tag = reflect.TypeFor[T]().Field(0).Tag\n")
+		files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], "import (", "import (\n\t\"reflect\"", 1)
+		step(t, s, "a variable made with the type alone", files, Restart, `{"In":{"x":"a","B":0}}<nil> 3`)
+		because(t, s, "type changed: lib.T, and new code that has to be initialized before uses ")
+	})
 }

@@ -224,7 +224,7 @@ A new method can be used in a template right away. `text/template` and `html/tem
 func (c *Cart) Total() int { ... }   // new: {{.Total}} works, without a restart
 ```
 
-The same goes for a method that is removed, which a template no longer finds, and for one that gets another signature or comes from an embedded field. The type can be declared anywhere but inside a function.
+The same goes for a method that is removed, which a template no longer finds, and for one that gets another signature or comes from an embedded field. The type can be declared anywhere but inside a function. If the save also brings code that has to be [initialized](#new-globals-with-a-computed-value), and that has to do with the type, the program restarts: that code runs before the new method can be found.
 
 This is only for these two packages. Others may look at a type once and remember what they found: GORM asks a model for its hooks (`BeforeSave`) at the first use and would never call one that came later. hgo can't tell that from the outside, so in a program with such code an exported method that is new or gone restarts, for templates too. The reason names the package: `method set changed: *store.Item has a new method Total, and gorm.io/gorm/schema looks up methods by name`.
 
