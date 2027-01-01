@@ -70,6 +70,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestEscapeGeneric` | The same for generic functions and a method of a generic type in another package, called by a loop and by a closure from before a patch: calling the function that one is passed, using its results and keeping a copy patch live, and keeping a parameter restarts. |
 | `TestStringBytes` | A function that begins to write to a `[]byte` made of a constant string patches live, and the string stays as it was. |
 | `TestNewPackage` | A package first imported by a patch is watched, also if it did not compile at first. |
+| `TestRemovedPackage` | A package that is deleted together with its last import is no longer part of the program: nothing in its folder is reported until something imports it again. Deleted without the import, it is an error until the import goes too. |
 | `TestSlowStart` | A program that takes 7 seconds to initialize is waited for, and a save meanwhile isn't lost. |
 | `TestRestartBuild` | The old program answers, from its own file, while the next one is built, and goes on if that fails, without getting patches. What was saved since is all in the next one. If it exits by itself meanwhile, hgo does too. Also with `-o`. |
 | `TestRestartSaving` | A program that keeps writing to a folder it embeds doesn't keep hgo building for good. |
@@ -116,6 +117,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestHgoTestStuck` | A save ends a run that would not end by itself, and `hgo restart` starts the tests again. |
 | `TestHgoTestOnPatch` | The tests wait for the functions registered with `reload.OnPatch`. |
 | `TestHgoTestProcess` | What a test can see of its process is as under `go test`: folder, environment, arguments, goroutines, stacks. |
+| `TestHgoTestRemovedPackage` | A package that only the tests import is deleted together with the import. |
 | `TestHgoTestMainPackage`, `TestHgoTestModules`, `TestHgoTestEmbed` | Tests of a main package, with build flags in a module with an old go line and in a workspace, and with embedded files. |
 | `TestHgoTestRefused` | Flags of `go test` and packages that `hgo test` refuses, with the messages. |
 | `TestAssembly` | A function that calls an assembly function patches. |

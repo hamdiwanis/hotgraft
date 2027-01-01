@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,54 @@ func startOne(t *testing.T, files map[string]string) *Session {
 	writeFiles(t, dir, files)
 	addr := freeAddr(t)
 	return Start(t, dir, ".", addr, addr)
+}
+
+// removePackage saves files and deletes the package in the folder pkg, as one
+// save.
+func removePackage(t *testing.T, hgo *os.Process, dir, pkg string, files map[string]string) {
+	t.Helper()
+	defer pause(t, hgo)()
+	for p, data := range files {
+		writeAtomic(t, filepath.Join(dir, p), data)
+	}
+	err := os.RemoveAll(filepath.Join(dir, pkg))
+	// Windows does not delete a file while someone, such as hgo, reads it.
+	for i := 0; err != nil && runtime.GOOS == "windows" && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+		err = os.RemoveAll(filepath.Join(dir, pkg))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRemovedPackage deletes a package that the program imports. Without the
+// import it is not part of the program any more, whatever is in its folder.
+func TestRemovedPackage(t *testing.T) {
+	with := func(v string) string { return serve(`	"example.com/app/internal/name"`, `"`+v+` "+name.Get()`, "") }
+	without := func(v string) string { return serve("", `"`+v+` alone"`, "") }
+	pkg := func(v string) string { return "package name\n\nfunc Get() string { return \"" + v + "\" }\n" }
+	const file = "internal/name/name.go"
+
+	s := startOne(t, map[string]string{"main.go": with("v1"), file: pkg("name 1")})
+	removed := func(name string, files map[string]string, want Verdict, page string) {
+		t.Helper()
+		removePackage(t, s.cmd.Process, s.dir, "internal", files)
+		if v, detail := s.Verdict(); v != want {
+			t.Fatalf("%s: %s %s, want %s", name, v, detail, want)
+		}
+		if got := s.Body("/"); got != page+"\n" {
+			t.Fatalf("%s: the page is %q, want %q", name, got, page)
+		}
+	}
+	removed("with its import", map[string]string{"main.go": without("v2")}, Patched, "v2 alone")
+	step(t, s, "the save after that", map[string]string{"main.go": without("v3")}, Patched, "v3 alone")
+	step(t, s, "back, without an import", map[string]string{file: pkg("name 2")}, NoChange, "v3 alone")
+	step(t, s, "broken, without an import", map[string]string{file: pkg("name 3") + "}"}, NoChange, "v3 alone")
+	step(t, s, "broken and imported", map[string]string{"main.go": with("v4")}, Refused, "v3 alone")
+	step(t, s, "put right", map[string]string{file: pkg("name 4")}, Patched, "v4 name 4")
+	removed("without its import", nil, Refused, "v4 name 4")
+	step(t, s, "the import too", map[string]string{"main.go": without("v5")}, Patched, "v5 alone")
 }
 
 // TestClosures edits closures that exist already, made at startup: they must

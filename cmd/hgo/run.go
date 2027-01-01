@@ -747,58 +747,119 @@ func (r *runner) refused(err error) {
 // to look. The error is a restartError if the program has to restart.
 func (r *runner) discover(t0 time.Time) error {
 	look := func(added bool) error {
-		for _, d := range slices.Sorted(maps.Keys(r.pending)) {
-			if r.sessions[d].added != added {
+		again := false
+		// Importers first. What they import on disk tells whether the others
+		// are in the program at all: a folder may be gone together with the
+		// last import of it.
+		for _, d := range slices.Backward(r.order()) {
+			if !r.pending[d] || r.sessions[d].added != added {
 				continue
 			}
 			own, err := r.builder.Own(d)
-			if err != nil {
-				var deps *build.DepsChanged
-				switch {
-				case errors.As(err, &deps):
-					return needsRestart("dependency changed: " + strings.Join(deps.Packages, ", "))
-				case r.dev.changed() || r.dev.completed(d):
-					// go get, for one: the program's build knows nothing of it.
-					return needsRestart("go.mod changed")
-				}
-				// The mistake can be in a new one. Its files may have
-				// been saved again since the compiler read them.
-				own, patterns := r.imported(d)
+			if err == nil {
 				r.add(own)
-				r.embeds.expect(patterns, t0)
-				for dd := range own {
-					if savedSince(dd, t0) {
-						r.seen[dd] = ""
-					}
-				}
-				return err
+				// For order: what is on disk.
+				r.sessions[d].imports, err = r.builder.Imports(d)
 			}
+			if err == nil {
+				continue
+			}
+			again = r.setAside() || again
+			if !r.pending[d] {
+				continue
+			}
+			var deps *build.DepsChanged
+			switch {
+			case errors.As(err, &deps):
+				return needsRestart("dependency changed: " + strings.Join(deps.Packages, ", "))
+			case r.dev.changed() || r.dev.completed(d):
+				// go get, for one: the program's build knows nothing of it.
+				return needsRestart("go.mod changed")
+			}
+			// The mistake can be in a new one. Its files may have been saved
+			// again since the compiler read them.
+			own, patterns := r.imported(d)
 			r.add(own)
-			// For order: what is on disk.
-			if r.sessions[d].imports, err = r.builder.Imports(d); err != nil {
-				return err
+			r.embeds.expect(patterns, t0)
+			for dd := range own {
+				if savedSince(dd, t0) {
+					r.seen[dd] = ""
+				}
 			}
+			return err
+		}
+		if r.setAside() || again {
+			return errAgain
 		}
 		return nil
 	}
-	if err := look(false); err != nil {
-		return err
-	}
-	// New packages that nothing imports after all.
-	for again := true; again; {
-		again = false
-		for d, s := range r.sessions {
-			if s.added && len(r.importers(s.importPath)) == 0 {
-				delete(r.sessions, d)
-				delete(r.pending, d)
-				delete(r.seen, d)
-				r.embeds.drop(d)
-				r.dirs = slices.DeleteFunc(r.dirs, func(dd string) bool { return dd == d })
-				again = true
-			}
+	for {
+		err := look(false)
+		if err == nil {
+			r.forgetUnused()
+			err = look(true)
+		}
+		if err != errAgain {
+			return err
 		}
 	}
-	return look(true)
+}
+
+// errAgain is for discover: there are more packages to look at.
+var errAgain = errors.New("look again")
+
+// used returns the directories of the packages that the program imports,
+// directly or not, by what is on disk, and its own.
+func (r *runner) used() map[string]bool {
+	used, deps := map[string]bool{}, r.dependencies()
+	var visit func(d string)
+	visit = func(d string) {
+		if used[d] {
+			return
+		}
+		used[d] = true
+		for _, dd := range deps[d] {
+			visit(dd)
+		}
+	}
+	visit(r.dir)
+	return used
+}
+
+// forgetUnused drops the new packages that the program does not import after
+// all.
+func (r *runner) forgetUnused() {
+	used := r.used()
+	for d, s := range r.sessions {
+		if !s.added || used[d] {
+			continue
+		}
+		delete(r.sessions, d)
+		delete(r.pending, d)
+		delete(r.seen, d)
+		r.embeds.drop(d)
+		r.dirs = slices.DeleteFunc(r.dirs, func(dd string) bool { return dd == d })
+	}
+}
+
+// setAside takes the packages that the program does not import any more out of
+// the pending ones: they are not part of it, so there may be mistakes in them,
+// or nothing left of them. It puts back those that it imports again, and
+// reports whether there were any.
+func (r *runner) setAside() (again bool) {
+	used := r.used()
+	for d, s := range r.sessions {
+		switch {
+		case s.added: // forgetUnused is for these
+		case !used[d] && r.pending[d]:
+			s.aside = true
+			delete(r.pending, d)
+		case used[d] && s.aside:
+			s.aside, again = false, true
+			r.pending[d] = true
+		}
+	}
+	return again
 }
 
 // add starts to watch the packages in own that are new, to be compiled with

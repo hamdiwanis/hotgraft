@@ -2,6 +2,11 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Fixed
+- After a save that deleted a package together with its last import, `hgo` reported `go list: exit status 1`, for this save and every later one, until it was started again. The same happened with a mistake in a package that the program no longer imports.
+
 ## v0.8.0 — 2026-12-27
 
 ### Added

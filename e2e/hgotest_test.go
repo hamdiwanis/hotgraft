@@ -165,6 +165,27 @@ func (s *testSession) stop() int {
 	return s.cmd.ProcessState.ExitCode()
 }
 
+// TestHgoTestRemovedPackage deletes a package that only tests import, together
+// with the import.
+func TestHgoTestRemovedPackage(t *testing.T) {
+	test := func(imp, want string) string {
+		return "package app_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/app\"\n" + imp + ")\n\nfunc TestGet(t *testing.T) {\n\tif got := app.Get(); got != " + want + " {\n\t\tt.Fatal(got)\n\t}\n}\n"
+	}
+	app := func(v string) string { return "package app\n\nfunc Get() string { return \"" + v + "\" }\n" }
+	s := startTests(t, map[string]string{
+		"app.go":                app("v1"),
+		"app_test.go":           test("\t\"example.com/app/internal/want\"\n", "want.V()"),
+		"internal/want/want.go": "package want\n\nfunc V() string { return \"v1\" }\n",
+	})
+	s.until(resultLine)
+	removePackage(t, s.cmd.Process, s.dir, "internal", map[string]string{"app_test.go": test("", `"v1"`)})
+	if out := s.until(resultLine + "|^hgo ✗"); !strings.Contains(out, "ok  \t") {
+		t.Fatalf("without the package:\n%s", out)
+	}
+	s.run("the save after that", map[string]string{"app.go": app("v2")}, false, `v2`)
+	s.run("put right", map[string]string{"app_test.go": test("", `"v2"`)}, true)
+}
+
 const storeGo = `package store
 
 var data = map[string]int{}

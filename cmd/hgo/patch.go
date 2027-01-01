@@ -157,6 +157,7 @@ type session struct {
 	asm        string                    // build.Result.Asm of the running code
 	c          string                    // and C
 	added      bool                      // new to the program: there is no running code yet
+	aside      bool                      // saved when the program no longer imported it (runner.setAside)
 	blank      []string                  // packages the running code imports as _ for what their init does
 	methods    methodSets                // for hgo patch; hgo run has one for all packages
 	interrupts <-chan os.Signal          // signals for hgo run: they end a wait for the agent
