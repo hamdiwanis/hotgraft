@@ -15,6 +15,8 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 
 ### Fixed
 - A new exported method was not seen by code that goes through the methods of a type with `reflect.Type.Methods` or `reflect.Value.Methods` (Go 1.26), or that looks methods up by name in a generic function. The program restarts now.
+- With `-struct-fields`, a save that changed a tag and also added a variable or a package whose first value depends on it (`var page, _ = json.Marshal(user)`) was patched, and the new value had the old tag. The program restarts now.
+- With `-struct-fields`, a cache of the program that has a nil pointer of a changed type as its key (`cache[(*User)(nil)]`) was not noticed, and kept what it knew about the old fields. The program restarts now, or empties the cache itself with `reload.BeforeTypeChange`.
 
 ## v0.8.1 — 2027-01-01
 
