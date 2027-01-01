@@ -666,7 +666,9 @@ func renumber(closures map[string]string) (funcs map[string][]uintptr, away map[
 			copies = append(copies, addr)
 		}
 		copies = append(copies, loadedFuncs[old]...)
-		funcs[name] = append(copies, funcs[name]...)
+		if len(copies) > 0 { // or nothing uses it, and it is not in the program
+			funcs[name] = append(copies, funcs[name]...)
+		}
 	}
 	return funcs, away
 }

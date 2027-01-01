@@ -58,6 +58,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestSaveWhileCompiling` | Two packages are saved while an older version of one compiles: the program gets both or none, and hgo reports no mistake that was put right meanwhile. A version that is only there while the compiler runs never gets into the program. A program that writes source files all the time doesn't keep others from being patched. |
 | `TestOldGoLine` | A `go 1.21` module keeps one loop variable per loop, before and after a patch. |
 | `TestClosures` | Closures made at startup run their new code, also after others were put before them or removed, or keep the old if they capture other variables. |
+| `TestUnusedClosures` | A closure is removed from a function that nothing calls, so that the others get other names. Later saves patch, also one that begins to use it. |
 | `TestRenumberedConstants` | A new name in the middle of an `iota` block restarts, and so does removing one there or putting one back with another number. What the program stores keeps its name. One at the end patches live. |
 | `TestGenerics` | A generic function used by another package patches there; one that needs to know more about its type parameters restarts. |
 | `TestGenericTypes` | Generic types whose layout changes while other packages have values of them, directly, in other generic types, or from before the type was deleted and put back: each restarts. One that nothing uses can change. |

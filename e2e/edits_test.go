@@ -148,6 +148,21 @@ func open() string {
 	return fmt.Sprint("v3 ", len(seen), seen[longer{name: "x"}], seen[key{"a", "b"}], isKey, isOld, p.Less(p, nil), p.B["y"].n)`)}, Patched, "v3 3 1 3 true true true [1 2 3]")
 }
 
+// TestUnusedClosures removes the first closure of a function that nothing calls,
+// so that the others get other names. None of them is in the program.
+func TestUnusedClosures(t *testing.T) {
+	prog := func(page, first, last string) string {
+		return serve("", page, "\nfunc idle() []func() string {\n\treturn []func() string{\n"+first+"\t\tfunc() string { return \"b\" },\n\t\tfunc() string { return \""+last+"\" },\n\t}\n}\n")
+	}
+	const first = "\t\tfunc() string { return \"a\" },\n"
+	s := startOne(t, map[string]string{"main.go": prog(`"v1"`, first, "c1")})
+	step(t, s, "the first closure removed", map[string]string{"main.go": prog(`"v1"`, "", "c1")}, Patched, "v1")
+	step(t, s, "another function", map[string]string{"main.go": prog(`"v2"`, "", "c1")}, Patched, "v2")
+	step(t, s, "the first use", map[string]string{"main.go": prog(`"v3 " + idle()[0]() + idle()[1]()`, "", "c1")}, Patched, "v3 bc1")
+	step(t, s, "the first closure back", map[string]string{"main.go": prog(`"v3 " + idle()[0]() + idle()[1]()`, first, "c2")}, Patched, "v3 ab")
+	step(t, s, "a use of the last", map[string]string{"main.go": prog(`"v4 " + idle()[2]()`, first, "c2")}, Patched, "v4 c2")
+}
+
 // TestClosures edits closures that exist already, made at startup: they must
 // run their own new code with their own variables, or keep the old.
 func TestClosures(t *testing.T) {

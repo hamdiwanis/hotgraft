@@ -725,4 +725,9 @@ func TestRenumber(t *testing.T) {
 	if fmt.Sprint(funcs) != "map[F.func1:[1] F.func2:[2 20]]" {
 		t.Errorf("removed: %v", funcs)
 	}
+	// Of a function that nothing uses, the program has neither closure.
+	funcs, _ = renumber(map[string]string{"G.func1": "", "G.func2": "G.func1"})
+	if _, ok := funcs["G.func1"]; ok {
+		t.Errorf("not in the program: %v", funcs)
+	}
 }

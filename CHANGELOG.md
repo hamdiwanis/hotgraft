@@ -7,6 +7,7 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 ### Fixed
 - After a save that deleted a package together with its last import, `hgo` reported `go list: exit status 1`, for this save and every later one, until it was started again. The same happened with a mistake in a package that the program no longer imports.
 - On Linux, every save restarted a program that imports package `plugin`, or has a dependency that does, with `the program file on disk is not the running program`.
+- A save that added or removed a closure in a function that nothing in the program uses could make the next save restart the program with `loader panic: runtime error: index out of range [-1]`.
 
 ## v0.8.0 — 2026-12-27
 
