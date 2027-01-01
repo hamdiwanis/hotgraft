@@ -71,6 +71,10 @@ func TestPackages(t *testing.T) {
 	addr := freeAddr(t)
 	s := Start(t, dir, ".", addr, addr)
 	r := func(file, old, new string) Replace { return Replace{file, old, new} }
+	typeChange := Patched
+	if hgoIsOlder(t) {
+		typeChange = Restart
+	}
 	RunEdits(t, s, []Edit{
 		{Name: "package path with a dot",
 			Saves: []Replace{r("lib.v1/lib.go", `"lib-v1"`, `"lib-v2"`)},
@@ -96,7 +100,7 @@ func TestPackages(t *testing.T) {
 			Want:  NoChange},
 		{Name: "type change",
 			Saves: []Replace{r("store/store.go", "A, B int", "B, A int")},
-			Want:  Patched, Check: func() bool { return s.Body("/p") == "A=1 B=2" }},
+			Want:  typeChange, Check: func() bool { return s.Body("/p") == "A=1 B=2" }},
 		{Name: "init change",
 			Saves: []Replace{r("main.go", "inits++", "inits += 2")},
 			Want:  Restart, Check: func() bool { return s.Body("/i") == "2" }},
@@ -106,6 +110,10 @@ func TestPackages(t *testing.T) {
 				r("main.go", "store.Name()", "store.Name(1)")},
 			Want: Patched, Check: func() bool { return s.Body("/a") == "store-v1 lib-v1" }},
 	})
+
+	if why := "which is older than the program's Go; install hgo again"; strings.Contains(s.Log(), why) != (typeChange == Restart) {
+		t.Errorf("hgo says %q: %v", why, typeChange != Restart)
+	}
 
 	// A function added by a patch can be patched again.
 	add := []Replace{

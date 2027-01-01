@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
 )
@@ -47,6 +48,9 @@ func StructsIn(files map[string][]byte, pkgPath string, archives map[string]stri
 		// The importer panics if it doesn't know the format of an archive.
 		if r := recover(); r != nil {
 			uses, err = nil, fmt.Errorf("can't read the types of its imports: %v", r)
+			if strings.Contains(err.Error(), "greater than maximum supported version") {
+				err = fmt.Errorf("can't read the types of its imports: hgo was built with %s, which is older than the program's Go; install hgo again", runtime.Version())
+			}
 		}
 	}()
 	fset := token.NewFileSet()
