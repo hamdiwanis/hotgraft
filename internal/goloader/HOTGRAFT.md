@@ -33,7 +33,7 @@ Go 1.28 release candidate.
   between the two instructions (the runtime does not save X27), which hung a
   worker after a few hundred patches; on amd64 the rewritten morestack call
   overflowed the stack. Data is mapped anywhere and checked to be within
-  ADRP / RIP-relative range (`near.go`). On darwin/arm64 code is no longer
+  ADRP / RIP-relative range (`near.go`), or in the pool if nothing there is free. On darwin/arm64 code is no longer
   MAP_JIT: it is written read-write and made read-execute once at the end of
   `Load`. Pool memory is never unmapped.
 - `toolchain/`: the minimum of the Go toolchain needed to read the objects the

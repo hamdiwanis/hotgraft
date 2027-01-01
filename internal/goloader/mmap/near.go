@@ -20,7 +20,7 @@ import (
 //
 // Code comes from the pool in pool.go. Data has a much larger reach, so it is
 // mapped anywhere and checked (mapData); probing near addresses is only a
-// fallback. Each probed address is claimed exactly (allocFixed fails if any
+// fallback, and the pool the last one. Each probed address is claimed exactly (allocFixed fails if any
 // part is in use), so nothing already mapped is ever replaced.
 
 var anchor byte // a host global: its address is just past the host's text
@@ -74,7 +74,10 @@ func tryAt(addr uintptr, size, prot int) ([]byte, bool) {
 }
 
 // mapData maps size bytes of read-write memory within reach of the host:
-// first wherever the kernel likes, then by probing.
+// first wherever the kernel likes, then by probing. If all of it is taken, the
+// data goes into the code pool. That happens on macOS with amd64, where the
+// runtime's own reservations, more than 1 GiB, follow the program, and then the
+// table of package heap, which has the size of the Go heap.
 func mapData(size int, prot int, reach uintptr) ([]byte, error) {
 	low, high := hostRange()
 	if b, err := syscallMmapAnon(size, prot); err == nil {
@@ -84,5 +87,11 @@ func mapData(size int, prot int, reach uintptr) ([]byte, error) {
 		}
 		_ = syscallMunmap(b)
 	}
-	return mapNear(size, prot, reach)
+	b, err := mapNear(size, prot, reach)
+	if err != nil {
+		if p, poolErr := poolAlloc(size); poolErr == nil {
+			return p, nil
+		}
+	}
+	return b, err
 }

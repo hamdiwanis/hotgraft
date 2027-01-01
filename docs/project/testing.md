@@ -136,6 +136,7 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
 | `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |
+| `TestNothingFreeNearby` | A program that leaves no free memory within reach of its code: new data goes into the code pool, and it patches. Linux only. |
 | `TestFarPool` | A program with 160 MiB of variables between its code and the code pool: it patches on amd64, and restarts with the reason on arm64, whose branches reach 128 MiB. |
 | `TestPoolFull` | A full code pool restarts the program, and patching continues. |
 | `TestGoHTTPBin`, `TestGlance` | Edits to two open-source programs, cloned unmodified at pinned commits. |
