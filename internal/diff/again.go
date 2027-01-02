@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/symkind"
@@ -250,6 +251,7 @@ func (in *Inits) CheckAgain(around *Around) error {
 					reach = own
 				}
 				check.made = func(t types.Type) bool { return old.made(reach, t) }
+				check.unseen = sync.OnceValue(func() bool { return old.unseen(reach) })
 			}
 			if why := check.variable(v.Name(), v.Type()); why != "" {
 				if check.at != "" {
@@ -257,10 +259,19 @@ func (in *Inits) CheckAgain(around *Around) error {
 				}
 				return fail(a.Name, why)
 			}
-			if reach != nil {
-				if check.errs && old.makesError(reach) {
+			if check.errs {
+				made := reach
+				if made == nil { // the compiler laid it out
+					made = old.code.runs([]string{a.Name}, nil)
+				}
+				if old.makesError(made) {
 					return fail(a.Name, "code may compare errors with those in the old one")
 				}
+				if typ := old.otherError(made); typ != "" {
+					return fail(a.Name, "the old one may have an error with state, "+typ)
+				}
+			}
+			if reach != nil {
 				if c := old.state(reach); c != "" && check.funcs {
 					return fail(a.Name, "the old one has a function that may have state, "+c)
 				}
@@ -546,6 +557,86 @@ func (p Pointers) has(key string) bool {
 // without having something that changes.
 var stateless = []string{"*regexp.Regexp", "crypto/elliptic.Curve", "crypto/mldsa.Parameters", "time.Duration", "error"}
 
+// otherError returns a type of errors that what runs makes, besides those of
+// errors.New and fmt.Errorf: its methods can do anything.
+func (o *oldValues) otherError(r *reach) string {
+	for _, name := range slices.Sorted(maps.Keys(r.by)) {
+		if typ, ok := strings.CutPrefix(name, "go:itab."); ok && strings.HasSuffix(typ, ",error") {
+			if typ = strings.TrimSuffix(typ, ",error"); !strings.HasPrefix(typ, "*errors.") && !strings.HasPrefix(typ, "*fmt.") {
+				return typ
+			}
+		}
+	}
+	return ""
+}
+
+// unseen reports whether there may be a function in an old value that captured
+// nothing. It is not on the heap, and a copy of it is the same as one that
+// others have for themselves.
+func (o *oldValues) unseen(r *reach) bool {
+	captured := false
+	for f := range r.values {
+		if strings.HasSuffix(f, "-fm") {
+			captured = true // what the method is of
+			continue
+		}
+		vars, known := o.captures(f)
+		if rootOf(f) == f || !known || vars == "" {
+			return true
+		}
+		captured = true
+	}
+	return !captured
+}
+
+// captures returns the description of what the closure f captures.
+func (o *oldValues) captures(f string) (vars string, known bool) {
+	i := slices.IndexFunc(o.own, func(p string) bool { return strings.HasPrefix(f, p+".") })
+	if sym := o.code[f]; sym != nil && i >= 0 && o.around.Captures != nil {
+		pkg := o.pkgPath
+		for p := range o.around.Before {
+			if obj.PathToPrefix(p) == o.own[i] {
+				pkg = p
+			}
+		}
+		if desc, ok := o.around.Captures(pkg).of(sym); ok {
+			_, vars, _ := strings.Cut(desc, "[")
+			return strings.TrimSuffix(vars, "]"), true
+		}
+	}
+	return "", false
+}
+
+// bound reports whether the method value f, whose name ends in -fm, may have
+// state: what it was made of, if code can change that.
+func (o *oldValues) bound(f string) bool {
+	pkg, rest := symbolPackage(f)
+	t, star := rest[:max(0, strings.LastIndexByte(rest, '.'))], ""
+	if in, ok := strings.CutPrefix(t, "(*"); ok {
+		t, star = strings.TrimSuffix(in, ")"), "*"
+	}
+	if path := star + pkg + "." + t; slices.Contains(stateless, path) {
+		return false
+	} else if k, ok := immutable[path]; ok {
+		return len(k.changes) > 0
+	}
+	p := findPackage(o.around.Types, pkg)
+	if p == nil {
+		return true
+	}
+	n, ok := p.Scope().Lookup(t).(*types.TypeName)
+	if !ok {
+		return true
+	}
+	s := o.types("")
+	s.near, s.reads = nil, true
+	if t, ok := n.Type().(*types.Named); !ok || !s.ours(t) {
+		return true
+	}
+	// Without a name, every method that is declared counts as called.
+	return s.part(place{shared: star != ""}, n.Type()) != "" || s.funcs
+}
+
 // state returns a closure among those that are in an old value, which may have
 // changed what it has captured.
 func (o *oldValues) state(r *reach) string {
@@ -553,28 +644,20 @@ func (o *oldValues) state(r *reach) string {
 	maps.Copy(all, r.by)
 	for _, f := range slices.Sorted(maps.Keys(all)) {
 		sym, root := o.code[f], rootOf(f)
+		if strings.HasSuffix(f, "-fm") && o.bound(f) {
+			return f
+		}
 		if sym == nil || !symkind.IsText(sym.Kind) || root == f {
 			continue // not a closure
 		}
 		if m := closureStep.FindStringIndex(f); strings.Contains(root, "."+initFunc) && f[:m[0]] == root {
 			continue // there is nothing that it could capture
 		}
-		i := slices.IndexFunc(o.own, func(p string) bool { return strings.HasPrefix(f, p+".") })
-		if i < 0 || o.around.Captures == nil {
-			return f
-		}
-		pkg := o.pkgPath
-		for p := range o.around.Before {
-			if obj.PathToPrefix(p) == o.own[i] {
-				pkg = p
-			}
-		}
-		desc, ok := o.around.Captures(pkg).of(sym)
+		vars, ok := o.captures(f)
 		if !ok {
 			return f
 		}
-		_, vars, _ := strings.Cut(desc, "[")
-		if vars = strings.TrimSuffix(vars, "]"); vars == "" {
+		if vars == "" {
 			continue
 		}
 		for _, v := range strings.Split(vars, "; ") {

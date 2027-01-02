@@ -92,7 +92,35 @@ type steady struct {
 	made func(t types.Type) bool
 	// at is the field that the answer is about, if it is not the variable.
 	at   string
-	seen map[types.Type]int // what elem looked at: 1, or 2 if it was shared
+	seen map[seen]bool
+	// unseen reports whether the value may have a function that the search of the
+	// memory does not find a copy of (holders.go): one that captured nothing. If
+	// it is nil, it may.
+	unseen func() bool
+}
+
+// place is where a part of the value is.
+type place struct {
+	// name is what the source calls it: that of a variable or a field. An element
+	// has the name of what it is in.
+	name string
+	// elem is set for an element, also one of an element. Code can have a copy of
+	// it under any name.
+	elem bool
+	// embedded is set for a field without a name of its own: code can use what is
+	// in it, and call its methods, as if that was in the struct.
+	embedded bool
+	// shared is set if code can get to it under another name: there is a pointer to
+	// it, or to what it is a part of. What is in a map or a slice is not shared
+	// just for that. Who has the map or the slice has it under a name that counts
+	// as a copy.
+	shared bool
+}
+
+type seen struct {
+	place
+	typ types.Type
+	top bool // the variable, whose name counts in less code
 }
 
 func (s *steady) has(how, name string) bool {
@@ -105,6 +133,7 @@ func (s *steady) has(how, name string) bool {
 // variable returns why the variable of that name and type may not be as it was,
 // or may not be the only one that has its value, "" if it is.
 func (s *steady) variable(name string, t types.Type) string {
+	at := place{name: name}
 	if s.has("&", name) {
 		if _, ok := t.Underlying().(*types.Struct); !ok || !s.reads || s.has("<", name) {
 			return mayHave
@@ -112,33 +141,16 @@ func (s *steady) variable(name string, t types.Type) string {
 		if _, ok := immutable[typeName(t)]; ok {
 			return mayHave
 		}
-		return s.elem(name, t, true)
+		at.shared = true
 	}
-	return s.named(name, t)
+	return s.part(at, t)
 }
 
 // keeps reports whether the variable with the symbol name, of a package that pkg
 // is or imports, is known to be as the initialization of the package left it.
 func (s *steady) keeps(pkg *types.Package, name string) bool {
 	in, v := symbolPackage(name)
-	seen := map[*types.Package]bool{}
-	var find func(p *types.Package) *types.Package
-	find = func(p *types.Package) *types.Package {
-		if p == nil || seen[p] {
-			return nil
-		}
-		seen[p] = true
-		if obj.PathToPrefix(p.Path()) == in {
-			return p
-		}
-		for _, q := range p.Imports() {
-			if r := find(q); r != nil {
-				return r
-			}
-		}
-		return nil
-	}
-	p := find(pkg)
+	p := findPackage(pkg, in)
 	if p == nil {
 		return false
 	}
@@ -153,36 +165,84 @@ func (s *steady) keeps(pkg *types.Package, name string) bool {
 	return r.variable(v, o.Type()) == ""
 }
 
-// named looks at a variable, or at the fields of that name in any type.
-func (s *steady) named(name string, t types.Type) string {
-	if s.has("<", name) {
-		return mayHave
-	}
-	if p, ok := t.Underlying().(*types.Pointer); ok && s.depth > 0 && s.made != nil && !s.made(p.Elem()) {
+// part looks at a part of the value, of type t, and at all that is in it. Every
+// part goes through here, wherever it is: the variable itself, fields, elements
+// and what a pointer leads to.
+func (s *steady) part(at place, t types.Type) string {
+	name := at.name
+	key := seen{at, t, s.depth == 0}
+	if s.seen[key] {
 		return ""
 	}
-	if !s.reads && s.has("%", name) {
+	if s.depth > 50 {
+		return mayHave
+	}
+	if s.seen == nil {
+		s.seen = map[seen]bool{}
+	}
+	s.seen[key] = true
+
+	u := t.Underlying()
+	_, pointer := u.(*types.Pointer)
+	_, slice := u.(*types.Slice)
+	_, isBasic := u.(*types.Basic)
+	copied, elsewhere := kept, kept
+	if at.elem {
+		copied, elsewhere = partly, partly
+	}
+
+	// Could code have changed it?
+	if s.depth > 0 && s.has("&", name) && (at.shared || slice) { // &x.list[i] in a copy x is in this list
+		return mayHave
+	}
+	// A number in a struct that nothing points to is changed in a copy of that.
+	// What holds the struct has a name that counts.
+	if !at.elem && s.has("<", name) && (s.depth == 0 || at.shared || !isBasic) {
+		return mayHave
+	}
+	if _, ok := u.(*types.Array); ok && s.has("[:]", name) {
+		return mayHave
+	}
+	if pointer && (s.depth > 0 || at.elem) && s.made != nil && !s.made(u.(*types.Pointer).Elem()) {
+		// It points to a variable, which stays. The memory of the program does not
+		// tell who else has the address from here.
+		if !s.reads && s.has("$", name) {
+			return elsewhere
+		}
+		return ""
+	}
+
+	// Could code have copied it, or something that goes on with it?
+	if !s.reads && !at.elem && s.has("%", name) {
 		return started
 	}
-	copied := s.has("@", name)
-	if !s.reads && s.bound(t, func(m string) bool { return s.has("^", name+"."+m) }) {
-		return kept
+	if !s.reads && s.bound(t, func(m string) bool { return s.has("^", name+"."+m) || at.elem && s.uses.has("^"+m) }) {
+		return copied
 	}
 	if k, ok := immutable[typeName(t)]; ok {
 		for _, m := range k.changes {
-			if s.has("", name+"."+m) {
+			if s.has("", name+"."+m) || at.elem && s.uses.has("!"+m) {
 				return mayHave
 			}
 		}
-		if _, pointer := t.(*types.Pointer); pointer && copied && !s.reads {
-			return kept
+		if !s.reads && (pointer && !at.elem && s.has("@", name) || hidden(t, false) && s.has("$", name)) {
+			return copied
 		}
 		return ""
 	}
-	if why := s.methods(name, t); why != "" {
+	why, shared := s.methods(at, t)
+	if why != "" {
 		return why
 	}
-	switch u := t.Underlying().(type) {
+	at.shared = at.shared || shared
+	has := s.has("@", name)
+	if at.elem {
+		// Of an element, there is only telling that code copies something.
+		has = s.has("~", name)
+	}
+	in := place{name: name, elem: true, shared: at.shared}
+
+	switch u := u.(type) {
 	case *types.Basic:
 		if u.Kind() == types.UnsafePointer {
 			return mayHave
@@ -191,44 +251,117 @@ func (s *steady) named(name string, t types.Type) string {
 		if !isError(t) {
 			return opaque
 		}
-		s.errs = s.errs || s.depth > 0
+		s.errs = s.errs || s.depth > 0 || at.elem
 	case *types.Signature:
 		s.funcs = true
-		if copied && !s.reads {
-			return kept
+		if !s.reads && (has && !at.elem || s.has("$", name) && s.static()) {
+			return copied
 		}
 	case *types.Pointer:
-		if copied && !s.reads {
-			return kept
+		if has && !s.reads {
+			return copied
 		}
-		return s.elem(name, u.Elem(), true)
+		if _, ok := u.Elem().Underlying().(*types.Struct); !ok {
+			return mayHave // through the pointer
+		}
+		if at.elem && !s.reads && slices.ContainsFunc(methodsOf(t), func(f *types.Func) bool { return s.uses.has("!"+f.Name()) && s.leaves(f) }) {
+			return copied
+		}
+		return s.fields(place{name: name, elem: at.elem, shared: true}, u.Elem())
 	case *types.Map:
-		if copied {
-			return kept
+		if has {
+			return copied
 		}
-		if why := s.part(name, u.Key()); why != "" {
+		in.shared = false // nothing can point to one
+		if (refers(u.Key().Underlying()) || hidden(u.Key(), true)) && s.has("~", name) {
+			return partly
+		}
+		if why := s.part(in, u.Key()); why != "" {
 			return why
 		}
-		return s.part(name, u.Elem())
+		return s.part(in, u.Elem())
 	case *types.Slice:
-		if copied {
-			return kept
+		if has {
+			return copied
 		}
-		return s.part(name, u.Elem())
+		return s.part(in, u.Elem())
 	case *types.Array:
-		if copied && !s.flat(u.Elem()) {
-			return kept
+		if has && !at.elem && !s.flat(t) {
+			return copied
 		}
-		return s.part(name, u.Elem())
+		return s.part(in, u.Elem())
 	case *types.Struct:
-		if copied && !s.flat(t) {
-			return kept
+		if has && !at.elem && !s.flat(t) {
+			return copied
 		}
-		return s.elem(name, t, s.has("!", name))
+		if !s.reads && s.has("$", name) && hidden(t, s.static()) {
+			return copied
+		}
+		at.shared = at.shared || !at.elem && s.has("!", name)
+		return s.fields(at, t)
 	default:
 		return mayHave
 	}
 	return ""
+}
+
+// refers reports whether a copy of a value of type u leads to the same memory.
+func refers(u types.Type) bool {
+	switch u.(type) {
+	case *types.Pointer, *types.Map, *types.Slice, *types.Chan:
+		return true
+	}
+	return false
+}
+
+// hidden reports whether a copy of a value of type t can have something that the
+// search of the memory does not find: what is in the program from the beginning
+// and has a name, or never changes. funcs is whether there are such functions.
+func hidden(t types.Type, funcs bool) bool {
+	switch name := typeName(t); name {
+	case "*time.Location", "reflect.Type", "crypto/elliptic.Curve", "crypto/mldsa.Parameters":
+		return true
+	case "time.Time":
+		return false // like a number
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Signature:
+		return funcs
+	case *types.Array:
+		return hidden(u.Elem(), funcs)
+	case *types.Struct:
+		for f := range u.Fields() {
+			if hidden(f.Type(), funcs) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *steady) static() bool { return s.unseen == nil || s.unseen() }
+
+// findPackage returns the package with the symbol prefix, if it is pkg or one that
+// pkg imports, directly or not.
+func findPackage(pkg *types.Package, prefix string) *types.Package {
+	seen := map[*types.Package]bool{}
+	var find func(p *types.Package) *types.Package
+	find = func(p *types.Package) *types.Package {
+		if p == nil || seen[p] {
+			return nil
+		}
+		seen[p] = true
+		if obj.PathToPrefix(p.Path()) == prefix {
+			return p
+		}
+		for _, q := range p.Imports() {
+			if r := find(q); r != nil {
+				return r
+			}
+		}
+		return nil
+	}
+	return find(pkg)
 }
 
 // methodsOf returns the methods that a variable of type t has.
@@ -258,12 +391,13 @@ func (s *steady) bound(t types.Type, value func(m string) bool) bool {
 	return slices.ContainsFunc(methodsOf(t), func(f *types.Func) bool { return value(f.Name()) })
 }
 
-// methods looks at the methods that code calls of something of that name. Those
-// of a struct, or of what points to one, only change fields that Pointers has.
+// methods looks at the methods that code may call of what is at a place. Those
+// of a struct, or of what points to one, only change fields, and Pointers has the
+// names of these. Then something else points to the struct while they run: shared.
 // But they can keep the pointer that they get.
-func (s *steady) methods(name string, t types.Type) string {
-	if !s.has("!", name) || isError(t) {
-		return ""
+func (s *steady) methods(at place, t types.Type) (why string, shared bool) {
+	if isError(t) {
+		return "", false
 	}
 	_, pointer := t.Underlying().(*types.Pointer)
 	elem := t
@@ -272,39 +406,52 @@ func (s *steady) methods(name string, t types.Type) string {
 	}
 	n, ok := types.Unalias(elem).(*types.Named)
 	if !ok {
-		return ""
+		return "", false
 	}
 	_, isStruct := n.Underlying().(*types.Struct)
 	for _, f := range methodsOf(t) {
-		if !s.has("", name+"."+f.Name()) {
+		if !s.has("", at.name+"."+f.Name()) && !(at.embedded && s.uses.has("!"+f.Name())) {
 			continue
 		}
 		_, byPointer := f.Signature().Recv().Type().Underlying().(*types.Pointer)
 		if _, in := declarer(f); isStruct && s.ours(n) && !in {
 			if s.changes(f) {
-				return mayHave
+				return mayHave, false
 			}
 			continue
 		}
 		if isStruct && s.ours(n) {
 			switch {
 			case s.reads:
-			case byPointer && !pointer && s.depth == 0:
-				return "code has a pointer to it" // as for plain values
-			case s.leaves(f) && !(!byPointer && s.flat(n)):
-				return kept
+			case byPointer && !pointer && s.depth == 0 && !at.elem:
+				return "code has a pointer to it", false // as for plain values
+			case s.leaves(f) && (byPointer || !s.flat(n) || hidden(n, s.static())):
+				if at.elem {
+					return partly, false
+				}
+				return kept, false
+			}
+			shared = shared || byPointer
+			continue
+		}
+		if s.ours(n) {
+			if s.changes(f) {
+				return mayHave, false
 			}
 			continue
 		}
-		if !s.ours(n) && matches([]string{"Get", "Values", "Has", "Encode", "String", "Equal", "Len", "Is*", "To4", "To16"}, f.Name()) {
+		if matches([]string{"Get", "Values", "Has", "Encode", "String", "Equal", "Len", "Is*", "To4", "To16"}, f.Name()) {
+			continue
+		}
+		if _, isFunc := n.Underlying().(*types.Signature); isFunc && f.Name() == "ServeHTTP" {
 			continue
 		}
 		if _, basic := n.Underlying().(*types.Basic); basic && !byPointer {
 			continue
 		}
-		return mayHave
+		return mayHave, false
 	}
-	return ""
+	return "", shared
 }
 
 // declarer returns the type that declares the method f, and whether it is a
@@ -319,22 +466,32 @@ func declarer(f *types.Func) (t types.Type, isStruct bool) {
 }
 
 // changes reports whether the method f of a map, a slice or the like may change
-// its receiver. Nothing that Pointers has tells.
+// its receiver, or let others do that.
 func (s *steady) changes(f *types.Func) bool {
 	t, _ := declarer(f)
 	_, byPointer := f.Signature().Recv().Type().Underlying().(*types.Pointer)
-	_, basic := t.Underlying().(*types.Basic)
-	_, isFunc := t.Underlying().(*types.Signature)
-	return byPointer || !basic && !isFunc
-}
-
-// embedded reports whether code may change an embedded field of type t by calling
-// one of its methods on the struct.
-func (s *steady) embedded(t types.Type) bool {
-	return slices.ContainsFunc(methodsOf(t), func(f *types.Func) bool {
-		_, isStruct := declarer(f)
-		return !isStruct && s.uses.has("!"+f.Name()) && s.changes(f)
-	})
+	n, ok := types.Unalias(t).(*types.Named)
+	if byPointer || !ok || !s.ours(n) {
+		return true
+	}
+	flat := func(ts ...types.Type) bool {
+		return !slices.ContainsFunc(ts, func(t types.Type) bool { return !s.flat(t) })
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return false
+	case *types.Signature:
+		return !s.reads && s.static() && s.leaves(f)
+	case *types.Map:
+		writes, parts := s.uses.writes(n.Obj().Name(), f.Name())
+		return writes || parts && !flat(u.Key(), u.Elem())
+	case *types.Slice:
+		writes, parts := s.uses.writes(n.Obj().Name(), f.Name())
+		return writes || parts && !flat(u.Elem())
+	case *types.Array:
+		return !flat(u.Elem()) // it has a copy
+	}
+	return true
 }
 
 // leaves reports whether the receiver of f may go somewhere that outlives the
@@ -360,112 +517,28 @@ func (s *steady) leaves(f *types.Func) bool {
 		slices.ContainsFunc(leaks, func(l Leak) bool { return l.Param == 0 && l.Derefs == 0 })
 }
 
-// part looks at a part of something that has the name, such as an element, of
-// which code can have a copy without a name that is known.
-func (s *steady) part(name string, t types.Type) string {
-	if p, ok := t.Underlying().(*types.Pointer); ok && s.made != nil && !s.made(p.Elem()) {
-		return ""
-	}
-	if !s.reads && s.bound(t, func(m string) bool { return s.uses.has("^" + m) }) {
-		return partly
-	}
-	if k, ok := immutable[typeName(t)]; ok {
-		for _, m := range k.changes {
-			if s.uses.has("!" + m) {
-				return mayHave
-			}
-		}
-		return ""
-	}
-	switch u := t.Underlying().(type) {
-	case *types.Basic:
-		if u.Kind() == types.UnsafePointer {
-			return mayHave
-		}
-		return ""
-	case *types.Signature:
-		s.funcs = true
-		return ""
-	case *types.Interface:
-		if isError(t) {
-			s.errs = true
-			return ""
-		}
-		return opaque
-	case *types.Struct:
-		return s.elem(name, t, false)
-	case *types.Array:
-		return s.part(name, u.Elem())
-	}
-	if _, pointer := t.Underlying().(*types.Pointer); s.has("~", name) && !(pointer && s.reads) {
-		return partly
-	}
-	switch u := t.Underlying().(type) {
-	case *types.Pointer:
-		for _, f := range methodsOf(t) {
-			if !s.reads && s.uses.has("!"+f.Name()) && s.leaves(f) {
-				return partly
-			}
-		}
-		return s.elem(name, u.Elem(), true)
-	case *types.Map:
-		if why := s.part(name, u.Key()); why != "" {
-			return why
-		}
-		return s.part(name, u.Elem())
-	case *types.Slice:
-		return s.part(name, u.Elem())
-	}
-	return mayHave
-}
-
-// elem looks at a struct. shared means that there is a pointer to it: then code
-// that assigns to a field of that name may do so to this one.
-func (s *steady) elem(name string, t types.Type, shared bool) string {
+// fields looks at what is in a struct. If code can get to it through a pointer,
+// assigning to a field of that name somewhere may mean this one.
+func (s *steady) fields(at place, t types.Type) string {
 	u, ok := t.Underlying().(*types.Struct)
 	if !ok {
-		if shared {
-			return mayHave // through the pointer
-		}
-		return s.part(name, t)
+		return mayHave
 	}
 	if n, ok := types.Unalias(t).(*types.Named); ok {
 		if !s.ours(n) {
 			return n.Obj().Pkg().Name() + "." + n.Obj().Name() + " may have state"
 		}
-		if shared && s.uses.assigned(n.Obj().Name()) {
+		if at.shared && s.uses.assigned(n.Obj().Name()) {
 			return mayHave
 		}
 	}
-	how := 1
-	if shared {
-		how = 2
-	}
-	if s.seen == nil {
-		s.seen = map[types.Type]int{}
-	}
-	if s.seen[t] >= how {
-		return ""
-	}
-	s.seen[t] = how
 	s.depth++
 	defer func() { s.depth-- }()
 	for f := range u.Fields() {
 		if f.Name() == "_" {
 			continue
 		}
-		if _, basic := f.Type().Underlying().(*types.Basic); basic && !shared && !f.Embedded() {
-			continue // of a copy, or Pointers has the variable
-		}
-		if shared && s.has("&", f.Name()) {
-			s.at = f.Name()
-			return mayHave
-		}
-		if f.Embedded() && s.embedded(f.Type()) {
-			s.at = f.Name()
-			return mayHave
-		}
-		if why := s.named(f.Name(), f.Type()); why != "" {
+		if why := s.part(place{name: f.Name(), embedded: f.Embedded(), shared: at.shared}, f.Type()); why != "" {
 			if s.at == "" {
 				s.at = f.Name()
 			}
