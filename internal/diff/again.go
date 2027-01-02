@@ -16,7 +16,8 @@ import (
 //
 //   - the code of the old one only built a value (builds.go). What it did
 //     besides that would be done twice, or stay although it is gone.
-//   - nothing else has the old value, or has changed it (steady.go).
+//   - nothing else has the old value, or has changed it (steady.go, and
+//     agent/holders.go in the memory of the program).
 //   - startup did not use it, but for the values of other variables. Those are
 //     computed again too.
 //

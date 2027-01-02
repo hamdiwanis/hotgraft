@@ -87,13 +87,14 @@ Restart reasons:
 | `constants renumbered: A was 1, which is B now` | A constant of an `iota` block, or of a type like `type Status int`, lost its value to another name, and the program may have stored it. See [Renumbered constants](what-patches-live.md#renumbered-constants). |
 | `global changed type: V` | A package-level variable has another type. |
 | `initial value changed: V` | A package-level variable's initial value changed, and the old or the new one is computed at startup. Other lines say what else changed about initialization, or `hgo patch` was used. |
-| `initial value changed, and the program may have changed it since: V` | The value is computed, so hgo can't compare it, and some code assigns to the variable or to something in it, or has a pointer to it. `(field F)` says which part. See [Computed values](what-patches-live.md#computed-values). |
-| `initial value changed, and other code has a copy of the old one: V` | Code copied the variable, or something in it, and would go on with that. |
+| `initial value changed, and the program may have changed it since: V` | The value is computed, and it is not what it was when `main` began, or some code assigns to the variable or to a field in it. `(field F)` says which. See [Computed values](what-patches-live.md#computed-values). |
+| `initial value changed, and other code may have a part of the old one: V` | The value has types (`reflect.Type`), which look the same wherever they come from. |
+| `initial value changed, and the program has weak pointers, finalizers or cleanups, which may be for the old one: V` | Code calls `weak.Make`, `runtime.SetFinalizer` or `runtime.AddCleanup`. |
 | `initial value changed, and a goroutine was started with the old one: V` | Code has `go V.run()` or the like. |
 | `initial value changed, and X still has something of the old one: V` | hgo found a pointer into the old value in the program's memory. `X` is a variable, `a goroutine in F`, or `a value on the heap` with its type. See [Computed values](what-patches-live.md#computed-values). |
 | `initial value changed, and there is no telling what still uses the old one: V` | That search could not follow the old value. The same goes for one that is `too large` for it. |
 | `initial value changed, and code may compare errors with the old one: V` | The error is not declared directly with `errors.New` or `fmt.Errorf`, so it may be that of another variable. |
-| `initial value changed, and it can hold anything: V` | The value has an interface, and hgo does not know what is in there. |
+| `initial value changed, and it can hold anything: V` | The value has an interface, and its code makes templates with `html/template`, which change when they run. |
 | `initial value changed, and computing the old one used F, which may have left something behind: V` | The code of the old value did more than make a value, or hgo can't tell. |
 | `initial value changed, and computing the new one ...: V` | The code of the new value uses something that is not as it would be at startup, or it failed. |
 | `initial value is computed from W, which changed, and ...: V` | The initial value of `V` would be another one too, and the rest says why it can't be computed again. |

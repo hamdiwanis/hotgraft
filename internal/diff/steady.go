@@ -19,11 +19,11 @@ import (
 )
 
 // A variable can get a new computed value only if the old one is as its
-// initialization left it, and nothing but the variable has it. For values that
-// the compiler laid out the agent compares memory. Of others nobody knows what
-// was in them, so the source has to tell: no code may assign to the variable or
-// to something in it, have a pointer to it, or keep a copy that would go on
-// with the old value. That is found by name, as Pointers has it, and by type.
+// initialization left it, and nothing but the variable has it. The agent finds
+// that out in the memory of the program (agent/holders.go). What memory can't
+// tell is found here, in the source: by name, as Pointers has it, and by type.
+// The same walk, in much more detail (reads), tells whether a variable
+// that a new value is computed from is as it was.
 
 // TypesIn type-checks the package in sources, without the functions' bodies.
 // archives is as for ConstantsIn.
@@ -65,7 +65,7 @@ const (
 	mayHave = "the program may have changed it since"
 	kept    = "other code has a copy of the old one"
 	partly  = "other code may have a part of the old one"
-	opaque  = "it can hold anything"
+	opaque  = "it can hold anything" // a template too
 	started = "a goroutine was started with the old one"
 )
 
@@ -79,8 +79,7 @@ type steady struct {
 	own   func(path string) bool // whether the program's own code has the package
 	// funcs is whether there is a function in the value. It may have state.
 	funcs bool
-	// any is whether there is an interface in it, besides error. Then what has a
-	// name there is all that is known.
+	// any is whether there is an interface in it, besides error.
 	any bool
 	// reads is set if it only matters that the variable is as it was. Others can
 	// have a copy, but through a pointer they can also change what it points to.
