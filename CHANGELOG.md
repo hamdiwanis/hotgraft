@@ -2,7 +2,7 @@
 
 All notable changes to hotgraft. Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## v0.9.0 — 2027-01-02
 
 ### Added
 - Files embedded with `//go:embed` can change in the running program, if it says that it can take them: `reload.OnEmbedChange` registers a function that makes again what the program made of them, such as parsed templates. Without one, such a save restarts the program, as before. `-live-embeds` does it for a program that serves its files as they are, without a change to its code. [More](https://hamdiwanis.github.io/hotgraft/guide/projects#embedded-files-without-a-restart)
