@@ -108,7 +108,7 @@ func hostImage(t *testing.T) heap.Image {
 	}
 	var named []uintptr
 	for name, p := range hostSyms {
-		if !strings.Contains(name, "..stmp_") {
+		if !strings.Contains(name, "..stmp_") && !marker(name) {
 			named = append(named, p)
 		}
 	}
@@ -568,6 +568,11 @@ func TestNamed(t *testing.T) {
 	o := &olds{names: []string{"main.v"}}
 	got := o.named(map[string]uintptr{"runtime.bss": 8, "main..stmp_0": 8, "main.v": 16}, map[string]uintptr{"main..stmp_3": 24, "other..stmp_0": 32})
 	if slices.Sort(got); !slices.Equal(got, []uintptr{16, 32}) {
+		t.Error(got)
+	}
+	// Mostly the parts have no symbols.
+	got = o.named(map[string]uintptr{"runtime.data": 8, "main.first": 8, "runtime.edata": 24, "runtime.bss": 24, "main.v": 32, "runtime.ebss": 40, "runtime.noptrbss": 40}, nil)
+	if slices.Sort(got); !slices.Equal(got, []uintptr{8, 32}) {
 		t.Error(got)
 	}
 }

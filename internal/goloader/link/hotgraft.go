@@ -86,6 +86,10 @@ func ReadObjFuncs(file, pkgPath string, funcs []string, symPtr map[string]uintpt
 	linker.NoPtrData = append(linker.NoPtrData, make([]byte, constants.IntSize)...)
 	bytearrayAlign(&linker.NoPtrData, constants.PtrSize)
 	linker.NoPtrTypeData = append(linker.NoPtrTypeData, make([]byte, constants.PtrSize)...)
+	// The memory of a module begins with Data, and whoever knows where that is,
+	// such as package syscall on macOS, would seem to have a pointer to the first
+	// variable in it. See Holders in internal/heap.
+	linker.Data = append(linker.Data, make([]byte, constants.PtrSize)...)
 	for _, name := range funcs {
 		linker.addValue(name)
 		if _, ok := linker.ObjSymbolMap[name]; !ok {

@@ -199,13 +199,6 @@ func (h *Holders) Own(m map[string]uintptr) {
 	runtime.KeepAlive(m)
 }
 
-// OwnBlock leaves out the block at p, which is the agent's.
-func (h *Holders) OwnBlock(p unsafe.Pointer) {
-	if s := spanOfHeap(uintptr(p)); s != nil {
-		h.own = append(h.own, objBase(s, uintptr(p)))
-	}
-}
-
 // Leave tells that the block at p doesn't belong to the value, which only has a
 // pointer to it.
 func (h *Holders) Leave(p uintptr) { h.leave = append(h.leave, p) }

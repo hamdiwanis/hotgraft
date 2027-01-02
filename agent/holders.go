@@ -146,9 +146,6 @@ func (o *olds) prepare() (err error) {
 	}
 	o.holders.Own(hostSyms)
 	o.holders.Own(shared)
-	for _, m := range modules {
-		o.holders.OwnBlock(unsafe.Pointer(m)) // it has the address of its memory, where a copy can be the first
-	}
 	return nil
 }
 
@@ -160,14 +157,26 @@ func (o *olds) named(syms ...map[string]uintptr) (named []uintptr) {
 		for name, p := range syms {
 			if o.partOf(name) {
 				parts[p] = true
-			} else {
+			} else if !marker(name) {
 				named = append(named, p)
 			}
 		}
 	}
-	// A symbol without a size can have the same address: runtime.bss is where the
-	// first variable is.
+	// A variable without a size can have the same address.
 	return slices.DeleteFunc(named, func(p uintptr) bool { return parts[p] })
+}
+
+// marker reports whether a symbol is not a variable, but where the linker says
+// that the variables of one kind begin or end. The first one there can be a part
+// of a value. That has no symbol then, unless the program is linked with cgo on
+// Linux or macOS.
+func marker(name string) bool {
+	switch name {
+	case "runtime.data", "runtime.edata", "runtime.bss", "runtime.ebss", "runtime.noptrdata", "runtime.enoptrdata",
+		"runtime.noptrbss", "runtime.enoptrbss", "runtime.covctrs", "runtime.ecovctrs", "runtime.end":
+		return true
+	}
+	return false
 }
 
 // image describes the memory of the program. named are the addresses of its

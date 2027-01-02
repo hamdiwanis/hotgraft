@@ -211,3 +211,6 @@ Go 1.28 release candidate.
 - `link/value.go`: `ReadObjFuncs` takes `Made` in place of the names of variables
   that are computed. Its functions share a variable `X·value` of the module for
   one that the host has, so that the host's is only written with the jumps.
+- `link/hotgraft.go`: no variable is at the start of a module's memory. Package
+  syscall keeps that address on macOS, and it looked like a pointer to the
+  variable.
