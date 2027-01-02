@@ -93,6 +93,8 @@ func newConf(name string) *conf {
 	}
 }
 
+var theCopy = [3]string{"a", "b", "c"}
+
 type limits struct{ max, burst int }
 
 var theLimits = []*limits{{5, 1}, {}} // the compiler puts these where the collector never looks
@@ -219,6 +221,39 @@ func TestHolders(t *testing.T) {
 	if h := holdersOf(t, true, &theConf, &somebody); !gone(h) {
 		t.Errorf("both: %s has it", who(h))
 	}
+}
+
+// TestHoldersCopies has new values that point to the copies they are computed in.
+func TestHoldersCopies(t *testing.T) {
+	noteTypes(t)
+	var number int
+	p := uintptr(unsafe.Pointer(&theCopy))
+	for _, c := range []struct {
+		name string
+		v    any
+		hold func()
+		held bool
+	}{
+		{"nobody", &theConf, func() {}, false},
+		{"nobody, and the value has no pointers", &number, func() {}, false},
+		{"variable", &theConf, func() { someList = theCopy[:2] }, true},
+		{"on the heap", &number, func() { somebody = &conf{list: nil, tags: nil, any: &theCopy[1]} }, true},
+		{"its own value", &theConf, func() { theConf = &conf{any: &theCopy[2]} }, true},
+	} {
+		theConf, somebody, someList = newConf("name"), nil, nil
+		c.hold()
+		v := reflect.ValueOf(c.v)
+		root := heap.Root{Addr: v.Pointer(), Size: v.Elem().Type().Size(), Type: heap.TypeOf(v.Elem().Type())}
+		h, err := heap.NewHolders([]heap.Root{root}, hostImage(t), nil, [][2]uintptr{{p, p + unsafe.Sizeof(theCopy)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Own(hostSyms)
+		if gone(h) == c.held || h.Copied != c.held {
+			t.Errorf("%s: copied %v, %s has it", c.name, h.Copied, who(h))
+		}
+	}
+	somebody, someList = nil, nil
 }
 
 func who(h *heap.Holders) string {
