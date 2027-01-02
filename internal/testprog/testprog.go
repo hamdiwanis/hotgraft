@@ -315,6 +315,37 @@ type Weight struct{ Grams int }
 
 func (w Weight) String() string { return fmt.Sprint(w.Grams, "g") }
 
+// Ticket and what follows are for templates, which look up methods by name.
+type Ticket struct {
+	Seat int
+	Guest
+	fare Fare
+}
+
+type Guest struct{ Who string }
+
+type Fare map[string]int
+
+type Pass[T any] struct{ For T }
+
+func (t *Ticket) Row() string { return fmt.Sprint("row ", t.Seat/10) }
+
+func (g Guest) Name() string { return "guest " + g.Who }
+
+func (f Fare) Sum() (n int) {
+	for _, c := range f {
+		n += c
+	}
+	return n
+}
+
+func (p Pass[T]) String() string { return fmt.Sprint("pass for ", p.For) }
+
+func NewTicket() *Ticket { return &Ticket{42, Guest{"Ann"}, Fare{"adult": 9}} }
+
+// Unexported returns a value that reflect does not let anyone use.
+func (t *Ticket) Unexported() reflect.Value { return reflect.ValueOf(t).Elem().Field(2) }
+
 type Parcel struct{ Weight Weight }
 
 func NewParcel() *Parcel { return &Parcel{Weight{1}} }

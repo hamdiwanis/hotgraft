@@ -101,9 +101,10 @@ func (linker *Linker) completeTypes(symPtr map[string]uintptr) error {
 
 // symbol looks at one that is part of the patch.
 func (w *typeWalk) symbol(name string, sym *obj.Sym) error {
-	if strings.HasPrefix(name, layoutPrefix) {
+	if strings.HasPrefix(name, layoutPrefix) || strings.HasPrefix(name, methodPrefix) {
 		// The program may have converted values of the type to an interface,
-		// and reflection gets from there to the new fields.
+		// and reflection gets from there to the new fields, or what the new
+		// method returns.
 		for _, r := range sym.Reloc {
 			if isTypeName(r.SymName) {
 				if err := w.objectType(r.SymName); err != nil {

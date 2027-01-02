@@ -16,6 +16,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Using a type in a new way: printing it, passing it as an interface, calling a method that nothing called before | <span class="chip live">live</span> |
 | New methods, unless [something looks for them](#methods-and-interfaces) | <span class="chip live">live</span> |
 | A function's or method's signature, with every caller updated in the same save, unless [something else could call the old one](#signatures) | <span class="chip live">live</span> |
+| New or changed struct fields and tags, also swapped ones or one that goes from `*A` to `*B`, if [no value of the old type is in use](#struct-fields) | <span class="chip live">live</span> |
 | New calls into std or module packages the program never used | <span class="chip live">live</span> |
 | New imports, including packages with `init` code (it runs once, as at startup) and `import _ "x"` for a driver or plugin | <span class="chip live">live</span> |
 | New global variables with a constant or zero value | <span class="chip live">live</span> |
@@ -30,7 +31,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | Code in any package of your module or workspace, including paths with a dot (`example.com/lib.v1`) | <span class="chip live">live</span> |
 | The signature of a function that is generic, is used as a value, or is called by startup code or a running loop, and of a method that belongs to an interface | <span class="chip restart">restart</span> |
 | A function that now keeps a pointer it only looked at before, if [a loop that is running passes it a variable on its stack](#pointers-to-the-stack) | <span class="chip restart">restart</span> |
-| New or changed struct fields, including swapping two fields or changing a field from `*A` to `*B`. Those of a generic type can change as long as nothing uses it. With the experimental flag [`-struct-fields`](#struct-fields), some of these are live | <span class="chip restart">restart</span> |
+| New or changed struct fields, if [a value of the old type is in use](#struct-fields) or could be: a cache, a global, a running loop that has one | <span class="chip restart">restart</span> |
 | A method that makes the type implement an interface (`String`, `MarshalJSON`, `Unwrap`, `Flush`), or whose removal ends that | <span class="chip restart">restart</span> |
 | A new name in the middle of an `iota` block, or another edit after which [a value belongs to another name](#renumbered-constants) | <span class="chip restart">restart</span> |
 | Adding or removing a type inside a function, if other functions further down (or in later files) [declare types too](#types-inside-functions) | <span class="chip restart">restart</span> |
@@ -41,7 +42,7 @@ hotgraft replaces **function bodies**. Anything that keeps the shape of your dat
 | A generic function that uses its type parameters in a new way (a `map[string]T` it did not have before) | <span class="chip restart">restart</span> |
 | `init` functions, `var _ = register(...)` and other package initialization code | <span class="chip restart">restart</span> |
 | Removing `import _ "x"`: what the `init` of `x` registered can't be taken back | <span class="chip restart">restart</span> |
-| Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files) | <span class="chip restart">restart</span> |
+| Files embedded with `//go:embed`: [changed, added or removed](projects.md#embedded-files). With [`reload.OnEmbedChange` or `-live-embeds`](projects.md#embedded-files-without-a-restart) they are <span class="chip live">live</span> | <span class="chip restart">restart</span> |
 | Assembly (`.s` files) | <span class="chip restart">restart</span> |
 | C code, the first call of a C function, and any change in a package with `//export` or SWIG ([cgo](projects.md#cgo)) | <span class="chip restart">restart</span> |
 | `go.mod` or `go.work`, or a dependency of a `replace` directive, once a save needs them | <span class="chip restart">restart</span> |
@@ -209,6 +210,7 @@ func main() {
 - `OnPatch` returns a function that removes the registration, for one that belongs to a request or a connection.
 - They are not called at startup or after a restart, when the program makes everything anyway.
 - Adding a call of `OnPatch` to `main` or `init` registers nothing until the program restarts, as with any code there.
+- What was made of files embedded with `//go:embed` has a function of its own, [`reload.OnEmbedChange`](projects.md#embedded-files-without-a-restart).
 
 If only a [closure](#closures) in such a function changed, a handler that it registered for example, hgo says nothing: the handler is live.
 
@@ -236,10 +238,22 @@ The compiler names closures by their position in the function. hgo matches them 
 Code that calls a new method directly finds it. Code that asks a value for its methods while the program runs doesn't: a type assertion like `v.(fmt.Stringer)`, and with it `fmt`, `encoding/json`, `errors` and `net/http`, looks in a table that the program was built with. So hgo compares the methods in that table with those of the new code and restarts if the difference could be noticed:
 
 - The type now implements an interface that any package of the program knows, or no longer does. hgo names it: `method set changed: *store.Item now implements fmt.Stringer`. It can be one that a later save adds.
-- An exported method is new or gone, and the program has code that looks methods up by name: `text/template`, `html/template`, `net/rpc` or a use of `reflect`. In such a program a new helper method stays live if it is unexported.
+- An exported method is new or gone, and the program has code that looks methods up by name or goes through all of them: `net/rpc`, GORM, testify's suites or another use of `reflect`. In such a program a new helper method stays live if it is unexported. Templates are no problem, see below.
 - With Go 1.28, a type gets a method of its own in place of one from an embedded field, or loses it, and either of the two above can find it: `promoted method changed: store.(*Item).Close, which is a method of io.Closer`. Before Go 1.28 that patches live.
 
 A method that none of this applies to is live, and so is any method of a type whose values never get into an interface. It makes no difference whether the receiver is a pointer.
+
+### Methods for templates
+
+A new method can be used in a template right away. `text/template` and `html/template` look for a method each time a template runs, and hgo answers that from the newest code:
+
+```go
+func (c *Cart) Total() int { ... }   // new: {{.Total}} works, without a restart
+```
+
+The same goes for a method that is removed, which a template no longer finds, and for one that gets another signature or comes from an embedded field. The type can be declared anywhere but inside a function. If the save also brings code that has to be [initialized](#new-globals-with-a-computed-value), and that has to do with the type, the program restarts: that code runs before the new method can be found.
+
+This is only for these two packages. Others may look at a type once and remember what they found: GORM asks a model for its hooks (`BeforeSave`) at the first use and would never call one that came later. hgo can't tell that from the outside, so in a program with such code an exported method that is new or gone restarts, for templates too. The reason names the package: `method set changed: *store.Item has a new method Total, and gorm.io/gorm/schema looks up methods by name`.
 
 ## Signatures
 
@@ -255,7 +269,7 @@ Code compiled against one signature can't call a body built for another. So this
 - The function is used as a value: `http.HandleFunc("/", handle)`, `hooks["x"] = f`, a method value like `s.handle`. The value still points to the old function. It is enough that an earlier version of the code did this since the program started.
 - A function that calls it doesn't return: `main`, or a goroutine with a loop. hgo waits half a second for the callers to return. A loop that calls it through another function is no problem.
 - `init` or the initial value of a global calls it. That only runs at startup.
-- It is a method that belongs to an interface which any package of the program knows (`Close() error` and `io.Closer`), or an exported one in a program that looks methods up by name, as templates do.
+- It is a method that belongs to an interface which any package of the program knows (`Close() error` and `io.Closer`), or an exported one in a program that looks methods up by name, unless [only templates do](#methods-for-templates).
 - It is a method whose receiver was a pointer and no longer is, or the reverse.
 - It is a generic function, or a method of a generic type.
 - It made closures that exist, and the new ones [capture something else](#closures).
@@ -321,16 +335,9 @@ Values that depend on constants of other packages count as well. If hgo can't re
 
 ## Struct fields
 
-A change to the fields of a struct restarts the program. The values that it holds are laid out in the old way, and Go code has the place of every field built in.
+hgo patches a change to the fields of a struct **if the program has no value of the old type in use**. A value that the program holds is laid out in the old way, and Go code has the place of every field built in, so the program restarts if there is one.
 
-With `-struct-fields`, hgo patches such a change **if the program has no value of the old type in use**. This is experimental and off by default:
-
-```sh
-hgo run -struct-fields ./cmd/server
-hgo test -struct-fields ./store
-```
-
-It covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml`, `encoding/binary` and `encoding/gob` see the new fields and tags, and so do `yaml.v2` and `yaml.v3`, `validator` (also in `gin`), `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` and `json-iterator`. Generic code can use the type: `slices`, `maps`, iterators, or your own functions and types, such as `Page[User]`. The fields of `Page` itself can change too.
+That covers what is typical of a server between two requests: the types of requests, replies and database rows, which are made, used and dropped. Fields can be added, removed, renamed, reordered, or get another type or tag, together with the code that uses them. `encoding/json`, `encoding/xml`, `encoding/binary` and `encoding/gob` see the new fields and tags, and so do `yaml.v2` and `yaml.v3`, `validator` (also in `gin`), `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` and `json-iterator`. Generic code can use the type: `slices`, `maps`, iterators, or your own functions and types, such as `Page[User]`. The fields of `Page` itself can change too.
 
 A type whose values the program keeps still restarts it: a cache, the server with all its settings, a value in a global. hgo names the reason:
 
@@ -346,13 +353,30 @@ It also restarts, to be on the safe side, if
 - a package-level variable had a value of the type from the start, or the value is a constant one that is in an interface. A variable or such a constant that an earlier save removed counts too;
 - something may have noted what the fields are, such as a cache with `reflect.Type` keys. That goes for tags too. hgo empties those of the packages above. Others restart the program, unless it [empties them itself](#emptying-a-cache);
 - the values are too small to find: less than 16 bytes without a pointer, or nothing but one string or slice if the type has methods. The same goes for slices of a type without pointers;
+- the save also brings code that has to be [initialized](#new-globals-with-a-computed-value), and that uses the type, or a function or variable of the packages with the change. A new error (`errors.New`) or regular expression doesn't;
 - the changed type is generic, and the new code no longer has an instance that the program had, such as `Page[int]`;
 - the type is declared inside a function, or a package that uses it has assembly or C code, or turns an `unsafe.Pointer` into one: that value can be outside the Go heap, in memory from `mmap` for example;
 - the `init` of a package may have made a value before hotgraft was there.
 
 When requests come in all the time, one is always being answered and has a value. hgo tries again for about two seconds and then restarts.
 
-The program needs more memory with this flag, up to twice as much, since the agent notes the type of each value. The search stops the program for a moment, only when the fields of a type changed: about 0.6 s with 16 million values (770 MB) on the heap, and the garbage collector ran for 2 s before that. With a small heap it is not noticeable.
+### What it costs
+
+To find the values, the agent notes the type of each one when it is made. The program under hgo needs more memory for that, up to twice as much, and a little more time. On Linux, amd64, with Go 1.27:
+
+| Program | Time on the CPU | Most memory |
+|---|---|---|
+| A server answers requests with JSON | + 5% | 17 → 22 MB |
+| Nothing but small values, made and dropped | + 16% | 31 → 50 MB |
+| A million values that the program keeps | the same | 140 → 260 MB |
+
+The search stops the program for a moment, only when the fields of a type changed: about 0.6 s with 16 million values (770 MB) on the heap, and the garbage collector ran for 2 s before that. With a small heap it is not noticeable.
+
+If that is too much for your program, turn it off. Changed struct fields restart the program then:
+
+```sh
+hgo run -struct-fields=false ./cmd/server
+```
 
 ### Emptying a cache
 
@@ -420,7 +444,7 @@ The rules of the encoding decide what happens to the values. With JSON, a new fi
 
 | Tool | Changed fields |
 |---|---|
-| hotgraft, `-struct-fields` | live, if no old value is in use. The program can [keep its values](#keeping-values) itself |
+| hotgraft | live, if no old value is in use. The program can [keep its values](#keeping-values) itself |
 | [JRebel](https://www.jrebel.com/jrebel/learn/faq) (Java, commercial) | live. Objects that exist stay, and a new field in them is not initialized |
 | [HotswapAgent](https://hotswapagent.org/) with the JetBrains Runtime (Java) | live |
 | [.NET Hot Reload](https://github.com/dotnet/roslyn/blob/main/docs/wiki/EnC-Supported-Edits.md) (C#) | a new field is live, a deleted one is not |

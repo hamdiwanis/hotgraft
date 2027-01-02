@@ -101,8 +101,9 @@ hgo run ./examples/life
 | Function signatures, with all callers updated in the same save | ✅ live, unless something could still call the old one |
 | A global's initial value, such as a row in a table or a regular expression, if startup didn't use it, the program didn't change it, and nothing else has a computed one | ✅ live |
 | Code in any package of your module or workspace | ✅ live |
-| New or changed struct fields | 🔄 automatic restart, or ✅ live with the experimental `-struct-fields` if the program has no old value in use |
-| Renumbered `iota` constants, globals' types, `init` code, embedded files, assembly, C code | 🔄 automatic restart |
+| New or changed struct fields | ✅ live if the program has no value of the old type in use, 🔄 automatic restart otherwise |
+| Embedded files | 🔄 automatic restart, or ✅ live if the program [says that it can take them](https://hamdiwanis.github.io/hotgraft/guide/projects#embedded-files-without-a-restart) |
+| Renumbered `iota` constants, globals' types, `init` code, assembly, C code | 🔄 automatic restart |
 | Compile errors | ⚠️ shown; the program keeps running the last good code |
 
 Details and tips: [What patches live](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live).

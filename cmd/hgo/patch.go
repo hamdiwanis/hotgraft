@@ -112,7 +112,7 @@ func patchCmd(args []string) error {
 		}
 	}
 	t0 := time.Now()
-	patched, vars, _, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil, nil)
+	patched, vars, _, err := apply([]edit{{c, d}}, []string{c.res.PkgPath}, nil, nil, nil)
 	if err != nil {
 		if bp := (*breakpointError)(nil); errors.As(err, &bp) {
 			err = fmt.Errorf("%w\nclear it and run hgo patch again", err)
@@ -275,6 +275,11 @@ type compiled struct {
 	// relayout is what the save does to types, over all packages; nil without
 	// -struct-fields.
 	relayout *diff.Relayout
+	// embeds is the state of its embedded files (liveEmbeds.state), if they are to
+	// be patched in, else "". files are those that changed, as runner.embedFiles
+	// sets them.
+	embeds string
+	files  []string
 }
 
 // compile compiles the package into outDir. overrides are objects to compile
@@ -529,7 +534,8 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 		why = append(why, fmt.Sprintf("constants renumbered: %s was %s, which is %s now", shortName(in+name), value, shortName(in+owner)))
 	}
 	d, err := diff.Objects(diff.Object{File: s.base, Captures: s.captures, Leaks: s.leaks, Gone: s.gone, Remains: s.remains},
-		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Export: c.export, Replaced: c.replaced, Structs: c.relayout}, c.res.PkgPath)
+		diff.Object{File: c.res.Object, Captures: c.res.Captures, Leaks: c.res.Leaks, Export: c.export, Replaced: c.replaced, Structs: c.relayout,
+			Embeds: s.embedding(c), SetEmbeds: c.embeds != ""}, c.res.PkgPath)
 	if err != nil {
 		return nil, err
 	}
@@ -548,9 +554,10 @@ func (s *session) check(c *compiled) (*diff.Result, error) {
 	}
 	why = append(why, refusals(refused)...)
 	if c.same {
-		// It did the same at startup: only a variable is elsewhere.
+		// It did the same at startup: only a variable is elsewhere. But an
+		// embedded file may have been saved meanwhile.
 		d.Warnings = slices.DeleteFunc(d.Warnings, func(w string) bool {
-			return strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")
+			return (strings.HasPrefix(w, "initialization changed") || strings.HasPrefix(w, "initial value changed")) && !slices.Contains(d.EmbedWarnings, w)
 		})
 		d.OnlyInit = false
 	}
@@ -584,21 +591,53 @@ type edit struct {
 
 // quiet reports whether the program does not need to know: nothing it runs
 // changes.
-func (e edit) quiet() bool {
-	return e.d.Nothing() && len(e.c.init)+len(e.c.inits) == 0
+func (e edit) quiet() bool { return !e.code() && len(e.d.Embeds) == 0 }
+
+// code reports whether more changes than embedded files.
+func (e edit) code() bool { return !e.d.NoCode() || len(e.c.init)+len(e.c.inits) > 0 }
+
+// has reports whether the package has the descriptor of one of the types.
+func (e edit) has(types map[string]proto.Lookups) bool {
+	for typ := range types {
+		if _, ok := e.d.Methods[typ]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// lookedUp names what a save changes that only changes methods that are looked
+// up by name: the new ones, or else the types.
+func lookedUp(edits []edit, methods map[string]proto.Lookups) (names []string) {
+	for typ, l := range methods {
+		for _, name := range l.New {
+			if f := diff.MethodSymbol(typ, name); slices.ContainsFunc(edits, func(e edit) bool { return slices.Contains(e.d.Added, f) }) {
+				names = append(names, f)
+			}
+		}
+	}
+	if len(names) == 0 {
+		for typ := range methods {
+			names = append(names, strings.TrimPrefix(typ, "*"))
+		}
+	}
+	return sortedOnce(names)
 }
 
 // apply patches the edits into the process, all at once or, if it returns an
 // error, not at all. Then it records them as running. affected, left and layouts
-// are as in proto.Request. It returns the functions patched, and for a package without
+// are as in proto.Request, and so is methods. It returns the functions patched, and for a package without
 // any, the packages whose init ran, as names does; the variables set; and where
 // main was (proto.Response.Main).
-func apply(edits []edit, affected []string, left map[string]string, layouts *proto.Layouts) (patched, vars []string, at []proto.Frame, err error) {
+func apply(edits []edit, affected []string, left map[string]string, layouts *proto.Layouts, methods map[string]proto.Lookups) (patched, vars []string, at []proto.Frame, err error) {
 	t0 := time.Now()
 	resp := &proto.Response{}
-	quiet := !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
+	quiet := len(methods) == 0 && !slices.ContainsFunc(edits, func(e edit) bool { return !e.quiet() })
 	if !quiet {
-		req := proto.Request{Affected: affected, Left: left, Layouts: layouts, Main: true}
+		req := proto.Request{Affected: affected, Left: left, Layouts: layouts, Methods: methods, Main: true}
+		if err := embedRequest(&req, edits, embedData(edits)); err != nil {
+			return nil, nil, nil, err
+		}
 		for _, e := range edits {
 			if len(e.d.Added) > 0 {
 				details("new: %s", names(e.d.Added))
@@ -608,7 +647,7 @@ func apply(edits []edit, affected []string, left map[string]string, layouts *pro
 			case e.c.s.added:
 				// The others may use its code, which is all new.
 				req.Archives = append(req.Archives, proto.Archive{Path: res.Object, PkgPath: res.PkgPath})
-			case !e.quiet() || len(e.d.Added) > 0:
+			case e.code() || len(e.d.Added) > 0 || e.has(methods):
 				object := res.Object
 				if len(e.c.inits) > 0 {
 					object = e.c.initObject
@@ -617,6 +656,11 @@ func apply(edits []edit, affected []string, left map[string]string, layouts *pro
 				req.Patched = append(req.Patched, e.c.names(e.d)...)
 				req.PatchedVars = append(req.PatchedVars, e.vars()...)
 			}
+		}
+		// Those packages may have been initialized by an earlier patch.
+		if len(req.PatchedVars) == 0 && !slices.ContainsFunc(req.Patched, func(f string) bool { return !strings.HasSuffix(f, ".init") }) {
+			looked := lookedUp(edits, methods)
+			req.Patched, patched = slices.Concat(req.Patched, looked), looked
 		}
 		replace(edits, &req)
 		leave(&req, edits[0].c.replaced)
@@ -642,6 +686,9 @@ func apply(edits []edit, affected []string, left map[string]string, layouts *pro
 	}
 	if quiet {
 		return nil, nil, nil, nil
+	}
+	if resp.Outdated != "" {
+		return nil, nil, nil, needsRestart(resp.Outdated)
 	}
 	took := fmt.Sprintf("apply %s, total %s, code pool %d KiB", ms(time.Duration(resp.Micros)*time.Microsecond), ms(time.Since(t0)), resp.PoolUsed>>10)
 	for _, e := range edits {

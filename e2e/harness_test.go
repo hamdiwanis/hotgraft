@@ -17,9 +17,11 @@ package e2e
 
 import (
 	"bufio"
+	"debug/buildinfo"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/version"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -90,6 +92,21 @@ func hgo(t *testing.T) string {
 		t.Fatal(hgoErr)
 	}
 	return hgoPath
+}
+
+// hgoIsOlder reports whether hgo was built with an older minor version of Go
+// than the programs of the tests.
+func hgoIsOlder(t *testing.T) bool {
+	t.Helper()
+	info, err := buildinfo.ReadFile(hgo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(goBin(), "env", "GOVERSION").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return version.Compare(version.Lang(info.GoVersion), version.Lang(strings.TrimSpace(string(out)))) < 0
 }
 
 func run(dir, name string, args ...string) error {

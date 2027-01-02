@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-const structFields = "-struct-fields"
-
 // TestStructFields changes the fields of a struct type that requests make and
 // drop again.
 func TestStructFields(t *testing.T) {
@@ -64,7 +62,7 @@ func All() []User {
 	const hits = "var hits int\n\nfunc hit() bool { hits++; return hits > 1 }\n"
 	const v = "hit(), api.Page()"
 	const plain = "\nfunc newUser(name string) User { return User{Name: name} }\n"
-	s := startFlags(t, prog(v, "\tName string\n\tAge int\n", plain, hits), structFields)
+	s := startOne(t, prog(v, "\tName string\n\tAge int\n", plain, hits))
 	if got := s.Body("/"); got != page(`{"Name":"ann","Age":0}`, `{"Name":"bob","Age":0}`)+"\n" {
 		t.Fatal(got)
 	}
@@ -86,8 +84,8 @@ func All() []User {
 		t.Error("there was a restart")
 	}
 
-	s = startFlags(t, prog(v, "\tName string\n\tAge int\n", plain, hits))
-	step(t, s, "without the flag", prog(v, "\tName string\n\tAge int\n\tMail string\n", mail, hits), Restart,
+	s = startFlags(t, prog(v, "\tName string\n\tAge int\n", plain, hits), "-struct-fields=false")
+	step(t, s, "turned off", prog(v, "\tName string\n\tAge int\n\tMail string\n", mail, hits), Restart,
 		page(`{"Name":"ann","Age":7,"Mail":"ann@example.com"}`, `{"Name":"bob","Age":7,"Mail":"bob@example.com"}`))
 }
 
@@ -136,7 +134,7 @@ func use() string {
 }
 `)}
 	}
-	s := startFlags(t, prog("\tA string\n\tB int\n"), structFields)
+	s := startOne(t, prog("\tA string\n\tB int\n"))
 	if got := s.Body("/"); got != "2 annbobcid {A:ann B:1} 2\n" {
 		t.Fatal(got)
 	}
@@ -194,7 +192,7 @@ func use() string {
 		user  = "\tName string\n\tnote string\n"
 		user2 = "\tID int\n\tName string\n\tnote string\n"
 	)
-	s := startFlags(t, prog(first, user, ""), structFields)
+	s := startOne(t, prog(first, user, ""))
 	if got, want := s.Body("/"), `{"Items":[{"Name":"ann"},{"Name":"bob"}],"Next":7} {"Page":{"Items":[{"Name":"bob"}],"Next":7},"By":"x"} {"Name":"","Page":{"Items":["s"],"Next":7}} 2 <nil>`; got != want+"\n" {
 		t.Fatal(got)
 	}
@@ -221,7 +219,7 @@ func TestStructFieldsOnly(t *testing.T) {
 		return map[string]string{"main.go": serve("\t\"encoding/json\"", "get(r.URL.Path)",
 			"type Name struct {\n"+name+"}\n\ntype Reply struct {\n"+reply+"}\n\nfunc get(path string) string {\n\treturn use(Name{A: path}, &Reply{Items: []string{path}}, Reply{Items: []string{path}})\n}\n\nfunc use(vs ...any) string {\n\tb, err := json.Marshal(vs)\n\treturn fmt.Sprint(string(b), err)\n}\n")}
 	}
-	s := startFlags(t, prog("\tA string\n", "\tItems []string\n"), structFields)
+	s := startOne(t, prog("\tA string\n", "\tItems []string\n"))
 	if got := s.Body("/"); got != `[{"A":"/"},{"Items":["/"]},{"Items":["/"]}]<nil>`+"\n" {
 		t.Fatal(got)
 	}
@@ -274,11 +272,13 @@ func TestStructFieldsRestart(t *testing.T) {
 			"type changed: main.T, and one that is made with unsafe may be outside the heap: main.T"},
 		{"noted", "\t\"reflect\"", "len(kept)", "var kept = map[reflect.Type]int{}\n\nfunc init() { go func() { kept[reflect.TypeFor[T]()] = reflect.TypeFor[T]().NumField() }() }\n",
 			"type changed: main.T, and a package may have noted its fields in a value of type map.group[reflect.Type]int"},
+		{"noted for a nil pointer", "", "len(kept)", "var kept = map[any]int{}\n\nfunc init() { go func() { kept[(*T)(nil)] = 2 }() }\n",
+			"type changed: main.T, and a package may have noted its fields in a value of type map.group[interface {}]int"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := "type T struct {\n\tA string\n\tB int\n}\n\n" + get + tc.decls
 			after := strings.NewReplacer("\tB int\n", "\tB int\n\tC string\n", "struct{ n int }", "struct{ n, m int }", "struct{ N string }", "struct{ N, M string }", "&S{1}", "&S{1, 2}").Replace(before)
-			s := startFlags(t, map[string]string{"main.go": serve(tc.imports, "get()"+", "+tc.value, before)}, structFields)
+			s := startOne(t, map[string]string{"main.go": serve(tc.imports, "get()"+", "+tc.value, before)})
 			page := strings.TrimSuffix(s.Body("/"), "\n")
 			step(t, s, "change", map[string]string{"main.go": serve(tc.imports, "get()"+", "+tc.value, after)}, Restart, page)
 			if !strings.Contains(s.Log(), tc.why) {
@@ -306,7 +306,7 @@ func TestStructFieldsEarlier(t *testing.T) {
 	const wait = "\tfor {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n"
 	t.Run("old code", func(t *testing.T) {
 		t.Parallel()
-		s := startFlags(t, prog(one, "", "\tt := *lib.New()\n\tfor len(t.A) > 0 {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n"), structFields)
+		s := startOne(t, prog(one, "", "\tt := *lib.New()\n\tfor len(t.A) > 0 {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n"))
 		time.Sleep(10 * time.Millisecond)
 		step(t, s, "the loop no longer uses it", prog(one, "", "\t_ = lib.Get\n"+wait), Patched, "x")
 		step(t, s, "change", prog(two, "", "\t_ = lib.Get\n"+wait), Restart, "x")
@@ -315,7 +315,7 @@ func TestStructFieldsEarlier(t *testing.T) {
 	t.Run("init", func(t *testing.T) {
 		t.Parallel()
 		init := "\nfunc init() { Kept = append(Kept, New()) }\n"
-		s := startFlags(t, prog(one, init, wait), structFields)
+		s := startOne(t, prog(one, init, wait))
 		step(t, s, "change", prog(two, init, wait), Restart, "x")
 		says(t, s, "type changed: lib.T, and the init of example.com/app/lib may have made values before hotgraft was there")
 	})
@@ -323,7 +323,7 @@ func TestStructFieldsEarlier(t *testing.T) {
 		t.Parallel()
 		add := "\nfunc Add() { Kept = append(Kept, T{A: \"x\"}) }\n"
 		less := "\nfunc Add() {}\n"
-		s := startFlags(t, prog(one, add, "\tlib.Add()\n"+wait), structFields)
+		s := startOne(t, prog(one, add, "\tlib.Add()\n"+wait))
 		step(t, s, "no longer added", prog(one, less, "\tlib.Add()\n"+wait), Patched, "x")
 		step(t, s, "change", prog(two, less, "\tlib.Add()\n"+wait), Restart, "x")
 		says(t, s, "type changed: lib.T, and an earlier version of lib may have put a constant one into an interface")
@@ -333,7 +333,7 @@ func TestStructFieldsEarlier(t *testing.T) {
 		keep := func(n, use string) string {
 			return "\nvar f func() any\n\nfunc Keep() {\n\tn := " + n + "\n\tf = func() any { Kept = nil; " + use + "; return New() }\n}\n"
 		}
-		s := startFlags(t, prog(one, keep("len(Kept)", "n++"), "\tlib.Keep()\n"+wait), structFields)
+		s := startOne(t, prog(one, keep("len(Kept)", "n++"), "\tlib.Keep()\n"+wait))
 		step(t, s, "captures something else", prog(one, keep("string(rune(len(Kept)))", "n += n"), "\tlib.Keep()\n"+wait), Patched, "x")
 		step(t, s, "change", prog(two, keep("string(rune(len(Kept)))", "n += n"), "\tlib.Keep()\n"+wait), Restart, "x")
 		says(t, s, "type changed: lib.T, and a closure that is in use keeps its old code: example.com/app/lib.Keep.func1")
@@ -345,7 +345,7 @@ func TestStructFieldsEarlier(t *testing.T) {
 			files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], "package lib\n", "package lib\n"+imports, 1)
 			return files
 		}
-		s := startFlags(t, raw("\nimport \"unsafe\"\n", "(*T)(unsafe.Pointer(&memory))"), structFields)
+		s := startOne(t, raw("\nimport \"unsafe\"\n", "(*T)(unsafe.Pointer(&memory))"))
 		step(t, s, "no longer made", raw("", "nil"), Patched, "x")
 		files := raw("", "nil")
 		files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], one, two, 1)
@@ -361,14 +361,14 @@ func TestStructFieldsEarlier(t *testing.T) {
 			files["lib/b.go"] = "package lib\n" + imports + "\nvar memory [8]uint64\n\nvar raw *Alias\n\nfunc Keep() { raw = " + value + " }\n"
 			return files
 		}
-		s := startFlags(t, raw(one, "\nimport \"unsafe\"\n", "(*Alias)(unsafe.Pointer(&memory))"), structFields)
+		s := startOne(t, raw(one, "\nimport \"unsafe\"\n", "(*Alias)(unsafe.Pointer(&memory))"))
 		step(t, s, "no longer made", raw(one, "", "nil"), Patched, "x")
 		step(t, s, "change", raw(two, "", "nil"), Restart, "x")
 		says(t, s, "type changed: lib.T, and an earlier version of lib may have made one with unsafe, outside the heap")
 	})
 	t.Run("variable", func(t *testing.T) {
 		t.Parallel()
-		s := startFlags(t, prog(one, "\nvar limit = 3\n\nvar first = &T{A: \"y\"}\n\nfunc Use() any { return first.A[:limit] }\n", wait), structFields)
+		s := startOne(t, prog(one, "\nvar limit = 3\n\nvar first = &T{A: \"y\"}\n\nfunc Use() any { return first.A[:limit] }\n", wait))
 		step(t, s, "a number is gone", prog(one, "\nvar first = &T{A: \"y\"}\n\nfunc Use() any { return first.A }\n", wait), Patched, "x")
 		step(t, s, "it is gone", prog(one, "\nfunc Use() any { return nil }\n", wait), Patched, "x")
 		step(t, s, "change", prog(two, "\nfunc Use() any { return nil }\n", wait), Restart, "x")
@@ -376,7 +376,7 @@ func TestStructFieldsEarlier(t *testing.T) {
 	})
 	t.Run("signature", func(t *testing.T) {
 		t.Parallel()
-		s := startFlags(t, prog(one, "\nfunc F(t T) string { return t.A }\n", wait), structFields)
+		s := startOne(t, prog(one, "\nfunc F(t T) string { return t.A }\n", wait))
 		files := prog(two, "\nfunc F(t T, n int) T { t.C += \"c\"; t.B += n; return t }\n", wait)
 		files["main.go"] = strings.Replace(files["main.go"], "lib.Get()", "lib.F(*lib.New(), 3)", 1)
 		step(t, s, "with a signature", files, Patched, "{c x 3}")
@@ -417,7 +417,7 @@ func page() string {
 		prog("\tN int\n\tMore [3]string\n\tName string\n", `item{Name: fmt.Sprint("n", i), N: i, More: [3]string{"a", "b", fmt.Sprint(i)}}`),
 		prog("\tName string\n\tP bool\n", `item{Name: fmt.Sprint("n", i), P: i%2 == 0}`),
 	}
-	s := startFlags(t, versions[0], structFields)
+	s := startOne(t, versions[0])
 	stop := make(chan bool)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -476,7 +476,7 @@ func TestStructFieldsTests(t *testing.T) {
 				value + "` {\n\t\tt.Error(got)\n\t}\n}\n",
 		}
 	}
-	s := startTests(t, prog("\tA string\n\tB int\n", `{"A":"a","B":0}`), structFields)
+	s := startTests(t, prog("\tA string\n\tB int\n", `{"A":"a","B":0}`))
 	s.until("^ok")
 	s.run("new field", prog("\tA string\n\tB int\n\tC bool\n", `{"A":"a","B":0,"C":false}`), true, "patched", "!ending the tests")
 	s.run("tag", prog("\tA string `json:\"x\"`\n\tB int\n\tC bool\n", `{"x":"a","B":0,"C":false}`), true, "patched", "!ending the tests")
@@ -506,4 +506,129 @@ func says(t *testing.T, s *Session, why string) {
 	if !strings.Contains(s.Log(), why) {
 		t.Errorf("hgo did not say %q:\n%s", why, s.Log())
 	}
+}
+
+// TestStructFieldsNewVariable adds a variable of the type in the save that
+// changes it. The garbage collector has to know where the new fields are.
+func TestStructFieldsNewVariable(t *testing.T) {
+	prog := func(fields, vars, body string) map[string]string {
+		return map[string]string{"main.go": serve("\t\"runtime\"\n\t\"strings\"", "get()", `
+type T struct {
+`+fields+`}
+
+`+vars+`
+func get() string {
+	t := &T{N: 1}
+	runtime.GC()
+	`+body+`
+	return strings.Repeat("x", t.N)
+}
+`)}
+	}
+	const check = `last.S, list[1].S = strings.Repeat("a", 100), strings.Repeat("b", 100)
+	for range 3 {
+		runtime.GC()
+		for range 1000 {
+			_ = strings.Repeat("-", 100)
+		}
+	}
+	if last.S != strings.Repeat("a", 100) || list[1].S != strings.Repeat("b", 100) {
+		return "lost " + last.S + " " + list[1].S
+	}`
+	s := startOne(t, prog("\tN, O, P int\n", "", ""))
+	step(t, s, "new variables", prog("\tN, O, P int\n\tS string\n", "var last T\n\nvar list [2]T\n", check), Patched, "x")
+}
+
+// TestStructFieldsInit changes a type in a save with code that has to be
+// initialized before the rest of it is live. The type has the old fields then.
+func TestStructFieldsInit(t *testing.T) {
+	prog := func(fields, init, more string) map[string]string {
+		out := map[string]string{
+			"main.go": serve("\t\"example.com/app/lib\"", "lib.Get()", ""),
+			"lib/lib.go": `package lib
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+var Err = errors.New("first")
+
+var _, _ = json.Marshal, fmt.Errorf
+
+type T struct {
+	A string
+	B int
+` + fields + `}
+
+type Box struct{ In *T }
+
+var limit = 3
+
+func Limit() int { return limit }
+
+func Get() string {
+	b, err := json.Marshal(Box{&T{A: "a"}})
+	return string(b) + fmt.Sprint(err, Limit())
+}
+` + init,
+		}
+		if more != "" {
+			out["more/more.go"] = more
+			out["main.go"] = serve("\t\"example.com/app/lib\"\n\t\"example.com/app/more\"", "lib.Get() + more.Err.Error()", "")
+		}
+		return out
+	}
+	const old = `{"In":{"A":"a","B":0}}<nil> 3`
+	const now = `{"In":{"A":"a","B":0,"C":0}}<nil> 3`
+	start := func(t *testing.T) *Session {
+		s := startOne(t, prog("", "", ""))
+		if got := s.Body("/"); got != old+"\n" {
+			t.Fatal(got)
+		}
+		return s
+	}
+	const field = "\tC int\n"
+	t.Run("new error", func(t *testing.T) {
+		s := start(t)
+		step(t, s, "variables", prog(field, "\nvar ErrLate = fmt.Errorf(\"late: %w, %v\", Err, map[string][]int{\"x\": {1}})\n", ""), Restart, now)
+		because(t, s, "type changed: lib.T, and new code that has to be initialized before uses example.com/app/lib.Err")
+		s = start(t)
+		step(t, s, "variables", prog(field, "\nvar ErrLate = fmt.Errorf(\"late: %v\", map[string][]int{\"x\": {1}})\n", ""), Patched, now)
+		step(t, s, "a package", prog("", "\nvar ErrLate = fmt.Errorf(\"late: %v\", map[string][]int{\"x\": {1}})\n", "package more\n\nimport \"errors\"\n\nvar Err = errors.New(\" more\")\n"), Patched, old+" more")
+	})
+	for _, tc := range []struct{ name, init, more, uses string }{
+		{"a value", "\nvar Zero = new(T)\n", "", "example.com/app/lib.T"},
+		{"reflect", "\nvar Zero = json.Unmarshal([]byte(`{}`), new(Box))\n", "", "*example.com/app/lib.Box"},
+		{"a package", "", "package more\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\n\t\"example.com/app/lib\"\n)\n\nvar Err = errors.New(fmt.Sprint(lib.Box{}))\n", "example.com/app/lib.Box"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := start(t)
+			save(t, s, prog(field, tc.init, tc.more))
+			if v, detail := s.Verdict(); v != Restart {
+				t.Fatalf("%s %s, want a restart", v, detail)
+			}
+			because(t, s, "type changed: lib.T, and new code that has to be initialized before uses "+tc.uses)
+		})
+	}
+
+	// Values stay as they are then, but the code would read the old tags.
+	t.Run("tags", func(t *testing.T) {
+		tagged := func(init string) map[string]string {
+			files := prog("", init, "")
+			files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], "\tA string\n", "\tA string `json:\"x\"`\n", 1)
+			return files
+		}
+		s := start(t)
+		step(t, s, "a variable that has nothing to do with it", tagged("\nvar ErrLate = errors.New(\"late\")\n"), Patched, `{"In":{"x":"a","B":0}}<nil> 3`)
+		s = start(t)
+		step(t, s, "a variable made with one", tagged("\nvar Page, _ = json.Marshal(new(T))\n"), Restart, `{"In":{"x":"a","B":0}}<nil> 3`)
+		because(t, s, "type changed: lib.T, and new code that has to be initialized before uses *example.com/app/lib.T")
+		s = start(t)
+		files := tagged("\nvar Tag = reflect.TypeFor[T]().Field(0).Tag\n")
+		files["lib/lib.go"] = strings.Replace(files["lib/lib.go"], "import (", "import (\n\t\"reflect\"", 1)
+		step(t, s, "a variable made with the type alone", files, Restart, `{"In":{"x":"a","B":0}}<nil> 3`)
+		because(t, s, "type changed: lib.T, and new code that has to be initialized before uses ")
+	})
 }

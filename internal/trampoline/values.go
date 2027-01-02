@@ -79,6 +79,11 @@ type Value struct {
 	// Type is set for a type descriptor instead of a variable. Code that refers
 	// to one doesn't read it, so a goroutine may stop there.
 	Type bool
+	// Files is set for the slice that an embed.FS points to. Only functions of
+	// package embed read it, and they call nothing between its words. Any other
+	// code may have its address, that is the FS, so a goroutine is only in the way
+	// if it was preempted in one of those.
+	Files bool
 }
 
 // funcInfo mirrors runtime.funcInfo.
@@ -115,7 +120,8 @@ func Setting() [2]uintptr {
 var setting struct {
 	list    []Value
 	left    bool    // like write.left, for the values
-	lo, hi  uintptr // all variables are in [lo, hi), but not types
+	lo, hi  uintptr // all variables are in [lo, hi), but not types and files
+	files   string  // one with Files set
 	shrinks bool    // one of them does
 	heap    bool    // one of them has Value.Heap
 	changed string  // one that did not hold what was expected
@@ -136,10 +142,13 @@ type use struct {
 
 func setValues(vs []Value) {
 	setting.list, setting.lo, setting.hi, setting.shrinks, setting.changed = vs, 0, 0, false, ""
-	setting.left, setting.by, setting.of, setting.heap = false, funcInfo{}, "", false
+	setting.left, setting.by, setting.of, setting.files, setting.heap = false, funcInfo{}, "", "", false
 	clear(setting.memo[:])
 	for _, v := range vs {
-		if v.Type {
+		if v.Files {
+			setting.files = v.Name
+		}
+		if v.Type || v.Files {
 			continue
 		}
 		if setting.hi == 0 || v.Addr < setting.lo {
@@ -276,6 +285,10 @@ var lookG = func(gp unsafe.Pointer) {
 				own, top = false, f
 				if async {
 					look = true
+					if setting.files != "" && strings.HasPrefix(funcname(f), "embed.") {
+						setting.busy, setting.by, setting.of = true, f, setting.files
+						return
+					}
 					if i := usedBy(f).any; i >= 0 {
 						setting.busy, setting.by, setting.of = true, f, setting.list[i].Name
 						return
@@ -310,7 +323,7 @@ var lookG = func(gp unsafe.Pointer) {
 		}
 		for i := range setting.list {
 			// The end counts too: copying loops may leave it there.
-			if v := &setting.list[i]; v.Size > 0 && v.Addr <= p && p <= v.Addr+v.Size {
+			if v := &setting.list[i]; v.Size > 0 && !v.Files && v.Addr <= p && p <= v.Addr+v.Size {
 				setting.busy, setting.by, setting.of = true, top, v.Name
 				return
 			}
@@ -358,7 +371,7 @@ func (u *use) refers(addr uintptr) {
 		return
 	}
 	for i := range setting.list {
-		if v := &setting.list[i]; v.Addr <= addr && addr < v.Addr+v.Size {
+		if v := &setting.list[i]; !v.Files && v.Addr <= addr && addr < v.Addr+v.Size {
 			u.any = i
 			if v.Shrinks {
 				u.shrinker = i

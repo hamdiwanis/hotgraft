@@ -33,7 +33,7 @@ Go 1.28 release candidate.
   between the two instructions (the runtime does not save X27), which hung a
   worker after a few hundred patches; on amd64 the rewritten morestack call
   overflowed the stack. Data is mapped anywhere and checked to be within
-  ADRP / RIP-relative range (`near.go`). On darwin/arm64 code is no longer
+  ADRP / RIP-relative range (`near.go`), or in the pool if nothing there is free. On darwin/arm64 code is no longer
   MAP_JIT: it is written read-write and made read-execute once at the end of
   `Load`. Pool memory is never unmapped.
 - `toolchain/`: the minimum of the Go toolchain needed to read the objects the
@@ -168,6 +168,8 @@ Go 1.28 release candidate.
   `os/signal` and `runtime/trace` in every program.
 - `link/hotgraft.go` `HostUses` lists what init code of new packages refers to
   in the host.
+- `link/hotgraft.go` `InitUses` lists all that code refers to that has to run
+  before the rest of a patch, for a patch that changes the layout of a type.
 - `link/hotgraft.go` `MethodNames` lists the methods in a type descriptor of
   the process, and `obj/dynamic.go` reads what a compiled package can find
   methods by at run time (interface types, lookups by name): hgo restarts if
@@ -195,7 +197,8 @@ Go 1.28 release candidate.
   of a variable the host has. It is loaded as data under that name, and
   `CodeModule.Values` has its address. `CodeModule.Data` is the memory that values
   of a module are in, and `HostData` that of the host. `HostTypes` finds the
-  types and itabs that a value refers to.
+  types and itabs that a value refers to. `UnprotectData` makes data of the host
+  writable for a moment, also if it is read-only.
 - `link/ld.go`: a module may have data only. `buildModule` indexed an empty
   table of functions.
 - `link/ld.go`, `link/utils.go`: on amd64 the space behind a function is filled

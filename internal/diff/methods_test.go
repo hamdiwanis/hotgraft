@@ -3,9 +3,14 @@ package diff
 import (
 	"go/build"
 	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hamdiwanis/hotgraft/internal/archives"
 )
 
 // typesProg has a type of each kind that can get methods from T.
@@ -289,4 +294,172 @@ var _ = find
 	if !slices.Equal(d.ByName, []string{"main.find"}) || !slices.Equal(d.Named, []string{"Constant"}) {
 		t.Errorf("methods are looked up by any name in %v, and by the names %v; want main.find and Constant", d.ByName, d.Named)
 	}
+}
+
+// lookupsProg has a function for each way to find a method that is not known at
+// compile time.
+const lookupsProg = `package main
+
+import "reflect"
+
+type finder interface{ MethodByName(string) reflect.Value }
+
+type lister interface{ Method(int) reflect.Method }
+
+type wrap struct{ reflect.Type }
+
+func value(v reflect.Value, s string) reflect.Value { return v.Elem().MethodByName(s) }
+
+func valueAndType(v reflect.Value, s string) (string, reflect.Value) { return v.Type().Name(), v.MethodByName(s) }
+
+func number(v reflect.Value, i int) reflect.Value { return v.Method(i) }
+
+func both(v reflect.Value, s string) (reflect.Value, reflect.Value) { return v.MethodByName(s), v.Method(len(s)) }
+
+func ofType(t reflect.Type, i int) reflect.Method { return t.Method(i) }
+
+func bothTypes(v reflect.Value, s string) (reflect.Value, any) {
+	m, _ := v.Type().MethodByName(s)
+	return v.MethodByName(s), m
+}
+
+func another(v reflect.Value, f finder, s string) (reflect.Value, reflect.Value) { return v.MethodByName(s), f.MethodByName(s) }
+
+func embedded(v reflect.Value, w wrap, s string) (reflect.Value, reflect.Method) { return v.MethodByName(s), w.Method(len(s)) }
+
+func generic[T any](x T, s string) reflect.Value { return reflect.ValueOf(x).Elem().MethodByName(s) }
+
+func nothing(v reflect.Value) (int, string) { return v.NumMethod(), v.Type().Name() }
+
+var all = []any{value, valueAndType, number, both, ofType, bothTypes, another, embedded, generic[int], nothing, wrap{}, lister(nil)}
+
+func main() { println(len(all)) }
+`
+
+func TestLookupsIn(t *testing.T) {
+	d, err := ReadDynamic(compile(t, t.TempDir(), "a", lookupsProg).File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := ReadDynamic(agentArchives(t)["reflect"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := LookupsIn([]*Dynamic{d, r})
+	byValue := map[string]bool{"main.value": true, "main.valueAndType": true}
+	for _, f := range []string{"value", "valueAndType", "number", "both", "ofType", "bothTypes", "another", "embedded"} {
+		f = "main." + f
+		if !slices.Contains(d.ByName, f) {
+			t.Errorf("%s is not among the functions that look methods up: %v", f, d.ByName)
+		}
+		if l.ByValue[f] != byValue[f] {
+			t.Errorf("%s only asks reflect.Value.MethodByName: %v, want %v", f, l.ByValue[f], byValue[f])
+		}
+	}
+	if !slices.ContainsFunc(d.ByName, func(f string) bool { return strings.HasPrefix(f, "main.generic[") }) {
+		t.Errorf("the generic function is not among %v", d.ByName)
+	}
+	if slices.Contains(d.ByName, "main.nothing") || len(l.Lists[d]) > 0 {
+		t.Errorf("%v and %v look methods up", d.ByName, l.Lists[d])
+	}
+	// Without the reflect package nobody can tell what is called.
+	if l := LookupsIn([]*Dynamic{d}); l.ByValue["main.valueAndType"] || !l.ByValue["main.value"] {
+		t.Errorf("without the package reflect: %v", l.ByValue)
+	}
+}
+
+// TestLookupsInLists has loops over the methods of a type, which the compiler
+// does not mark.
+func TestLookupsInLists(t *testing.T) {
+	r, err := ReadDynamic(agentArchives(t)["reflect"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(r.places)), "Methods") {
+		t.Skip("reflect.Type has no Methods in this version of Go")
+	}
+	d, err := ReadDynamic(compile(t, t.TempDir(), "a", `package main
+
+import "reflect"
+
+type wrap struct{ reflect.Value }
+
+type own struct{}
+
+func (own) Methods() int { return 1 }
+
+func value(v reflect.Value) (n int) {
+	for range v.Methods() {
+		n++
+	}
+	return n
+}
+
+func ofType(t reflect.Type) (n int) {
+	for range t.Methods() {
+		n++
+	}
+	return n
+}
+
+func wrapped(v interface{ Methods() int }, w *wrap) (n int) {
+	for range w.Methods() {
+		n++
+	}
+	return n
+}
+
+func other(o own) int { return o.Methods() }
+
+var all = []any{value, ofType, wrapped, other, &wrap{}}
+
+func main() { println(len(all)) }
+`).File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := LookupsIn([]*Dynamic{r, d}).Lists[d], []string{"main.ofType", "main.value", "main.wrapped"}; !slices.Equal(got, want) {
+		t.Errorf("%v range over the methods of a type, want %v", got, want)
+	}
+}
+
+// TestTemplateLookups: cmd/hgo relies on it for text/template. And the agent
+// must not be what makes the linker keep every method of every type.
+func TestTemplateLookups(t *testing.T) {
+	const evalField = "text/template.(*state).evalField"
+	files := agentArchives(t)
+	d, err := ReadDynamic(files["text/template"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := ReadDynamic(files["reflect"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.ByName, []string{evalField}) || !LookupsIn([]*Dynamic{d, r}).ByValue[evalField] {
+		t.Errorf("text/template looks methods up in %v; want %s alone, and with reflect.Value.MethodByName alone", d.ByName, evalField)
+	}
+	a, err := ReadDynamic(files["github.com/hamdiwanis/hotgraft/agent"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.ByName)+len(a.Named) > 0 {
+		t.Errorf("the agent looks methods up in %v, and those with the names %v", a.ByName, a.Named)
+	}
+}
+
+// agentArchives returns the compiled packages of the agent and of
+// text/template, by import path.
+func agentArchives(t *testing.T) map[string]string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := archives.Go{Cmd: filepath.Join(runtime.GOROOT(), "bin", "go"), Flags: []string{"-gcflags=all=-l", "-ldflags=-checklinkname=0"}, Env: []string{"GOTOOLCHAIN=local"}}
+	files, err := g.Linked(dir, []string{"github.com/hamdiwanis/hotgraft/agent", "text/template"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
 }

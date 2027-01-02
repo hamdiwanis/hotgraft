@@ -34,7 +34,7 @@ func tail(s string, n int) string {
 }
 
 // The checkouts of a project. Each has the files of the project's prepare.
-var checkouts = []string{"plain", "structs", "fresh"}
+var checkouts = []string{"default", "embeds", "fresh"}
 
 // commits fetches the project and returns its newest commits on the main
 // branch, the oldest first.

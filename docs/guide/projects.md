@@ -57,7 +57,7 @@ hgo ↻ restarting (state is lost)
       embedded file changed: web/index.html
 ```
 
-It could change the variable in the running program instead, but most programs parse their templates or read their configuration once, when they start. The new contents would be there, and nothing would show them.
+Most programs parse their templates or read their configuration once, when they start. With the new contents in the running program, nothing would show them. If yours can take them, [it can say so](#embedded-files-without-a-restart).
 
 - hgo watches the embedded files of every package it watches, in subfolders too. A file that is added to an embedded folder, or matches a pattern such as `templates/*.html`, or is removed, counts as well. The go command decides which files are embedded: without `all:`, names in an embedded folder that begin with `.` or `_` are not.
 - A file saved with the same contents changes nothing.
@@ -66,7 +66,63 @@ It could change the variable in the running program instead, but most programs p
 - Backup, swap and lock files of editors (`index.html~`, `.index.html.swp`, `#index.html#`) and `.DS_Store` never count, also where `go build` would embed them.
 - With thousands of embedded files, hgo checks a part of them at each look, so that patches don't wait for them. It can take a second or two to notice a save among 10,000 files.
 
-To see edits of templates without a restart, read them from disk during development, for example with `os.DirFS("web")` in place of the `embed.FS`, and parse them on each request.
+### Embedded files without a restart
+
+`reload.OnEmbedChange` registers a function that makes again what the program made of its embedded files. hgo then puts new contents into the running program, and calls the function:
+
+```go
+import "github.com/hamdiwanis/hotgraft/reload"
+
+//go:embed templates
+var files embed.FS
+
+var templates atomic.Pointer[template.Template]
+
+func main() {
+	templates.Store(template.Must(template.ParseFS(files, "templates/*.html")))
+	reload.OnEmbedChange(func([]string) bool {
+		t, err := template.ParseFS(files, "templates/*.html")
+		if err != nil {
+			log.Print(err)
+			return false // restart after all
+		}
+		templates.Store(t)
+		return true
+	})
+	// ...
+}
+```
+
+```console
+hgo ✓ patched templates/index.html · 48ms
+```
+
+- The function gets the files that changed, were added or removed, by the import path of their package and their name there: `example.com/app/web/templates/index.html`.
+- It returns whether the program is up to date. If it returns `false`, panics or takes longer than 10 seconds, hgo restarts the program.
+- If your program reads its files each time it needs them, as `http.FileServerFS(files)` does, there is nothing to make again: `reload.OnEmbedChange(nil)`.
+- It counts for all embedded files of the program. If other code made something of one of them at startup, this function has to see to that too, or return `false` for that file.
+- Go code and embedded files saved together are patched together, and the function runs when both are in place. If the code can't be patched, the program restarts, and hgo names both.
+- A copy of an `embed.FS`, and what `fs.Sub` or `http.FS` made of one, has the new files too. A copy of an embedded `string` or `[]byte` keeps the old contents, and so does a file that is open.
+- Like the rest of the [`reload` package](what-patches-live.md#what-was-made-at-startup), it does nothing in a program that hgo didn't build.
+
+**`-live-embeds`** does the same for a program that says nothing:
+
+```sh
+hgo run -live-embeds ./cmd/server
+```
+
+That is for programs that serve their files as they are. Scripts, styles and images are live at once, but a template that was parsed at startup stays as it was, without an error. hgo can't tell the two apart. It says so once, below the first such patch. The same goes for a hash of a file that the program computed at startup to put it into a URL: a browser may go on with what it has under that URL.
+
+The program still restarts if
+
+- the `//go:embed` lines changed in the same save,
+- the same save adds a global whose initial value is computed, or a package with an `init`: that code runs before the new files are in place,
+- the program assigned something else to the variable, or changed an element of an embedded `[]byte`,
+- an embedded `string` or `[]byte` gets shorter, and code has a pointer to the variable or was using it all the time,
+- the program writes to files that it embeds while it starts: hgo doesn't know then what it has,
+- the package uses cgo with `//export`, or SWIG.
+
+Another way is to read the files from disk during development, for example with `os.DirFS("web")` in place of the `embed.FS`, and to parse them on each request.
 
 ## cgo
 

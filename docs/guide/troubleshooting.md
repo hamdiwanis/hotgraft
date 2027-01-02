@@ -9,6 +9,7 @@
 - **Did hgo say that closures keep their old code?** Closures that existed before the patch can't run code that captures other variables. See [Closures](what-patches-live.md#closures).
 - **Is the file in a watched package?** hgo watches the packages of your module or workspace that the program imports. The `watching ... N packages` line says how many.
 - **Is it not a Go file?** hgo restarts the program for files that a watched package embeds with `//go:embed`. It doesn't watch others, such as templates the program reads from disk: the program has to read them again itself. See [Embedded files](projects.md#embedded-files).
+- **Is it a template, and hgo said `patched`?** With `-live-embeds`, a template that the program parsed when it started stays as it was. Parse it again with [`reload.OnEmbedChange`](projects.md#embedded-files-without-a-restart).
 - **Is the program built by hgo?** A program started any other way isn't watched. Use `hgo run`, or `hgo patch`.
 
 ## `no hgo run is running`
@@ -74,7 +75,7 @@ Versions up to 0.4.1 kept compiled packages in a cache of their own, which could
 Look at the lines under `restarting (state is lost)`; they say why. Common causes:
 
 - `signature changed`: a parameter, result or receiver type changed, and something could still call the old version. If a function is `still running`, it has a loop that calls the changed one: move the body of the loop to a function of its own. If the changed function is used `as a value`, as handlers are, a small function around it that is the value instead lets it change. See [Signatures](what-patches-live.md#signatures). Changing a constant that the signature uses, as in `func sum(a [n]int)`, always restarts.
-- `type changed`: a struct's fields changed, including their order, or an alias (`type A = B`) stands for another type. The experimental flag [`-struct-fields`](what-patches-live.md#struct-fields) avoids some of these restarts.
+- `type changed`: a struct's fields changed, including their order, or an alias (`type A = B`) stands for another type. If a struct's fields changed, the program [had a value of the old type in use](what-patches-live.md#struct-fields), or might have had one: the rest of the line says which. It can [empty a cache itself](what-patches-live.md#emptying-a-cache) before the change.
 - `types declared inside functions got other numbers`: an edit added, moved or removed a type inside a function, and types in functions after it count from there. See [Types inside functions](what-patches-live.md#types-inside-functions).
 - `constants renumbered`: a new name in the middle of an `iota` block, or in front of a last one like `numStatus`, gives those after it other numbers than the program has stored. Add names at the end. See [Renumbered constants](what-patches-live.md#renumbered-constants).
 - `initialization changed`: an `init` function or other initialization code changed. It only runs at startup. A closure created in `init` (a handler it registers) still patches live.
@@ -82,10 +83,10 @@ Look at the lines under `restarting (state is lost)`; they say why. Common cause
 - `global changed type`: a package-level variable has a new type.
 - `function became a variable`, `variable became a function`: code in the program still uses the old one.
 - `generic function uses its type parameters differently`: running callers pass it a table of the types it needs, and the new body needs more.
-- `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time, unless it does so [while it starts](projects.md#embedded-files); let it write somewhere else.
+- `embedded file changed` (or `added`, `removed`): the program was built with other contents. If nobody saved that file, something else writes to it: a build tool that watches your frontend, or the program itself. A program that writes to a folder it embeds restarts every time, unless it does so [while it starts](projects.md#embedded-files); let it write somewhere else. For a program that can take new files while it runs, see [Embedded files without a restart](projects.md#embedded-files-without-a-restart).
 - `assembly changed`: assembly is never patched.
 - `dependency changed`, `go.mod changed`: a save needs a package that isn't the one the program was built with.
-- `method set changed`: a type gained or lost a method that code looks for while the program runs, such as `String` or, for a template, any exported one ([more](what-patches-live.md#methods-and-interfaces)). Editing the method's body afterwards patches live.
+- `method set changed`: a type gained or lost a method that code looks for while the program runs, such as `String`, or any exported one if the program uses GORM, `net/rpc` or other code that looks methods up by name ([more](what-patches-live.md#methods-and-interfaces)). Editing the method's body afterwards patches live.
 - `import removed`: a package that was imported as `_`, for what its `init` does, isn't any more.
 - `new global set by init`: the initial value of a new global is computed, and hgo could not do that while the program runs, or it failed. The rest of the line, or another line, says why. [More](what-patches-live.md#new-globals-with-a-computed-value)
 - `uses cgo with //export`: C can call the Go functions of the package at any time. Move them into a small package of their own.

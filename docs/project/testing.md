@@ -55,9 +55,13 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestRace` | `-race` is refused with an explanation, also in `GOFLAGS`. |
 | `TestPackages` | A program of several packages: a package path with a dot, a constant used by another package, a new function called from another package and then edited again, a save that breaks one package (nothing applies until it is fixed, then both edits do), a function whose signature changes with its caller in another package, and restarts for a field swap and an `init` change. |
 | `TestSignatures` | Functions and methods get other parameters and results, are changed back, removed and put back, with all callers updated: each save patches live. |
-| `TestSignatureRestarts` | Each way in which something could still call the old version restarts and says so: a running loop, function values, handlers, interfaces, templates, startup code, generics. |
+| `TestSignatureRestarts` | Each way in which something could still call the old version restarts and says so: a running loop, function values, handlers, interfaces, lookups by name, startup code, generics. |
 | `TestSignatureBusy` | A signature that changes back and forth under load: no answer is missing or mixes two versions. |
 | `TestSignaturePackages` | Two signatures change in one save, with callers in other packages, under load. So does that of a method that a type of another package has by embedding. A loop in another package restarts. |
+| `TestTemplateMethods` | Methods that only a template uses are added, changed, get another signature, are replaced by one of the type's own, removed and put back, also in a type of another package that is embedded: each save patches live, and so does all of that after a restart. `String` restarts. |
+| `TestTemplateRestarts` | A method for a template restarts if something else could look for it: a lookup that remembers the answer, one by number, a loop over the methods, one with a fixed name. So does the first template after the method came, and another signature while a template is in the method. |
+| `TestTemplateInit` | A method for a template comes together with a new error, and with a variable whose value a template makes, which restarts. After a save that brought a package, one that only adds a method is a patch. |
+| `TestTemplateStructFields` | A type gets or loses a field and a method for a template in one save, with methods from earlier saves. |
 | `TestManyPackages` | A constant that 20 packages use changes five times, while clients send requests and goroutines call all 20 in a loop: none gets old code after new. |
 | `TestOneOfTwo` | Saves of three packages of which one doesn't compile change nothing until it does. |
 | `TestSaveWhileCompiling` | Two packages are saved while an older version of one compiles: the program gets both or none, and hgo reports no mistake that was put right meanwhile. A version that is only there while the compiler runs never gets into the program. A program that writes source files all the time doesn't keep others from being patched. |
@@ -92,6 +96,12 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestEmbedDuringBuild` | Embedded files saved while the program is built, or missing for a build. |
 | `TestEmbedOwn` | A program that writes to a file it embeds while it starts is built once for each save, also if it exits before its agent starts. |
 | `TestEmbedNewPackage` | Files embedded by a package that a patch brings in, also one written after the code. |
+| `TestEmbedLive` | With `reload.OnEmbedChange`, files of two packages change, are added and removed, alone and with Go code, in an `embed.FS`, a `string` and a `[]byte`. It restarts with the reasons of both if the code can't be patched, if the function returns false or panics, if the program set the variable, and if the `//go:embed` lines changed too. |
+| `TestEmbedLiveNew` | The same for a package and a variable that a patch brought. A later restart has the same files. |
+| `TestEmbedLiveFlag` | `-live-embeds` for a program that says nothing: hgo tells once what stays as it was, and `-json` has the files. |
+| `TestEmbedLiveBusy` | Files change 20 times while requests read them all the time. Each finds whole files. |
+| `TestEmbedLiveCgo` | A package with cgo gets new files, and one with `//export` restarts. |
+| `TestEmbedLiveSaving` | A program that writes to a file it embeds all the time restarts, once. |
 | `TestEditorFiles` | Lock files and drafts next to the source change nothing. |
 | `TestBusy` | A function that goroutines call without a pause patches at once, and never loses an argument. |
 | `TestRecover` | Panics recovered in patched functions, with each kind of `defer`. |
@@ -104,13 +114,14 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestDebugAgain` | With `-debug` on Linux, a program that starts again from the same source as before still has debug information for its patches. |
 | `TestKilled` | If hgo is killed, the program is asked to end, and so do the `-on-patch` command and the tests of `hgo test`, between runs, during one and with `-fresh`. The next hgo gets the port. |
 | `TestHangup`, `TestOff` | Closing the terminal ends the program; `HOTGRAFT=off` is refused. |
-| `TestStructFields` | With `-struct-fields`, fields and tags of a type change seven times in a program that encodes, sorts and embeds its values: each save patches. Without the flag the first one restarts. |
+| `TestStructFields` | Fields and tags of a type change seven times in a program that encodes, sorts and embeds its values: each save patches. With `-struct-fields=false` the first one restarts. |
 | `TestStructFieldsRestart`, `TestStructFieldsEarlier` | Each place where an old value, or what is known about its fields, can be restarts and says so: the heap, maps, channels, closures, generic code, stacks, variables, constants, caches, old code of an earlier patch, `init`. Also together with a changed signature. |
 | `TestStructFieldsLibraries` | Fields change in a type that `encoding/gob`, `yaml.v3`, `validator`, `gin`, `sqlx`, `gorm`, `pgx`, `gorilla/schema`, `goccy/go-json` or `json-iterator` has noted something about, three times each: each save patches. A gob connection that is in use goes on. |
 | `TestStructFieldsGeneric`, `TestStructFieldsGenericType` | The same for a type that generic functions and types, iterators and `iter.Pull` use, and for a type that is generic itself. |
 | `TestStructFieldsOnly` | The same for types with nothing but a string or a slice in them. |
 | `TestBeforeTypeChange` | A program empties its own caches with `reload.BeforeTypeChange` and is patched. The function may panic. If it is removed, or doesn't return, the program restarts. |
 | `TestKeepValues` | The recipe of the guide: a cache with 1,000 values is written down before the change of its type and read after, in the same process. |
+| `TestStructFieldsInit`, `TestStructFieldsNewVariable` | Fields change in a save that also brings a new error, a package with one, or a variable of the type: it patches, and the garbage collector knows the new fields. If the code that runs first could have to do with the type, it restarts. |
 | `TestStructFieldsBusy`, `TestStructFieldsTests` | Fields change under load, where no answer may mix two versions, and under `hgo test`. |
 | `TestOnPatch` | The `-on-patch` command runs once for a save of two packages, once more for all that is patched while it runs, and after a restart. It may fail, and doesn't outlive hgo. |
 | `TestReload` | A function registered with `reload.OnPatch` makes a page again after a patch, runs its own new body, may panic, and may be registered by a patch. The program requires hotgraft's module: from a proxy, vendored, replaced, and next to it in a workspace. |
@@ -125,11 +136,12 @@ The VS Code extension has tests of its own in `editors/vscode/tests` (`node --te
 | `TestHgoTestOnPatch` | The tests wait for the functions registered with `reload.OnPatch`. |
 | `TestHgoTestProcess` | What a test can see of its process is as under `go test`: folder, environment, arguments, goroutines, stacks. |
 | `TestHgoTestRemovedPackage` | A package that only the tests import is deleted together with the import. |
-| `TestHgoTestMainPackage`, `TestHgoTestModules`, `TestHgoTestEmbed` | Tests of a main package, with build flags in a module with an old go line and in a workspace, and with embedded files. |
+| `TestHgoTestMainPackage`, `TestHgoTestModules`, `TestHgoTestEmbed`, `TestHgoTestEmbedLive` | Tests of a main package, with build flags in a module with an old go line and in a workspace, and with embedded files, also with `-live-embeds`. |
 | `TestHgoTestRefused` | Flags of `go test` and packages that `hgo test` refuses, with the messages. |
 | `TestAssembly` | A function that calls an assembly function patches. |
 | `TestEarlyExit` | A program that exits before its agent starts ends hgo with the program's exit code. |
 | `TestStripped` | `-ldflags "-s -w"` still leaves a program hgo can patch. |
+| `TestNothingFreeNearby` | A program that leaves no free memory within reach of its code: new data goes into the code pool, and it patches. Linux only. |
 | `TestFarPool` | A program with 160 MiB of variables between its code and the code pool: it patches on amd64, and restarts with the reason on arm64, whose branches reach 128 MiB. |
 | `TestPoolFull` | A full code pool restarts the program, and patching continues. |
 | `TestGoHTTPBin`, `TestGlance` | Edits to two open-source programs, cloned unmodified at pinned commits. |
@@ -156,7 +168,7 @@ The programs aren't in every Go toolchain. The archives of [go.dev/dl](https://g
 
 ## The history of real projects
 
-`e2e/replay` measures how often hgo patches what people really change, and whether the result is right. It starts a program as it was some commits ago, under hgo, and then saves one commit after the other, as if someone typed them. Everything happens twice at the same time: without and with `-struct-fields`.
+`e2e/replay` measures how often hgo patches what people really change, and whether the result is right. It starts a program as it was some commits ago, under hgo, and then saves one commit after the other, as if someone typed them. Everything happens twice at the same time: with `-struct-fields=false` and with the default, `-struct-fields`.
 
 ```sh
 go run ./e2e/replay -run '^gatus$' -n 40                  # the last 40 commits that change the program
@@ -176,7 +188,7 @@ The projects are in `e2e/replay/projects.go`, each with the commit its history e
 
 ### Results
 
-On 2027-01-01, with v0.8.0 and the three fixes that came out of it, Go 1.27.5 and a busy machine with 4 cores: the last commits of 12 programs. "Live" is the share of the commits after which the program went on running, patched or because nothing in it changed. All others restarted it.
+On 2027-01-01, with v0.8.0 and the three fixes that came out of it, Go 1.27.5 and a busy machine with 4 cores: the last commits of 12 programs. "Live" is the share of the commits after which the program went on running, patched or because nothing in it changed. All others restarted it. In that version `-struct-fields` was off by default, and methods that only templates look up restarted. So by now hgo patches at least what the columns with it say.
 
 | | Servers: commits | live | with `-struct-fields` | Tests: commits | live | with `-struct-fields` |
 |---|---|---|---|---|---|---|
@@ -200,8 +212,8 @@ On 2027-01-01, with v0.8.0 and the three fixes that came out of it, Go 1.27.5 an
 | … 51 to 200 lines | 61 | 57% | 61% | 136 | 49% | 53% |
 | … more than 200 lines | 18 | 17% | 28% | 31 | 32% | 35% |
 
-- **Time.** A patch took 1.9 seconds for a server and 1.4 for tests, a restart 11.4 and 10.3 (medians, without the flag). These are whole commits, often with several packages, two programs at the same time, so only compare them with each other. Most of it is the Go compiler, which compiles a changed package whole. That shows with nats-server, which has 148,000 lines in one package: there a patch takes as long as a restart. On an idle machine a save took 8 to 9 seconds, 6 of them in the compiler and 0.4 for the patch itself.
-- **Wrong answers.** Without the flag, the patched servers got 3,894 requests, and one answer was not that of a new start: glance sets the height of an `iframe` when it reads its configuration, and that code had run already. hgo names functions that [only run at startup](../guide/what-patches-live.md#what-was-made-at-startup), but not this one, as it is called through an interface and could be called again. Of 59,566 test results none was wrong. In 27 of the 269 patches some tests could not be compared, since they don't run twice in one process without hgo either; most of them are in pocketbase's `core`.
+- **Time.** A patch took 1.9 seconds for a server and 1.4 for tests, a restart 11.4 and 10.3 (medians, with `-struct-fields=false`). These are whole commits, often with several packages, two programs at the same time, so only compare them with each other. Most of it is the Go compiler, which compiles a changed package whole. That shows with nats-server, which has 148,000 lines in one package: there a patch takes as long as a restart. On an idle machine a save took 8 to 9 seconds, 6 of them in the compiler and 0.4 for the patch itself.
+- **Wrong answers.** With `-struct-fields=false`, the patched servers got 3,894 requests, and one answer was not that of a new start: glance sets the height of an `iframe` when it reads its configuration, and that code had run already. hgo names functions that [only run at startup](../guide/what-patches-live.md#what-was-made-at-startup), but not this one, as it is called through an interface and could be called again. Of 59,566 test results none was wrong. In 27 of the 269 patches some tests could not be compared, since they don't run twice in one process without hgo either; most of them are in pocketbase's `core`.
 - **Not in the numbers:** 215 commits that change `go.mod`.
 
 What made hgo restart, by the number of commits. A commit can have several reasons, but hgo doesn't look at the code if an embedded file changed.

@@ -2,11 +2,13 @@ package main
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/hamdiwanis/hotgraft/internal/diff"
+	"github.com/hamdiwanis/hotgraft/internal/proto"
 )
 
 func TestImplements(t *testing.T) {
@@ -108,12 +110,12 @@ func TestStaleMethods(t *testing.T) {
 		}
 		read := func() (*dynamicCode, error) { return &dynamicCode{interfaces: tc.code, all: true}, nil }
 		has := func(methods diff.Methods) []string { return slices.Collect(maps.Keys(methods)) }
-		if got, _ := m.types["main.S"].stale("main.S", has(tc.saves[0].Old), read); got != tc.want {
+		if got, _, _ := m.types["main.S"].stale("main.S", has(tc.saves[0].Old), read); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 		// A type that only comes to the process now is up to date.
 		s := late.types["main.S"]
-		if got, _ := s.stale("main.S", has(s.Now), read); got != "" {
+		if got, _, _ := s.stale("main.S", has(s.Now), read); got != "" {
 			t.Errorf("%s, for a type the process did not have: %q", tc.name, got)
 		}
 	}
@@ -176,5 +178,123 @@ func TestMethodSetsWith(t *testing.T) {
 	}
 	if got := second.types["main.T"]; !maps.Equal(got.Now, name) || len(got.Had) != 2 {
 		t.Errorf("got %v", got)
+	}
+}
+
+// templatesOnly is a program in which only templates look methods up.
+func templatesOnly() (*dynamicCode, error) { return &dynamicCode{templates: true, all: true}, nil }
+
+// What the agent has to tell templates goes by the descriptor as well.
+func TestStaleForTemplates(t *testing.T) {
+	const str, num = "func() string", "func() int"
+	type M = diff.Methods
+	for _, tc := range []struct {
+		name  string
+		saves []diff.MethodSets
+		want  proto.Lookups
+	}{
+		{"new", []diff.MethodSets{{Old: M{"F": str}, New: M{"F": str, "G": num, "main.h": num}}}, proto.Lookups{New: []string{"G"}}},
+		{"gone", []diff.MethodSets{{Old: M{"F": str, "G": num, "main.h": num}, New: M{"F": str}}}, proto.Lookups{Gone: []string{"G"}}},
+		{"another signature", []diff.MethodSets{{Old: M{"F": str}, New: M{"F": num}}}, proto.Lookups{New: []string{"F"}}},
+		{"another function", []diff.MethodSets{{Old: M{"F": str}, New: M{"F": str}, Moved: []string{"F"}}}, proto.Lookups{New: []string{"F"}}},
+		{"gone and back", []diff.MethodSets{{Old: M{"F": str}, New: M{}}, {Old: M{}, New: M{"F": str}}}, proto.Lookups{}},
+		{"new and gone", []diff.MethodSets{{Old: M{}, New: M{"F": str}}, {Old: M{"F": str}, New: M{}}}, proto.Lookups{}},
+		{"new, and then another", []diff.MethodSets{{Old: M{}, New: M{"F": str}}, {Old: M{"F": str}, New: M{"F": num, "G": num}}}, proto.Lookups{New: []string{"F", "G"}}},
+	} {
+		var m methodSets
+		for _, s := range tc.saves {
+			m.add(map[string]diff.MethodSets{"main.S": s})
+		}
+		why, got, err := m.types["main.S"].stale("main.S", slices.Collect(maps.Keys(tc.saves[0].Old)), templatesOnly)
+		if why != "" || err != nil || !slices.Equal(got.New, tc.want.New) || !slices.Equal(got.Gone, tc.want.Gone) {
+			t.Errorf("%s: %+v, %q, %v; want %+v", tc.name, got, why, err, tc.want)
+		}
+		// Nothing of that is for a program in which others look methods up.
+		if len(tc.want.New)+len(tc.want.Gone) > 0 {
+			if why, got, _ := m.types["main.S"].stale("main.S", slices.Collect(maps.Keys(tc.saves[0].Old)), func() (*dynamicCode, error) {
+				return &dynamicCode{all: true}, nil
+			}); why != "" || len(got.New)+len(got.Gone) > 0 {
+				t.Errorf("%s, in a program without templates: %+v, %q", tc.name, got, why)
+			}
+		}
+	}
+}
+
+func TestAnswers(t *testing.T) {
+	type L = proto.Lookups
+	f, g := L{New: []string{"F"}}, L{New: []string{"F", "G"}}
+	m := methodSets{lookups: map[string]L{"*main.Known": f}, sent: map[string]bool{"*main.Sent": true, "main.f·1.T": true, "struct { main.T }": true}}
+	for _, tc := range []struct {
+		name, typ string
+		l         L
+		pointer   bool
+		want      bool
+	}{
+		{"in the save", "*main.Sent", f, true, true},
+		{"the agent has it", "*main.Known", f, true, true},
+		{"the agent has another", "*main.Known", g, true, false},
+		{"came when nothing could look for it", "*main.Early", f, true, false},
+		{"gone", "*main.Early", L{Gone: []string{"F"}}, true, true},
+		{"declared in a function", "main.f·1.T", f, true, false},
+		{"no pointers to it", "struct { main.T }", f, false, false},
+	} {
+		if got := m.answers(tc.typ, tc.l, tc.pointer); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	for want, l := range map[string]L{
+		"method set changed: *main.T has a new method G, and text/template looks up methods by name": {New: []string{"G"}, Gone: []string{"F"}},
+		"method set changed: *main.T lost the method F, and text/template looks up methods by name":  {Gone: []string{"F"}},
+	} {
+		if got := unanswered("*main.T", l); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// The agent is told what changes, and what may be another function by now.
+func TestChangedLookups(t *testing.T) {
+	type M = map[string]proto.Lookups
+	f, g := proto.Lookups{New: []string{"F"}}, proto.Lookups{New: []string{"G"}}
+	m := methodSets{lookups: M{"main.Same": f, "main.Sent": f, "main.Other": f, "main.Over": f}, sent: map[string]bool{"main.Sent": true}}
+	now := M{"main.Same": f, "main.Sent": f, "main.Other": g, "main.New": f}
+	m.change(now)
+	if want := (M{"main.Sent": f, "main.Other": g, "main.New": f, "main.Over": {}}); !reflect.DeepEqual(m.changed, want) {
+		t.Errorf("changed: %v, want %v", m.changed, want)
+	}
+	if !reflect.DeepEqual(m.lookups, now) {
+		t.Errorf("the agent has %v, want %v", m.lookups, now)
+	}
+}
+
+// A method whose signature changed must not be found as it was.
+func TestAskedMethods(t *testing.T) {
+	m := methodSets{
+		types:   map[string]methodSet{"main.T": {Now: diff.Methods{"F": "func()", "G": "func()"}}},
+		lookups: map[string]proto.Lookups{"main.T": {New: []string{"F"}, Gone: []string{"H"}}},
+		has:     map[string][]string{"main.T": {"H", "I"}},
+	}
+	names := map[string]bool{"F": true, "G": true, "H": true, "I": true, "J": true, "main.k": true}
+	if got, want := m.asked("main.T", names), []string{"G", "I"}; !slices.Equal(got, want) {
+		t.Errorf("a template can find old versions of %v, want %v", got, want)
+	}
+	if got, want := m.asked("main.U", names), []string{"F", "G", "H", "I", "J"}; !slices.Equal(got, want) {
+		t.Errorf("for a type nobody looked at: %v, want %v", got, want)
+	}
+}
+
+func TestNamesOfLookups(t *testing.T) {
+	edits := []edit{{d: &diff.Result{Added: []string{"main.(*T).G", "main.T.F", "main.other"}}}}
+	for _, tc := range []struct {
+		name    string
+		methods map[string]proto.Lookups
+		want    []string
+	}{
+		{"new", map[string]proto.Lookups{"*main.T": {New: []string{"F", "G"}}, "main.T": {New: []string{"F"}}}, []string{"main.(*T).G", "main.T.F"}},
+		{"gone", map[string]proto.Lookups{"*main.T": {Gone: []string{"F"}}, "main.T": {Gone: []string{"F"}}}, []string{"main.T"}},
+	} {
+		if got := lookedUp(edits, tc.methods); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

@@ -102,6 +102,11 @@ func HostUses(linker *Linker, pkgs, made []string) []string {
 	return (*link.Linker)(linker).HostUses(pkgs, made)
 }
 
+// InitUses is a hotgraft addition; see link.Linker.InitUses.
+func InitUses(linker *Linker, pkgs, funcs []string) (all []string, host map[string]bool) {
+	return (*link.Linker)(linker).InitUses(pkgs, funcs)
+}
+
 // LeftOutMaps is a hotgraft addition; see link.LeftOutMaps.
 type LeftOutMaps = link.LeftOutMaps
 
@@ -136,12 +141,24 @@ func (codeModule *CodeModule) Data() (start, end uintptr) {
 	return (*link.CodeModule)(codeModule).Data()
 }
 
+// UnprotectData is a hotgraft addition; see link.UnprotectData.
+func UnprotectData(host [][2]uintptr, addr, size uintptr) (restore func() error, err error) {
+	return link.UnprotectData(host, addr, size)
+}
+
 // LayoutOf, Layout, OwnTypes, NewLayout, UnprotectTypes, EachHostType, TypeName, GenericOf, HideTypes, InitedBefore,
 // ModuleData and TypeLists are hotgraft additions; see link/layout.go.
 func LayoutOf(name string) string { return link.LayoutOf(name) }
 
 func (codeModule *CodeModule) Layout(name string) uintptr {
 	return (*link.CodeModule)(codeModule).Layout(name)
+}
+
+// MethodOf and Method are hotgraft additions; see link/lookup.go.
+func MethodOf(typ, name string) string { return link.MethodOf(typ, name) }
+
+func (codeModule *CodeModule) Method(typ, name string) (reflect.Type, uintptr, bool) {
+	return (*link.CodeModule)(codeModule).Method(typ, name)
 }
 
 func OwnTypes() []reflect.Type { return append(link.OwnTypes(), reflect.TypeFor[CodeModule]()) }

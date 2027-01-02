@@ -300,11 +300,11 @@ func TestDebugRestart(t *testing.T) {
 	ret := 1 + strings.Count(debuggedShop[:strings.Index(debuggedShop, "\treturn r\n")], "\n")
 	check("patched", old, ret+1, "n=3, ~r0=0, extra=1, r=7")
 	// This compiles, and can't be linked.
-	writeFiles(t, dir, mainWith("\nvar state = missing()\n\nfunc missing() int\n"))
+	save(t, s, mainWith("\nvar state = missing()\n\nfunc missing() int\n"))
 	wait(`^hgo · the old program goes on`)
 	check("after a build that failed", old, ret+1, "n=3, ~r0=0, extra=1, r=7")
 	check("attached again", old, ret+1, "n=3, ~r0=0, extra=1, r=7")
-	writeFiles(t, dir, mainWith("\nvar state = 2\n"))
+	save(t, s, mainWith("\nvar state = 2\n"))
 	next := pid(wait(`^hgo ● watching`))
 	s.waitServing()
 	check("the next program", next, ret+1, "n=3, ~r0=0, extra=1, r=7")
@@ -342,7 +342,7 @@ func testDebugPatched(t *testing.T, cgo string) {
 			}
 			src = strings.Replace(src, oldnew[i], oldnew[i+1], 1)
 		}
-		writeFiles(t, dir, map[string]string{"shop/shop.go": src})
+		writeAtomic(t, shop, src)
 		expect(`^hgo ✓ patched`)
 		expect(`^ +debug information: \d+ files?,`)
 	}

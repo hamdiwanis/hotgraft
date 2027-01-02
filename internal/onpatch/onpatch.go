@@ -43,6 +43,7 @@ func (l *list[F]) all() []F {
 var (
 	after  list[func(Patch)]
 	before list[func()]
+	embeds list[func([]string) bool]
 )
 
 // Add registers f to be called after a patch, and returns a function that
@@ -58,3 +59,10 @@ func AddBefore(f func()) (remove func()) { return before.add(f) }
 
 // Before returns the functions registered with AddBefore, in that order.
 func Before() []func() { return before.all() }
+
+// AddEmbeds registers f to be called after a save changed embedded files, and
+// returns a function that removes it. f can be nil.
+func AddEmbeds(f func(files []string) bool) (remove func()) { return embeds.add(f) }
+
+// Embeds returns the functions registered with AddEmbeds, in that order.
+func Embeds() []func(files []string) bool { return embeds.all() }

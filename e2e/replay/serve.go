@@ -42,8 +42,8 @@ type server struct {
 
 func newServers(w *walk) *servers {
 	return &servers{w, [2]*server{
-		{walk: w, checkout: "plain", port: w.port},
-		{walk: w, checkout: "structs", port: w.port + 1, flags: []string{"-struct-fields"}},
+		{walk: w, checkout: "default", port: w.port},
+		{walk: w, checkout: "embeds", port: w.port + 1, flags: []string{"-live-embeds"}},
 	}}
 }
 
@@ -125,10 +125,10 @@ func (w *walk) fill(data string, port int) error {
 	return nil
 }
 
-func (s *servers) save(commit string) (plain, structs outcome, err error) {
+func (s *servers) save(commit string) (usual, embeds outcome, err error) {
 	for _, x := range s.two {
 		if x.hgo == nil {
-			return plain, structs, errNotRunning
+			return usual, embeds, errNotRunning
 		}
 	}
 	var out [2]outcome

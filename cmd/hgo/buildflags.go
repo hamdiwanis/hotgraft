@@ -36,6 +36,7 @@ type buildFlags struct {
 	test   bool              // for a test binary
 
 	structs           bool // hgo -struct-fields
+	embeds            bool // hgo -live-embeds
 	debug, debugGiven bool // hgo -debug, or -gcflags with -N; the first was on the command line
 }
 

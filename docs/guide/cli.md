@@ -11,7 +11,8 @@ Builds `PKG` in dev mode, runs it with `ARGS`, and patches it on every save unti
 | Flag | Default | Meaning |
 |---|---|---|
 | `-go CMD` | `go` | Go command to build and patch with. Use it to pick a toolchain, e.g. `-go go1.26.12`. |
-| `-struct-fields` | | Experimental, off by default: patch changed struct fields and tags without a restart, if the program has no value of the old type in use. See [Struct fields](what-patches-live.md#struct-fields). |
+| `-struct-fields` | `true` | Patch changed struct fields and tags without a restart, if the program has no value of the old type in use. See [Struct fields](what-patches-live.md#struct-fields). The program needs [more memory](what-patches-live.md#what-it-costs) for it: `-struct-fields=false` turns it off. |
+| `-live-embeds` | | Put changed `//go:embed` files into the running program instead of restarting it. For programs that read them on each use: what the program made of them before, such as parsed templates, stays. See [Embedded files](projects.md#embedded-files-without-a-restart). |
 | `-debug` | | Build the program and its patches without optimizations, so that a debugger finds every variable, and on Linux show patched functions to Delve ([Debugging](debugging.md)). `-gcflags='all=-N -l'` is the same. |
 | `-poll DURATION` | `20ms` | How often to look for saved files. Must be greater than zero. In a large program hgo looks less often, to use at most 5% of one core. |
 | `-on-patch CMD` | | Shell command to run after each save that is live. See [below](#on-patch). |
@@ -66,7 +67,7 @@ hgo ✗ compile error
 |---|---|
 | `›` | Progress: building the program, or waiting for something. |
 | `●` | The program is running and hgo watches its packages. |
-| `✓` | A save is live: the functions patched and the variables that got an [initial value](what-patches-live.md#new-initial-values), a changed one or that of a new variable whose value is computed, and the time from save to live code. |
+| `✓` | A save is live: the functions patched and the variables that got an [initial value](what-patches-live.md#new-initial-values), a changed one or that of a new variable whose value is computed, the embedded files that are [in the program now](projects.md#embedded-files-without-a-restart), and the time from save to live code. |
 | `·` | Nothing to do: the save changed nothing compiled (a comment, formatting) or left an embedded file as it was, the program exited cleanly, or hgo is waiting for the next save. |
 | `↻` | Restarting, with the reasons under it. |
 | `!` | A warning, or something to know about the last save; hgo carries on. |
@@ -81,7 +82,7 @@ Restart reasons:
 | `signature changed: F, ...` | A function's or method's parameter, result or receiver types changed, and the rest of the line says how something could still call the old version. See [Signatures](what-patches-live.md#signatures). |
 | `signature changed: F` | A constant in the signature changed (the `n` of `[n]int`). |
 | `type changed: T` | A type's layout changed, or fields were reordered. A generic type counts if the program may have an instance of it, also if only a constant changed that is the length of an array in it. |
-| `type changed: T, and ...`, `type changed: T, which ...` | Only with `-struct-fields`: why this change of `T` could not be patched. See [Struct fields](what-patches-live.md#struct-fields). |
+| `type changed: T, and ...`, `type changed: T, which ...` | Why this change of `T` could not be patched. See [Struct fields](what-patches-live.md#struct-fields). |
 | `types declared inside functions got other numbers: T` | A type inside a function was added, moved or removed before these. See [Types inside functions](what-patches-live.md#types-inside-functions). |
 | `constants renumbered: A was 1, which is B now` | A constant of an `iota` block, or of a type like `type Status int`, lost its value to another name, and the program may have stored it. See [Renumbered constants](what-patches-live.md#renumbered-constants). |
 | `global changed type: V` | A package-level variable has another type. |
@@ -106,6 +107,14 @@ Restart reasons:
 | `function became a variable: F`, `variable became a function: V` | A name changed its kind. |
 | `generic function uses its type parameters differently: F` | The new body needs types that running callers don't pass. |
 | `embedded file changed: F`, `embedded file added: F`, `embedded file removed: F` | A file that a package embeds with `//go:embed` is not the one in the program. See [Embedded files](projects.md#embedded-files). |
+| `a function registered with reload.OnEmbedChange returned false` | Or it `panicked`, or `took longer than 10s`. So the program can't go on with the new files. |
+| `embedded file changed, but the program has changed the variable: V` | This and the following only with [`reload.OnEmbedChange` or `-live-embeds`](projects.md#embedded-files-without-a-restart). `V` doesn't have the old files, so hgo doesn't write the new ones over what it has. |
+| `embedded file changed, but F was using the variable all the time: V` | hgo found no moment in which it was safe to change it. |
+| `embedded file got shorter, and ...: V` | A `string` or a `[]byte` got shorter, and some code may go on with the old length: code that has a pointer to it, or that is no longer in the source. |
+| `embedded files changed, and new code has to be initialized before: V` | The save also brings a new global or package with code that runs before the new files are in place. |
+| `embed patterns changed: pkg` | The `//go:embed` lines changed together with a file. |
+| `the program changed files that it embeds while it started: pkg` | hgo doesn't know which contents the program has. |
+| `embedded files change all the time` | Something writes to them faster than hgo can compile. |
 | `assembly changed: pkg` | A `.s` file changed. |
 | `dependency changed: P` | A package outside your module isn't the one the program was built with any more, and the save needs it. |
 | `go.mod changed` | The save imports something that `go.mod` gained since the program was built, or that `-mod=mod` added to it. |
@@ -197,7 +206,8 @@ It also runs **after a restart**, since that makes a save live as well, and what
 | `HOTGRAFT_EVENT` | `patched` or `restarted` |
 | `HOTGRAFT_PID` | The program's process id. |
 | `HOTGRAFT_FUNCS` | The patched functions by full name (`main.render`, `example.com/app/store.(*DB).Get`), one per line. After a restart, those patched since, usually none. Longer than 16 KiB, it is cut and the last line is `...`. |
-| `HOTGRAFT_VARS` | The variables that got an initial value (`main.limits`), likewise. |
+| `HOTGRAFT_VARS` | The variables that got an initial value (`main.limits`) or new [embedded files](projects.md#embedded-files-without-a-restart), likewise. |
+| `HOTGRAFT_FILES` | Those files, as in hgo's messages (`web/index.html`), likewise. |
 
 hgo doesn't wait for the command. If more is saved while it runs, it runs once more when it is done, for all of that together. If it fails, hgo prints a warning (`hgo ! -on-patch: exit status 1`) and carries on. What it prints goes to standard error. When hgo exits, it ends the command and whatever the command left in the background. That happens even if hgo is [killed itself](#stopping-and-exit-codes).
 
@@ -213,7 +223,7 @@ The program shares hgo's terminal, and anything it prints, half a line for examp
 $ hgo run -json ./cmd/server 2>/dev/null
 {"version":1,"time":"2026-12-25T09:30:00.120Z","event":"building","package":"./cmd/server","dir":"/src/app/cmd/server"}
 {"version":1,"time":"2026-12-25T09:30:01.450Z","event":"watching","package":"./cmd/server","dir":"/src/app/cmd/server","pid":4785,"packages":3}
-{"version":1,"time":"2026-12-25T09:30:20.031Z","event":"patched","functions":["example.com/app/store.Name"],"variables":[],"duration_ms":31.204,"kept_closures":[],"startup_only":[]}
+{"version":1,"time":"2026-12-25T09:30:20.031Z","event":"patched","functions":["example.com/app/store.Name"],"variables":[],"files":[],"duration_ms":31.204,"kept_closures":[],"startup_only":[]}
 {"version":1,"time":"2026-12-25T09:30:31.877Z","event":"compile_error","errors":[{"file":"/src/app/store/store.go","line":13,"column":30,"message":"undefined: x2"}],"message":"store/store.go:13:30: undefined: x2"}
 ```
 
@@ -223,7 +233,7 @@ Every event has `version` (1), `time` (UTC) and `event`. The version changes if 
 |---|---|---|
 | `building` | `package`, `dir` | The program is being built, at the start or for a restart. The old one runs meanwhile. `package` is as in the messages, `dir` its folder. |
 | `watching` | `package`, `dir`, `pid`, `packages` | The program runs with process id `pid`, and hgo watches that many packages. |
-| `patched` | `functions`, `variables`, `duration_ms`, `kept_closures`, `startup_only` | A save is live. `functions` has all patched functions by full name (or, if there are none, the types that got other fields or tags), `variables` those that got an initial value, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures), `startup_only` those that [only ran at startup](what-patches-live.md#what-was-made-at-startup), so that nothing calls the new code. |
+| `patched` | `functions`, `variables`, `files`, `duration_ms`, `kept_closures`, `startup_only` | A save is live. `functions` has all patched functions by full name (or, if there are none, the types that got other fields or tags), `variables` those that got an initial value or new embedded files, `files` [those files](projects.md#embedded-files-without-a-restart) as in the messages, `kept_closures` those whose existing closures [keep their old code](what-patches-live.md#closures), `startup_only` those that [only ran at startup](what-patches-live.md#what-was-made-at-startup), so that nothing calls the new code. |
 | `still_running` | `functions` | About 2 seconds after `patched`: these functions [run on with their old code](what-patches-live.md#when-does-new-code-run), such as a loop in `main`. Those in `startup_only` are left out. The new code is used the next time they are called. It comes once for a patch, and not if something was saved meanwhile. |
 | `unchanged` | | A save changed no function and no embedded file. |
 | `compile_error` | `errors`, `message` | A save, or the build, has mistakes: a list of `file` (absolute path), `line`, `column` (in bytes from 1, or 0 if unknown) and `message`. The `message` outside the list is all the text. |
@@ -272,7 +282,7 @@ Runs the tests of `PKG`, or of the package in the current folder, and again afte
 | `-fresh` | Run `go test` itself after each save, with any of its flags and packages: slower, but nothing that an earlier run or the setup left behind can change a result. |
 | `-run`, `-skip`, `-v`, `-json`, `-count`, `-short`, `-failfast`, `-timeout`, `-parallel`, `-cpu`, `-shuffle`, `-fullpath` | As for `go test`. `-timeout` holds for each run. `-json` writes the events of `go test -json`, not those of [`hgo run -json`](#json). |
 | `-args ARGS...` | What follows is for the tests. |
-| `-go`, `-poll`, `-debug`, `-struct-fields` | As for [`hgo run`](#hgo-run). |
+| `-go`, `-poll`, `-debug`, `-struct-fields`, `-live-embeds` | As for [`hgo run`](#hgo-run). |
 | `-tags`, `-ldflags`, `-mod`, ... | The [flags of `go build`](#build-flags), as for `hgo run`, except `-overlay`, which is refused. |
 | `-bench`, `-cpuprofile` and other profiles, `-coverprofile`, `-fuzz`, `-vet`, `-c`, `-list`, `-artifacts` | Refused, with the reason. They work with `-fresh`. |
 

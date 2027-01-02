@@ -3,6 +3,7 @@
 package mmap
 
 import (
+	"runtime"
 	"testing"
 	"unsafe"
 )
@@ -42,5 +43,25 @@ func TestPoolPage(t *testing.T) {
 	}
 	if now, _ := PoolUsage(); now != 10*PoolAlign {
 		t.Errorf("%d bytes in use, want %d", now, 10*PoolAlign)
+	}
+}
+
+// Without free memory within reach, data goes into the pool.
+func TestMapDataPool(t *testing.T) {
+	before, _ := PoolUsage()
+	prot := 3 // PROT_READ|PROT_WRITE
+	if runtime.GOOS == "windows" {
+		prot = 4 // PAGE_READWRITE
+	}
+	b, err := mapData(int(PoolAlign)+1, prot, 0)
+	if err != nil || !inPool(b) || len(b) != int(PoolAlign)+1 {
+		t.Fatalf("%d bytes, in the pool: %v (%v)", len(b), inPool(b), err)
+	}
+	b[0], b[PoolAlign] = 1, 2
+	if now, _ := PoolUsage(); now != before+2*PoolAlign {
+		t.Errorf("%d bytes more in use, want %d", now-before, 2*PoolAlign)
+	}
+	if err := Munmap(b); err != nil {
+		t.Error(err)
 	}
 }

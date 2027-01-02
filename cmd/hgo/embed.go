@@ -19,7 +19,8 @@ import (
 
 // embeds watches the files that the program's packages embed (//go:embed).
 // Their contents are part of the program, which has usually parsed them by
-// now: only a restart shows a change.
+// now: only a restart shows a change, unless the program or the user says
+// otherwise (liveembed.go).
 //
 // There can be thousands, and a patch should not have to wait until hgo has
 // looked at all of them. So each look checks only as many as there is time
@@ -32,7 +33,15 @@ type embeds struct {
 	since time.Time            // when it did
 	moved bool                 // files came or went, not only changed
 	why   []string             // how the files differ from the program's: reasons to restart
+	files []embedName          // those files
+
+	// of has the folder of the package that is tested for that of the external
+	// test package of hgo test, which is made up.
+	of map[string]string
 }
+
+// embedName is a file that the package in dir embeds.
+type embedName struct{ dir, file string }
 
 // embedPkg is a package that embeds files.
 type embedPkg struct {
@@ -42,8 +51,10 @@ type embedPkg struct {
 	seen     covered                  // the files as of the last look, or before the build
 	built    map[string]stamp         // files when they had the contents in the program; missing if unknown
 	sums     func() map[string]uint64 // of those contents
+	summed   map[string]stamp         // what built was for sums
 	left     map[string]bool          // files the patterns cover, but go build leaves out
 	relist   bool                     // files came or went: go list knows whether they count
+	wrote    bool                     // the program changed some while it started: what it has is not known
 }
 
 // covered is where a package's patterns lead: the files, and the folders
@@ -273,7 +284,7 @@ func (e *embeds) begin() {
 	for dir, p := range e.pkgs {
 		p.seen = cover(dir, p.patterns)
 	}
-	e.all, e.why, e.dirty, e.moved = nil, nil, false, false
+	e.all, e.why, e.files, e.dirty, e.moved = nil, nil, nil, false, false
 }
 
 // builtFrom makes what the packages in dirs embed the files to watch, after
@@ -332,10 +343,18 @@ func (e *embeds) expect(patterns map[string][]string, t0 time.Time) {
 // tell later whether a save changed them.
 func (p *embedPkg) remember(dir string) {
 	sums := make(chan map[string]uint64, 1)
-	files := maps.Clone(p.built)
+	files, known, before := maps.Clone(p.built), p.summed, p.sums
+	p.summed = files
 	go func() {
-		out := map[string]uint64{}
+		out, was := map[string]uint64{}, map[string]uint64{}
+		if before != nil {
+			was = before()
+		}
 		for f, st := range files {
+			if sum, ok := was[f]; ok && known[f] == st {
+				out[f] = sum
+				continue
+			}
 			file := filepath.Join(dir, filepath.FromSlash(f))
 			if sum, err := contents(file); err == nil && stampOf(file) == st {
 				out[f] = sum
@@ -435,10 +454,11 @@ func (e *embeds) started() []string {
 	e.scan()
 	var differ []string
 	for dir, p := range e.pkgs {
+		before := len(differ)
 		for f := range p.files {
 			if !p.seen.files[f].there {
 				delete(p.files, f)
-				differ = append(differ, shown(dir, f))
+				differ = append(differ, e.shown(dir, f))
 			}
 		}
 		for f, st := range p.seen.files {
@@ -447,15 +467,16 @@ func (e *embeds) started() []string {
 				p.built[f] = st
 				was, ok := p.sums()[f]
 				if now, err := contents(filepath.Join(dir, filepath.FromSlash(f))); !ok || err != nil || now != was {
-					differ = append(differ, shown(dir, f))
+					differ = append(differ, e.shown(dir, f))
 				}
 			case st.there && !p.files[f] && !p.left[f]:
 				p.files[f], p.built[f] = true, st
-				differ = append(differ, shown(dir, f))
+				differ = append(differ, e.shown(dir, f))
 			}
 		}
+		p.wrote = len(differ) > before
 	}
-	e.why, e.dirty, e.moved = nil, false, false
+	e.why, e.files, e.dirty, e.moved = nil, nil, false, false
 	return sortedOnce(differ)
 }
 
@@ -476,7 +497,7 @@ func (e *embeds) compare() (relist []string, same bool) {
 	if !e.dirty {
 		return nil, false
 	}
-	e.why, e.dirty, e.moved = nil, false, false
+	e.why, e.files, e.dirty, e.moved = nil, nil, false, false
 	for dir, p := range e.pkgs {
 		p.relist = false
 		for f := range p.files {
@@ -556,13 +577,17 @@ func (e *embeds) drop(dir string) {
 // differs adds a reason to restart: file, embedded by the package in dir,
 // changed or was added or removed.
 func (e *embeds) differs(how, dir, file string) {
-	e.why = append(e.why, "embedded file "+how+": "+shown(dir, file))
+	e.why = append(e.why, "embedded file "+how+": "+e.shown(dir, file))
+	e.files = append(e.files, embedName{dir, file})
 }
 
 // shown returns how to name file, embedded by the package in dir: like files in
 // compile errors, relative to the working directory.
-func shown(dir, file string) string {
+func (e *embeds) shown(dir, file string) string {
 	file = filepath.FromSlash(file)
+	if d, ok := e.of[dir]; ok {
+		dir = d
+	}
 	if wd, err := os.Getwd(); err == nil {
 		if rel, err := filepath.Rel(wd, filepath.Join(dir, file)); err == nil && !strings.HasPrefix(rel, "..") {
 			return rel

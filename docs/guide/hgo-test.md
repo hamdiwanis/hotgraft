@@ -57,7 +57,7 @@ The machine had 4 cores and about ten times more to do than it could, so the tim
 | You change a function that only runs before the tests: `TestMain`, `init`, what they call, or what `sync.Once` runs. | **It restarts**: `runs only once: store.seed, for store.TestMain`. |
 | You change the initial value of a variable. | The next run has the new one, also in a table of test cases. If something that runs only once may have used the variable, or a test changed it, hgo restarts. A [computed](what-patches-live.md#computed-values) one also restarts if code in a test could change it, whether that test ran or not. |
 | You add a variable whose initial value is computed (`var re = regexp.MustCompile(...)`). | It gets the value before the next run, while `go test` does that before `TestMain`. If it uses a variable that your code or tests change, or `testing.Short`, or the environment while they set some of it, [hgo restarts](what-patches-live.md#new-globals-with-a-computed-value). |
-| You change the fields of a struct. | It restarts. With the experimental flag [`-struct-fields`](what-patches-live.md#struct-fields) it patches if no value of the old type is left from an earlier run or `TestMain`. |
+| You change the fields of a struct. | It [patches](what-patches-live.md#struct-fields) if no value of the old type is left from an earlier run or `TestMain`, and restarts otherwise. |
 | `TestMain` may have called a function that you change, but as a function value or through an interface. | It is patched, and hgo says that what the function did then stays. |
 | A goroutine that `TestMain` started, such as a server, is in a loop that you change. | The loop runs its old code until the function is called again, as in [`hgo run`](what-patches-live.md#when-does-new-code-run). |
 | You change what `TestMain` does after `m.Run`. | That runs once, with the newest code, when hgo exits or restarts. |
@@ -85,7 +85,7 @@ Tests that pass with `go test -count=2` can run twice in one process, so they ar
 
 ## What starts a run
 
-A save that changes code of the package, its tests or any other package of your module or workspace that they use. A comment doesn't, and neither do files that the tests read, such as those in `testdata`. Files embedded with `//go:embed` restart the test program.
+A save that changes code of the package, its tests or any other package of your module or workspace that they use. A comment doesn't, and neither do files that the tests read, such as those in `testdata`. Files embedded with `//go:embed` restart the test program, unless it runs with [`-live-embeds` or has a function for them](projects.md#embedded-files-without-a-restart).
 
 A save during a run is patched when the run is over. If the run still goes on 5 seconds after the save, because of an endless loop for example, hgo ends it and starts anew.
 

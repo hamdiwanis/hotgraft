@@ -9,7 +9,7 @@
 
 CI tests each of these versions on each platform. With another version of Go, building your program stops with [`hotgraft_supports_go1_X_to_go1_Y_only`](../guide/troubleshooting.md#hotgraft-supports-go1-x-to-go1-y-only): a new Go release needs a new release of hotgraft.
 
-hgo itself can be built with any of these versions: the one that is right for your program is the Go command it runs, `go` in your `PATH` or [`-go`](../guide/cli.md).
+hgo itself can be built with any of these versions: the one that is right for your program is the Go command it runs, `go` in your `PATH` or [`-go`](../guide/cli.md). Only to patch [changed struct fields](../guide/what-patches-live.md#struct-fields), hgo has to read what the compiler wrote about types, and for that it must not be built with an older version than the program. It restarts the program otherwise, and says so: install hgo again after a Go update (1.26 to 1.27).
 
 There is no fixed period for which a version of Go, a platform or a release of hotgraft is supported. Fixes, also for [security problems](security.md), go into the latest release; older ones don't get them.
 

@@ -43,6 +43,7 @@ func TestSignatures(t *testing.T) {
 // get to the old function.
 func TestSignatureRestarts(t *testing.T) {
 	const f1, f2 = "func f(n int) int { return n }\n", "func f(n int, s string) int { return n + len(s) }\n"
+	const call = "var r any = new(res)\nfunc call(name string) reflect.Value { return reflect.ValueOf(r).MethodByName(name) }\nfunc init() { _ = call(os.Args[0]) }\n"
 	for _, tc := range []struct {
 		name          string
 		imports       string
@@ -71,10 +72,10 @@ func TestSignatureRestarts(t *testing.T) {
 			[2]string{"closes(new(res))", "type res struct{ n int }\nfunc (r *res) Close() {}\nfunc closes(x any) bool { _, ok := x.(io.Closer); return ok }\n"},
 			[2]string{"closes(new(res))", "type res struct{ n int }\nfunc (r *res) Close() error { return nil }\nfunc closes(x any) bool { _, ok := x.(io.Closer); return ok }\n"},
 			"true", "signature changed: main.(*res).Close, which is a method of io.Closer"},
-		{"template", "\t\"strings\"\n\t\"text/template\"",
-			[2]string{"show()", "type res struct{ n int }\nfunc (r *res) Name() string { return \"a\" }\n" + show("{{.Name}}")},
-			[2]string{"show()", "type res struct{ n int }\nfunc (r *res) Name(s string) string { return s }\n" + show("{{.Name `b`}}")},
-			"b", "signature changed: main.(*res).Name, and text/template looks up methods by name"},
+		{"lookup by name", "\t\"reflect\"",
+			[2]string{"1", "type res struct{ n int }\nfunc (r *res) Name() string { return \"a\" }\n" + call},
+			[2]string{"call(\"Name\").Type()", "type res struct{ n int }\nfunc (r *res) Name(s string) string { return s }\n" + call},
+			"func(string) string", "signature changed: main.(*res).Name, and main looks up methods by name"},
 		{"variable", "",
 			[2]string{"v", f1 + "var v = f(1)\n"},
 			[2]string{"v", f2 + "var v = f(1, \"abc\")\n"},
@@ -95,10 +96,6 @@ func TestSignatureRestarts(t *testing.T) {
 			}
 		})
 	}
-}
-
-func show(text string) string {
-	return "func show() string {\n\tvar sb strings.Builder\n\t_ = template.Must(template.New(\"\").Parse(\"" + text + "\")).Execute(&sb, new(res))\n\treturn sb.String()\n}\n"
 }
 
 // TestSignatureBusy changes a signature back and forth while requests run the

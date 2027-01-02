@@ -28,6 +28,7 @@ type change struct {
 	pid       int      // the program's process id
 	funcs     []string // patched since the restart, if there was one
 	vars      []string // set since then
+	files     []string // embedded, put into the program since then
 }
 
 func newHook(command string) *hook { return &hook{command: command, done: make(chan error, 1)} }
@@ -50,7 +51,8 @@ func (h *hook) live(c change) {
 		return
 	}
 	if h.next != nil && !c.restarted {
-		c.restarted, c.funcs, c.vars = h.next.restarted, slices.Concat(h.next.funcs, c.funcs), slices.Concat(h.next.vars, c.vars)
+		c.restarted, c.funcs = h.next.restarted, slices.Concat(h.next.funcs, c.funcs)
+		c.vars, c.files = slices.Concat(h.next.vars, c.vars), slices.Concat(h.next.files, c.files)
 	}
 	h.next = &c
 	if d := time.Since(h.started); d > 5*time.Second && !h.warned {
@@ -118,6 +120,7 @@ func (c change) env() []string {
 		"HOTGRAFT_PID=" + strconv.Itoa(c.pid),
 		"HOTGRAFT_FUNCS=" + joinNames(fullNames(c.funcs), 16<<10),
 		"HOTGRAFT_VARS=" + joinNames(fullNames(c.vars), 16<<10),
+		"HOTGRAFT_FILES=" + joinNames(sortedOnce(c.files), 16<<10),
 	}
 }
 

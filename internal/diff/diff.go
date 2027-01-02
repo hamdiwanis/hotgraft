@@ -38,6 +38,10 @@ type Object struct {
 	Remains  Remains   // for the old object: what code older than it calls
 	Replaced *Replaced // for the new one: what Replace returned, if signatures changed
 	Structs  *Relayout // for the new one: how struct types change, if they may; nil otherwise
+	// Embeds are, for the new one, the variables that have the same //go:embed
+	// lines in both (Embedding). If SetEmbeds is set, their files may change (Result.Embeds).
+	Embeds    map[string]bool
+	SetEmbeds bool
 }
 
 func (o Object) leaks() Leaks {
@@ -135,6 +139,10 @@ type Result struct {
 	Warnings []string // changes hotgraft cannot apply (types, globals)
 	Values   []Value  // variables whose initial value changed: set these
 	InInit   []string // those among them that PKG.init uses, or sets in part
+	// Embeds are the variables whose embedded files changed, if Object.SetEmbeds is
+	// set. Otherwise there are warnings about them, which EmbedWarnings has.
+	Embeds        []EmbedVar
+	EmbedWarnings []string
 	// NewVars are the new variables that the package's init sets, and NotLaid
 	// those with another initial value that is or was computed, as far as they
 	// are not in InInit. Each has a warning. If OnlyInit is set, there are no
@@ -206,6 +214,11 @@ type Result struct {
 
 // Nothing reports whether there is nothing to patch.
 func (r *Result) Nothing() bool {
+	return r.NoCode() && len(r.Embeds) == 0
+}
+
+// NoCode is Nothing, but embedded files can have changed.
+func (r *Result) NoCode() bool {
 	return len(r.Changed)+len(r.Wrappers)+len(r.Closures)+len(r.Values)+len(r.Layouts) == 0
 }
 
@@ -432,6 +445,15 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			}
 			continue
 		}
+		if of := newObj.embedded(name, prefix); of != "" && newObj.SetEmbeds && old.Kind == now.Kind && old.Content != now.Content && (name != of || sameLayout(old.Layout, now.Layout)) {
+			if slices.ContainsFunc(res.Embeds, func(v EmbedVar) bool { return v.Name == of }) {
+				continue
+			}
+			if v, ok := embedChange(oldSyms, newSyms, of); ok {
+				res.Embeds = append(res.Embeds, v)
+				continue
+			}
+		}
 		switch {
 		case old.Kind == now.Kind && old.Content == now.Content && sameLayout(old.Layout, now.Layout):
 		case now.Kind == "dict":
@@ -447,7 +469,8 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 		case !sameLayout(old.Layout, now.Layout):
 			res.Warnings = append(res.Warnings, "global changed type (not supported): "+name)
 		default:
-			if v, ok := valueChange(oldHash, newHash, name); ok {
+			file := newObj.embedded(name, prefix) != "" // the program hears of it, or restarts
+			if v, ok := valueChange(oldHash, newHash, name); ok && !file {
 				res.Values = append(res.Values, v)
 				if computed(oldSyms, prefix, name) || computed(newSyms, prefix, name) {
 					res.InInit = append(res.InInit, name)
@@ -456,16 +479,17 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 			}
 			// The running program holds the variable's current value; a new
 			// initial value only takes effect from a fresh start.
-			res.Warnings = append(res.Warnings, "initial value changed (it only applies at startup): "+name)
+			why := "initial value changed (it only applies at startup): " + name
+			res.Warnings = append(res.Warnings, why)
+			if file {
+				res.EmbedWarnings = append(res.EmbedWarnings, why)
+			}
 			res.NotLaid = append(res.NotLaid, name)
 		}
 	}
 	slices.Sort(res.Warnings)
 	res.Warnings = slices.Compact(res.Warnings)
 	res.pairs = pairs
-	if newObj.Structs != nil {
-		res.structs(newObj.Structs)
-	}
 	res.replaced = res.replaces()
 	res.Remains = res.remains(oldObj.Remains, replaced)
 	slices.Sort(res.InInit)
@@ -473,7 +497,11 @@ func Objects(oldObj, newObj Object, pkgPath string) (*Result, error) {
 	slices.Sort(res.NotLaid)
 	slices.Sort(res.OtherNew)
 	res.OnlyInit = len(res.Warnings) > 0 && len(res.Warnings) == len(res.NewVars)+len(res.NotLaid)+ofVars
+	if newObj.Structs != nil {
+		res.structs(newObj.Structs)
+	}
 	slices.SortFunc(res.Values, func(a, b Value) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(res.Embeds, func(a, b EmbedVar) int { return strings.Compare(a.Name, b.Name) })
 	return res, nil
 }
 

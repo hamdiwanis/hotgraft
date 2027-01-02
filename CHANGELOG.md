@@ -4,9 +4,23 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 
 ## Unreleased
 
+### Added
+- Files embedded with `//go:embed` can change in the running program, if it says that it can take them: `reload.OnEmbedChange` registers a function that makes again what the program made of them, such as parsed templates. Without one, such a save restarts the program, as before. `-live-embeds` does it for a program that serves its files as they are, without a change to its code. [More](https://hamdiwanis.github.io/hotgraft/guide/projects#embedded-files-without-a-restart)
+- The `patched` event of `-json` has the embedded files in `files`, and the `-on-patch` command gets them in `HOTGRAFT_FILES`.
+
 ### Changed
+- `-struct-fields` is no longer experimental, and on by default: changed struct fields and tags patch live if the program has no value of the old type in use, and restart with the reason otherwise. In the history of 12 open-source programs, that saves one restart in ten under `hgo run` and one in seven under `hgo test`. The program needs more memory for it under `hgo`, up to twice as much. `-struct-fields=false` turns it off. [Struct fields](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#struct-fields)
+- An exported method that is new, removed or has another signature patches live in a program that looks methods up by name only in templates (`text/template`, `html/template`), and a template can use it right away. It restarted the program, with `... and text/template looks up methods by name`. Programs in which other code looks for methods, such as GORM, `net/rpc` or testify's suites, still restart. [More](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#methods-for-templates)
+- A save that changes the fields of a type and also adds an error (`var ErrFull = errors.New("full")`), another variable with a computed value, or a package that has one, is patched. It restarted the program with `new code has to be initialized before`. It still does if the code that computes the value could have to do with the type.
+- If changed struct fields restart the program because hgo was built with an older Go than the program, as after an update from Go 1.26 to 1.27, hgo says that it has to be installed again.
 - A changed initial value that has to be computed no longer restarts the program if it only is a value: a regular expression, a template, a row in a map literal, an error, a table that a few calls build. hgo computes it again, with those that are computed from it, and sets it with the patch. It restarts, and says why, if code may have changed or copied the old value, if startup used it, or if computing it did more than that. Before it sets the new value, it looks through the program's memory for anything that still has the old one. [Computed values](https://hamdiwanis.github.io/hotgraft/guide/what-patches-live#computed-values)
 - Removing a global with such a value, and moving one to another line or file, no longer restarts the program either.
+
+### Fixed
+- A new exported method was not seen by code that goes through the methods of a type with `reflect.Type.Methods` or `reflect.Value.Methods` (Go 1.26), or that looks methods up by name in a generic function. The program restarts now.
+- With `-struct-fields`, a save that changed a tag and also added a variable or a package whose first value depends on it (`var page, _ = json.Marshal(user)`) was patched, and the new value had the old tag. The program restarts now.
+- With `-struct-fields`, a cache of the program that has a nil pointer of a changed type as its key (`cache[(*User)(nil)]`) was not noticed, and kept what it knew about the old fields. The program restarts now, or empties the cache itself with `reload.BeforeTypeChange`.
+- With `-struct-fields` on a Mac with an Intel processor, a program with large variables (160 MiB, for example) or a large heap could restart instead of being patched, with `no free memory within 1536 MiB of the program's code`.
 
 ## v0.8.1 — 2027-01-01
 

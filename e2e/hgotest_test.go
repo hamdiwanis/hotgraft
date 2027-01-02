@@ -108,9 +108,8 @@ func (s *testSession) activity() string {
 
 const resultLine = "^(ok  |FAIL)\t"
 
-// run saves files, waits for the result of the run after that, and checks that
-// it passed or not, and that each of wants is in the output.
-func (s *testSession) run(name string, files map[string]string, pass bool, wants ...string) string {
+// save saves files, and deletes those without contents.
+func (s *testSession) save(files map[string]string) {
 	s.t.Helper()
 	var gone, order []string
 	paths := map[string]string{}
@@ -131,6 +130,13 @@ func (s *testSession) run(name string, files map[string]string, pass bool, wants
 			s.t.Fatal(err)
 		}
 	}
+}
+
+// run saves files, waits for the result of the run after that, and checks that
+// it passed or not, and that each of wants is in the output.
+func (s *testSession) run(name string, files map[string]string, pass bool, wants ...string) string {
+	s.t.Helper()
+	s.save(files)
 	out := s.until(resultLine)
 	if got := strings.Contains(out, "\nok  \t") || strings.HasPrefix(out, "ok  \t"); got != pass {
 		s.t.Fatalf("%s: passed %v, want %v:\n%s", name, got, pass, out)
@@ -540,7 +546,7 @@ func BenchmarkD(b *testing.B) {}
 				t.Helper()
 				want := ""
 				if save != nil {
-					writeFiles(t, s.dir, save) // for go test too
+					s.save(save) // for go test too
 				}
 				want = real()
 				if jsonMode {
@@ -606,6 +612,19 @@ func TestHgoTestEmbed(t *testing.T) {
 	s.run("a test", map[string]string{"out_test.go": file("app_test", "Out2")}, true, "patched", "In 1 one <nil>", "Out2 1 one <nil>")
 	s.run("a file", map[string]string{"testdata/a.txt": "two"}, true, "embedded file changed", "In 1 two <nil>", "Out2 1 two <nil>")
 	s.run("a new file", map[string]string{"testdata/b.txt": "b"}, true, "embedded file added", "In 2 two <nil>", "Out2 2 two <nil>")
+}
+
+// TestHgoTestEmbedLive is TestHgoTestEmbed with -live-embeds: the next run of the
+// tests has the new files, in the same process.
+func TestHgoTestEmbedLive(t *testing.T) {
+	file := func(pkg, name string) string {
+		return "package " + pkg + "\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed testdata/*.txt\nvar files embed.FS\n\nvar runs int\n\nfunc Test" + name + "(t *testing.T) {\n\truns++\n\tents, _ := files.ReadDir(\"testdata\")\n\tdata, err := files.ReadFile(\"testdata/a.txt\")\n\tt.Log(\"" + name + "\", len(ents), string(data), err, runs)\n}\n"
+	}
+	s := startTests(t, map[string]string{"in_test.go": file("app", "In"), "out_test.go": file("app_test", "Out"), "testdata/a.txt": "one"}, "-v", "-live-embeds")
+	s.run("first run", nil, true, "In 1 one <nil> 1", "Out 1 one <nil> 1")
+	s.run("a file", map[string]string{"testdata/a.txt": "two"}, true, "patched "+filepath.FromSlash("testdata/a.txt"), "In 1 two <nil>", "Out 1 two <nil>")
+	s.run("a new file", map[string]string{"testdata/b.txt": "b"}, true, "patched "+filepath.FromSlash("testdata/b.txt"), "In 2 two <nil>", "Out 2 two <nil>")
+	s.run("and a test", map[string]string{"testdata/a.txt": "three", "out_test.go": file("app_test", "Out2")}, true, "patched", "In 2 three <nil>", "Out2 2 three <nil>")
 }
 
 // TestHgoTestModules has the ways in which hgo adds its agent to a module, and
@@ -827,7 +846,7 @@ func TestHgoTestFresh(t *testing.T) {
 	s.run("first run", nil, true, "b1 one", "coverage:")
 	save := func(files map[string]string, pass bool, wants ...string) {
 		t.Helper()
-		writeFiles(t, s.dir, files)
+		s.save(files)
 		first := s.until(resultLine)
 		out := first + s.until(resultLine)
 		if got := !strings.Contains(out, "FAIL\t"); got != pass {
@@ -848,7 +867,7 @@ func TestHgoTestFresh(t *testing.T) {
 	hangs := filepath.Join(t.TempDir(), "hangs")
 	stuck := file("a", "_ = os.WriteFile(`"+hangs+"`, nil, 0o600); select {}", "one")
 	stuck["a/a_test.go"] = strings.Replace(stuck["a/a_test.go"], "\"testing\"", "\"os\"\n\t\"testing\"", 1)
-	writeFiles(t, s.dir, stuck)
+	s.save(stuck)
 	for end := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
 		if _, err := os.Stat(hangs); err == nil {
 			break

@@ -326,6 +326,37 @@ func (linker *Linker) HostUses(pkgs, made []string) []string {
 	return out
 }
 
+// InitUses returns the names of all symbols that the init of the packages pkgs
+// and the functions funcs refer to, directly or in the code that the linker has
+// for it. host are those of the host among them, of which it has none.
+func (linker *Linker) InitUses(pkgs, funcs []string) (all []string, host map[string]bool) {
+	host = map[string]bool{}
+	seen := map[string]bool{}
+	var visit func(name string)
+	visit = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		all = append(all, name)
+		sym := linker.SymMap[name]
+		if sym == nil || sym.Offset == constants.InvalidOffset {
+			host[name] = true
+			return
+		}
+		for _, r := range sym.Reloc {
+			visit(r.SymName)
+		}
+	}
+	for _, pkg := range pkgs {
+		visit(getInitFuncName(pkg))
+	}
+	for _, f := range funcs {
+		visit(f)
+	}
+	return all, host
+}
+
 // ReadObjSymbols is a hotgraft addition. It reads one compiled package object
 // and returns its symbols with relocation targets resolved to names, for
 // comparing two compilations of the same package. What that has no use for is

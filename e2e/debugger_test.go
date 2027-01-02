@@ -196,7 +196,7 @@ func TestDebugger(t *testing.T) {
 	save := func(old, new string) {
 		t.Helper()
 		src = strings.Replace(src, old, new, 1)
-		writeFiles(t, dir, map[string]string{"main.go": src})
+		writeAtomic(t, filepath.Join(dir, "main.go"), src)
 	}
 
 	// A breakpoint where the jump goes: refused, until it is cleared.

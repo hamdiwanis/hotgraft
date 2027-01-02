@@ -59,19 +59,7 @@ func checkValues(e edit, values []diff.Value, all []edit, sessions []*session, o
 	if err != nil {
 		return err
 	}
-	pointers, behind := diff.Pointers{}, map[string]bool{}
-	for _, s := range sessions {
-		maps.Copy(behind, s.behind)
-		if s == c.s || s.imported[c.s.importPath] {
-			pointers.Merge(s.pointers)
-		}
-	}
-	for _, e := range all {
-		pointers.Merge(e.c.pointers)
-		for _, v := range e.d.Behind {
-			behind[v] = true
-		}
-	}
+	pointers, behind := pointersTo(c.s, all, sessions)
 	for _, v := range values {
 		if by, ok := startup.Uses(v); ok {
 			why = append(why, "initial value changed, and "+startupCode(by)+" may have used the old one: "+shortName(v.Name))
@@ -95,6 +83,26 @@ func objectOf(s *session, all []edit) (object string, ok bool) {
 		return all[i].c.res.Object, true
 	}
 	return s.base, !s.cgo && !s.added && s.base != ""
+}
+
+// pointersTo returns the pointers in code that can have one to a variable of s,
+// and the variables that code uses which is no longer in the source. all and
+// sessions are as for checkValues.
+func pointersTo(s *session, all []edit, sessions []*session) (diff.Pointers, map[string]bool) {
+	pointers, behind := diff.Pointers{}, map[string]bool{}
+	for _, t := range sessions {
+		maps.Copy(behind, t.behind)
+		if t == s || t.imported[s.importPath] {
+			pointers.Merge(t.pointers)
+		}
+	}
+	for _, e := range all {
+		pointers.Merge(e.c.pointers)
+		for _, v := range e.d.Behind {
+			behind[v] = true
+		}
+	}
+	return pointers, behind
 }
 
 // importing returns s and the sessions of the packages that import it, directly
