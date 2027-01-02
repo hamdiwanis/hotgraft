@@ -41,7 +41,8 @@ import (
 // it or of a part of it, so a goroutine goes on with what that was. "[:]x": code
 // slices x, or a part of it, which makes a pointer if that is an array. "$x": code
 // copies x, or a part of it, to where it may be when the function is over
-// (outlives.go). What methods do with a receiver is there too (addReceiver).
+// (outlives.go). "$2 x": that, or code may write to it by way of a variable of a
+// function, for an element of an element of x; 0 is x itself. What methods do with a receiver is there too (addReceiver).
 type Pointers map[string]bool
 
 // PointersIn finds the Pointers in Go files.
@@ -69,9 +70,12 @@ func PointersIn(files []string) (Pointers, error) {
 				if more := copies(path, how); more != "" {
 					p[more+id.Name] = false
 				}
-				if scope.outlives(id) {
-					p["$"+id.Name] = false
-				}
+				scope.follow(id, func(g going) {
+					if !g.writes {
+						p["$"+id.Name] = false
+					}
+					p[levelKey(g.level)+id.Name] = false
+				})
 			}
 			switch n := n.(type) {
 			case *ast.UnaryExpr:

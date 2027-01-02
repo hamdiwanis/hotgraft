@@ -12,6 +12,7 @@ import (
 	"maps"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
@@ -115,6 +116,9 @@ type place struct {
 	// just for that. Who has the map or the slice has it under a name that counts
 	// as a copy.
 	shared bool
+	// level is 1 for an element of what has the name, 2 for one of that, as in
+	// going.
+	level int
 }
 
 type seen struct {
@@ -237,10 +241,9 @@ func (s *steady) part(at place, t types.Type) string {
 	at.shared = at.shared || shared
 	has := s.has("@", name)
 	if at.elem {
-		// Of an element, there is only telling that code copies something.
-		has = s.has("~", name)
+		has = s.handed(at)
 	}
-	in := place{name: name, elem: true, shared: at.shared}
+	in := place{name: name, elem: true, shared: at.shared, level: min(at.level+1, levels)}
 
 	switch u := u.(type) {
 	case *types.Basic:
@@ -267,7 +270,7 @@ func (s *steady) part(at place, t types.Type) string {
 		if at.elem && !s.reads && slices.ContainsFunc(methodsOf(t), func(f *types.Func) bool { return s.uses.has("!"+f.Name()) && s.leaves(f) }) {
 			return copied
 		}
-		return s.fields(place{name: name, elem: at.elem, shared: true}, u.Elem())
+		return s.fields(place{name: name, elem: at.elem, shared: true, level: at.level}, u.Elem())
 	case *types.Map:
 		if has {
 			return copied
@@ -304,6 +307,19 @@ func (s *steady) part(at place, t types.Type) string {
 	}
 	return ""
 }
+
+// handed reports whether code may keep the element at a place or change what it
+// leads to, under another name.
+func (s *steady) handed(at place) bool {
+	for l := range at.level + 1 {
+		if s.has(levelKey(l), at.name) {
+			return true
+		}
+	}
+	return false
+}
+
+func levelKey(level int) string { return "$" + strconv.Itoa(level) + " " }
 
 // refers reports whether a copy of a value of type u leads to the same memory.
 func refers(u types.Type) bool {
