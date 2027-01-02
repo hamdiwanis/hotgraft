@@ -183,4 +183,12 @@ func ModuleData() [][2]uintptr { return link.ModuleData() }
 
 func ModulePointers() [][3]uintptr { return link.ModulePointers() }
 
+func Variables(mods []*CodeModule) [][2]uintptr {
+	var ms []*link.CodeModule
+	for _, m := range mods {
+		ms = append(ms, (*link.CodeModule)(m))
+	}
+	return link.Variables(ms)
+}
+
 func TypeLists(symPtr map[string]uintptr) [][2]uintptr { return link.TypeLists(symPtr) }

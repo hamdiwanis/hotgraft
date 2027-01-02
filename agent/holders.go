@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -25,22 +27,31 @@ import (
 
 // olds are the old values that are about to go.
 type olds struct {
-	names   []string // of their variables
+	first   string       // the variable whose Holds looks for holders
+	names   []string     // of the variables, without those that only are text or numbers
+	copies  [][2]uintptr // where the new values are
+	all     []string     // the variables of these
 	roots   []heap.Root
 	holders *heap.Holders
 }
 
 // add adds a variable. typ is the symbol of its type.
-func (o *olds) add(v *trampoline.Value, typ string, mod *goloader.CodeModule) {
-	t := heap.Type(typeNamed(typ, mod))
+func (o *olds) add(v *trampoline.Value, a proto.Again, mod *goloader.CodeModule) {
+	if o.first == "" {
+		o.first = v.Name
+		v.Holds = func() bool { return o.holders.Gone() }
+	}
+	p := mod.Values[a.Name]
+	o.copies, o.all = append(o.copies, [2]uintptr{p, p + uintptr(a.Size)}), append(o.all, a.Name)
+	if a.Error {
+		return // the object stays
+	}
+	t := heap.Type(typeNamed(a.Type, mod))
 	if heap.Plain(t) {
 		return
 	}
 	o.names = append(o.names, v.Name)
 	o.roots = append(o.roots, heap.Root{Addr: v.Addr, Size: v.Size, Type: t})
-	if len(o.roots) == 1 {
-		v.Holds = func() bool { return o.holders.Gone() }
-	}
 }
 
 // typeNamed returns the address of a type's descriptor, 0 if there is none.
@@ -53,7 +64,7 @@ func typeNamed(name string, mod *goloader.CodeModule) uintptr {
 
 // prepare gets ready for the search.
 func (o *olds) prepare() (err error) {
-	if len(o.roots) == 0 {
+	if o.first == "" {
 		return nil
 	}
 	var named []uintptr
@@ -64,12 +75,22 @@ func (o *olds) prepare() (err error) {
 			}
 		}
 	}
-	if o.holders, err = heap.NewHolders(o.roots, goloader.ModulePointers(), append(slices.Clone(copies), trampoline.Setting()), named); err != nil {
-		return fmt.Errorf("initial value changed, and there is no telling what has the old one: %s: %w", o.names[0], err)
+	if o.holders, err = heap.NewHolders(o.roots, image(named), append(slices.Clone(copies), trampoline.Setting()), o.copies); err != nil {
+		return fmt.Errorf("initial value changed, and there is no telling what has the old one: %s: %w", o.first, err)
 	}
 	o.holders.Own(hostSyms)
 	o.holders.Own(shared)
+	for _, m := range modules {
+		o.holders.OwnBlock(unsafe.Pointer(m)) // it has the address of its memory, where a copy can be the first
+	}
 	return nil
+}
+
+// image describes the memory of the program. named are the addresses of its
+// variables.
+func image(named []uintptr) heap.Image {
+	n := hostSyms["runtime.staticuint64s"]
+	return heap.Image{Pointers: goloader.ModulePointers(), Variables: goloader.Variables(modules), Named: named, Numbers: [2]uintptr{n, n + 256*8}}
 }
 
 // partOf reports whether the symbol name can be a part of one of the values. The
@@ -87,7 +108,7 @@ func (o *olds) partOf(name string) bool {
 // redirect calls write, which is trampoline.RedirectAllLeft, until nobody has
 // one of the values.
 func (o *olds) redirect(write func() ([]*trampoline.Patch, error)) ([]*trampoline.Patch, error) {
-	if len(o.roots) == 0 {
+	if o.first == "" {
 		return write()
 	}
 	t0 := time.Now()
@@ -97,10 +118,10 @@ func (o *olds) redirect(write func() ([]*trampoline.Patch, error)) ([]*trampolin
 		runtime.GC()
 		ps, err := write()
 		ve := (*trampoline.ValueError)(nil)
-		if !errors.As(err, &ve) || ve.Name != o.names[0] || ve.Func != "" {
+		if !errors.As(err, &ve) || ve.Name != o.first || ve.Func != "" {
 			return ps, err
 		}
-		if o.holders.Grow() {
+		if o.holders.Grow() || o.leave() {
 			continue
 		}
 		if i >= layoutTries || time.Since(t0) > layoutLimit {
@@ -108,6 +129,39 @@ func (o *olds) redirect(write func() ([]*trampoline.Patch, error)) ([]*trampolin
 		}
 		time.Sleep(time.Duration(i) * 5 * time.Millisecond)
 	}
+}
+
+// leave reports whether the last search found an error variable of the standard
+// library, such as html/template.escapeOK, which each template that has run
+// points to. The error belongs to the library, and the next search leaves it.
+func (o *olds) leave() bool {
+	h := o.holders
+	if h.Found.Where != heap.Variable || h.Copied {
+		return false
+	}
+	at := h.Found.At - 8 // the error is a pointer to its type and one to its value
+	name := variableAt(at)
+	if hostSyms[name] != at || !standard(name) {
+		return false
+	}
+	if e := **(**error)(unsafe.Pointer(&at)); !slices.Contains(errorTypes, reflect.TypeOf(e)) || reflect.ValueOf(e).Pointer() != h.Found.To {
+		return false
+	}
+	h.Leave(h.Found.To)
+	return true
+}
+
+// standard reports whether the symbol name belongs to the standard library,
+// false if there is no telling.
+func standard(name string) bool {
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Path == "" || strings.HasPrefix(name, "main.") || strings.HasPrefix(name, "command-line-arguments.") {
+		return false
+	}
+	return !slices.ContainsFunc(append(info.Deps, &info.Main), func(m *debug.Module) bool {
+		rest, ok := strings.CutPrefix(name, m.Path)
+		return ok && (rest[0] == '.' || rest[0] == '/')
+	})
 }
 
 // oldError is a reason for a restart.
@@ -118,6 +172,10 @@ func (e *oldError) Error() string { return e.msg }
 // why says what the last search found.
 func (o *olds) why() error {
 	h, name := o.holders, strings.Join(o.names, ", ")
+	if h.Copied {
+		i := slices.IndexFunc(o.copies, func(c [2]uintptr) bool { return c[0] <= h.Found.To && h.Found.To < c[1] })
+		return &oldError{"initial value changed, and something that was computed with it has a pointer to the variable itself: " + o.all[i]}
+	}
 	who := "a value on the heap"
 	switch {
 	case h.Full:

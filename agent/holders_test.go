@@ -93,18 +93,23 @@ func newConf(name string) *conf {
 	}
 }
 
-// image returns what the agent passes to NewHolders.
-func image(t *testing.T) (data [][3]uintptr, named []uintptr) {
+type limits struct{ max, burst int }
+
+var theLimits = []*limits{{5, 1}, {}} // the compiler puts these where the collector never looks
+
+// hostImage returns what the agent passes to NewHolders.
+func hostImage(t *testing.T) heap.Image {
 	t.Helper()
 	if err := readHostSyms(); err != nil {
 		t.Fatal(err)
 	}
+	var named []uintptr
 	for name, p := range hostSyms {
 		if !strings.Contains(name, "..stmp_") {
 			named = append(named, p)
 		}
 	}
-	return goloader.ModulePointers(), named
+	return image(named)
 }
 
 func holdersOf(t *testing.T, typed bool, vars ...any) *heap.Holders {
@@ -118,8 +123,7 @@ func holdersOf(t *testing.T, typed bool, vars ...any) *heap.Holders {
 		}
 		roots = append(roots, r)
 	}
-	data, named := image(t)
-	h, err := heap.NewHolders(roots, data, nil, named)
+	h, err := heap.NewHolders(roots, hostImage(t), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +167,7 @@ func TestHolders(t *testing.T) {
 	}
 	for name, v := range map[string]any{
 		"pointer": &theConf, "struct": &theValue, "functions": &theFuncs, "regexp": &theRegexp, "map": &theMap, "template": &thePage,
-		"number": &theNumber, "text": &theText, "image": &theLoop, "images": &theLoops, "large map": &theLarge,
+		"number": &theNumber, "text": &theText, "image": &theLoop, "images": &theLoops, "numbers of an image": &theLimits, "large map": &theLarge,
 	} {
 		reset()
 		// What has been used is no different.
@@ -198,6 +202,7 @@ func TestHolders(t *testing.T) {
 		{"small", &theNumber, func() any { someNumber = theNumber; return nil }},
 		{"image", &theLoop, func() any { someWorker = theLoop; return nil }},
 		{"part of an image", &theLoops, func() any { someList = theLoops[0].tags; return nil }},
+		{"numbers of an image", &theLimits, func() any { return &[]*limits{theLimits[0]} }},
 		{"timer", &theConf, func() any { c := theConf; return time.AfterFunc(time.Hour, func() { said = c.name }) }},
 	} {
 		reset()
@@ -366,7 +371,7 @@ func BenchmarkHolders(b *testing.B) {
 		many[i] = &account{i, user{fmt.Sprint(i), i}}
 	}
 	theConf = newConf("name")
-	h, err := heap.NewHolders([]heap.Root{{Addr: uintptr(unsafe.Pointer(&theConf)), Size: 8, Type: heap.TypeOf(reflect.TypeOf(theConf))}}, goloader.ModulePointers(), nil, nil)
+	h, err := heap.NewHolders([]heap.Root{{Addr: uintptr(unsafe.Pointer(&theConf)), Size: 8, Type: heap.TypeOf(reflect.TypeOf(theConf))}}, image(nil), nil, nil)
 	if err != nil {
 		b.Fatal(err)
 	}

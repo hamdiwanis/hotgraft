@@ -1,6 +1,7 @@
 package heap
 
 import (
+	"cmp"
 	"reflect"
 	"runtime"
 	"slices"
@@ -30,13 +31,26 @@ import (
 // Strings don't count, nor what they point to: nobody can change one, and code
 // has a copy of a number likewise. What another variable of the program has
 // besides the value is found like the rest.
+//
+// The new values are in copies of the variables until then. What points to one
+// of these would not point to the variable, so that is found too.
 type Holders struct {
-	roots []Root
-	data  [][3]uintptr // the program's variables with pointers and the bitmap of these, sorted
-	skip  [][2]uintptr // parts of it that don't count
-	named []uintptr    // the addresses of those that have a name, sorted
-	own   []uintptr    // blocks that only have addresses, see Own
+	roots  []Root
+	image  Image
+	skip   [][2]uintptr // parts of it that don't count
+	copies [][2]uintptr
+	own    []uintptr // blocks that only have addresses, see Own
+	leave  []uintptr // blocks that don't belong to the value, see Leave
 	*tables
+}
+
+// Image is the memory of the program that is not on the heap, and that of loaded
+// modules.
+type Image struct {
+	Pointers  [][3]uintptr // the parts with variables that have pointers, each with the address of a bitmap that tells which words are some
+	Variables [][2]uintptr // the parts with all variables
+	Named     []uintptr    // the addresses of all variables
+	Numbers   [2]uintptr   // runtime.staticuint64s, where interfaces point to that have a small number
 }
 
 // Root is a variable.
@@ -52,17 +66,18 @@ type tables struct {
 	walks   []walk    // the same of what was followed
 	queue   []walk
 	nblocks int
-	nimage  int
+	nparts  int
 	ncodes  int
 	lo, hi  uintptr // of what was noted
 	filter  [1 << 13]uint64
-	image   [1 << 10][2]uintptr
-	codes   [1 << 8]uintptr // of functions in the value that have captured something
+	parts   [1 << 10][2]uintptr // of the value, in the image
+	codes   [1 << 8]uintptr     // of functions in the value that have captured something
 	pcs     [64]uintptr
 	g       [2]uintptr // a block, for isG
 	isG     bool
 	stack   stack
 	Found   Holder
+	Copied  bool // that is not about the value, but points to a copy
 	Full    bool // the tables were too small
 	Unclear bool // the value has a pointer that says nothing about what is there
 	Busy    bool // it can't be told now
@@ -72,6 +87,7 @@ type tables struct {
 type Holder struct {
 	Where
 	At   uintptr // the address of the pointer, unless it is a goroutine
+	To   uintptr // the pointer
 	Type Type    // of the block that is in, 0 if it is not known
 	PCs  [32]uintptr
 }
@@ -112,17 +128,16 @@ func plain(t *rtype) bool {
 	return false
 }
 
-// NewHolders prepares to look for who has the values of roots. data are the
-// parts of the program's image and of loaded modules with the variables that
-// have pointers, each with the address of a bitmap that tells which words are
-// some. Those in skip don't count. named are the addresses of all variables.
-func NewHolders(roots []Root, data [][3]uintptr, skip [][2]uintptr, named []uintptr) (*Holders, error) {
+// NewHolders prepares to look for who has the values of roots. What is in the
+// parts skip of the image doesn't count. copies is where the new values are.
+func NewHolders(roots []Root, image Image, skip, copies [][2]uintptr) (*Holders, error) {
 	if !spansKnown() {
 		return nil, errVersion
 	}
-	h := &Holders{roots: roots, data: slices.Clone(data), skip: slices.Clone(skip), named: slices.Clone(named)}
-	slices.SortFunc(h.data, func(a, b [3]uintptr) int { return int(a[0]>>1) - int(b[0]>>1) })
-	slices.Sort(h.named)
+	image.Pointers, image.Variables, image.Named = slices.Clone(image.Pointers), slices.Clone(image.Variables), slices.Clone(image.Named)
+	slices.SortFunc(image.Variables, func(a, b [2]uintptr) int { return cmp.Compare(a[0], b[0]) })
+	slices.Sort(image.Named)
+	h := &Holders{roots: roots, image: image, skip: slices.Clone(skip), copies: slices.Clone(copies)}
 	h.grow(1 << 12)
 	return h, nil
 }
@@ -149,6 +164,17 @@ func (h *Holders) Own(m map[string]uintptr) {
 	}
 	runtime.KeepAlive(m)
 }
+
+// OwnBlock leaves out the block at p, which is the agent's.
+func (h *Holders) OwnBlock(p unsafe.Pointer) {
+	if s := spanOfHeap(uintptr(p)); s != nil {
+		h.own = append(h.own, objBase(s, uintptr(p)))
+	}
+}
+
+// Leave tells that the block at p doesn't belong to the value, which only has a
+// pointer to it.
+func (h *Holders) Leave(p uintptr) { h.leave = append(h.leave, p) }
 
 // grow makes room for n blocks.
 func (h *Holders) grow(n int) {
@@ -179,14 +205,14 @@ func (h *Holders) Gone() bool {
 }
 
 func (h *Holders) gone() bool {
-	h.Found, h.Full, h.Unclear, h.Busy = Holder{}, false, false, gcphase != 0
+	h.Found, h.Copied, h.Full, h.Unclear, h.Busy = Holder{}, false, false, false, gcphase != 0
 	if h.Busy {
 		return false
 	}
 	clear(h.blocks)
 	clear(h.walks)
 	clear(h.filter[:])
-	h.queue, h.nblocks, h.nimage, h.ncodes, h.lo, h.hi = h.queue[:0], 0, 0, 0, ^uintptr(0), 0
+	h.queue, h.nblocks, h.nparts, h.ncodes, h.lo, h.hi = h.queue[:0], 0, 0, 0, ^uintptr(0), 0
 	for _, r := range h.roots {
 		if r.Type != 0 {
 			h.value(r.Addr, at(uintptr(r.Type)))
@@ -208,17 +234,24 @@ func (h *Holders) gone() bool {
 	if h.Full || h.Unclear {
 		return false
 	}
-	if h.nblocks == 0 && h.nimage == 0 {
+	if h.nblocks == 0 && h.nparts == 0 && len(h.copies) == 0 {
 		return true
+	}
+	for _, c := range h.copies {
+		h.note(c[0], c[1]-c[0])
 	}
 	forEachGRace(heldByG)
 	if h.Busy || h.Found.Where != Nobody {
 		return false
 	}
-	for _, d := range h.data {
+	for _, d := range h.image.Pointers {
 		for p := d[0]; p+8 <= d[1]; p += 8 {
-			if w := word(p); h.maybe(w) && h.hit(w) && marked(d[2], (p-d[0])/8) && !h.inRoot(p) && !h.inImage(p) && !h.skips(p) {
-				h.Found = Holder{Where: Variable, At: p}
+			w := word(p)
+			if !h.maybe(w) || !marked(d[2], (p-d[0])/8) {
+				continue
+			}
+			if h.Copied = in(h.copies, w); h.Copied || h.hit(w) && !h.inRoot(p) && !h.inImage(p) && !in(h.skip, p) {
+				h.Found = Holder{Where: Variable, At: p, To: w}
 				return false
 			}
 		}
@@ -236,7 +269,11 @@ func (h *Holders) span(s *mspan) bool {
 	end := s.start + uintptr(s.count)*s.size
 	for p := s.start; p+8 <= end; p += 8 {
 		w := word(p)
-		if !h.maybe(w) || !h.hit(w) {
+		if !h.maybe(w) {
+			continue
+		}
+		copied := in(h.copies, w)
+		if !copied && !h.hit(w) {
 			continue
 		}
 		i := (p - s.start) / s.size
@@ -244,7 +281,7 @@ func (h *Holders) span(s *mspan) bool {
 		if s.size <= 512 && heapBits(s, b)>>((p-b)/8)&1 == 0 {
 			continue
 		}
-		if isFree(s, i) || h.has(b) || p-uintptr(unsafe.Pointer(h.tables)) < unsafe.Sizeof(tables{}) {
+		if isFree(s, i) || !copied && h.has(b) || p-uintptr(unsafe.Pointer(h.tables)) < unsafe.Sizeof(tables{}) {
 			continue
 		}
 		if h.g, h.isG = [2]uintptr{b, b + s.size}, false; s.size < 2048 {
@@ -262,7 +299,7 @@ func (h *Holders) span(s *mspan) bool {
 		if slices.Contains(h.own, b) || t != 0 && !pointerAt(at(t), b, p, s.size) {
 			continue
 		}
-		h.Found = Holder{Where: Block, At: p, Type: Type(t)}
+		h.Found, h.Copied = Holder{Where: Block, At: p, To: w, Type: Type(t)}, copied
 		return false
 	}
 	return true
@@ -367,7 +404,7 @@ type interfaceType struct {
 // target notes that there are n values of type t at p.
 func (h *Holders) target(p uintptr, t *rtype, n uintptr) {
 	size := t.size * n
-	if p == 0 || size == 0 {
+	if p == 0 || size == 0 || slices.Contains(h.leave, p) {
 		return
 	}
 	s := spanOfHeap(p)
@@ -375,12 +412,12 @@ func (h *Holders) target(p uintptr, t *rtype, n uintptr) {
 		if !h.inData(p) || h.isNamed(p) || h.inRoot(p) || h.inImage(p) {
 			return // constant, or a variable of its own
 		}
-		if h.nimage == len(h.image) {
+		if h.nparts == len(h.parts) {
 			h.Unclear = true
 			return
 		}
-		h.image[h.nimage] = [2]uintptr{p, p + size}
-		h.nimage++
+		h.parts[h.nparts] = [2]uintptr{p, p + size}
+		h.nparts++
 		h.note(p, size)
 	} else {
 		if s.class == tinyClass {
@@ -571,16 +608,17 @@ func (h *Holders) hit(p uintptr) bool {
 }
 
 func (h *Holders) inImage(p uintptr) bool {
-	for i := range h.nimage {
-		if h.image[i][0] <= p && p < h.image[i][1] {
+	for i := range h.nparts {
+		if h.parts[i][0] <= p && p < h.parts[i][1] {
 			return true
 		}
 	}
 	return false
 }
 
-func (h *Holders) skips(p uintptr) bool {
-	for _, s := range h.skip {
+// in reports whether p is in one of the parts of memory.
+func in(parts [][2]uintptr, p uintptr) bool {
+	for _, s := range parts {
 		if s[0] <= p && p < s[1] {
 			return true
 		}
@@ -597,20 +635,22 @@ func (h *Holders) inRoot(p uintptr) bool {
 	return false
 }
 
+// inData reports whether p is in a variable that can change.
 func (h *Holders) inData(p uintptr) bool {
-	i, j := 0, len(h.data)
+	i, j := 0, len(h.image.Variables)
 	for i < j {
-		if m := (i + j) / 2; h.data[m][1] <= p {
+		if m := (i + j) / 2; h.image.Variables[m][1] <= p {
 			i = m + 1
 		} else {
 			j = m
 		}
 	}
-	return i < len(h.data) && h.data[i][0] <= p
+	n := h.image.Numbers
+	return i < len(h.image.Variables) && h.image.Variables[i][0] <= p && (p < n[0] || p >= n[1])
 }
 
 func (h *Holders) isNamed(p uintptr) bool {
-	_, ok := slices.BinarySearch(h.named, p)
+	_, ok := slices.BinarySearch(h.image.Named, p)
 	return ok
 }
 

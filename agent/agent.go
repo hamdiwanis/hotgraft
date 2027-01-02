@@ -619,9 +619,7 @@ func Apply(req proto.Request) (resp proto.Response) {
 			resp.NeedsRestart = true
 			return resp
 		}
-		if !a.Error {
-			old.add(&v, a.Type, mod)
-		}
+		old.add(&v, a, mod)
 		sets = append(sets, v)
 	}
 	if err := old.prepare(); err != nil {

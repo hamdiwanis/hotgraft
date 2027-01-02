@@ -2,6 +2,7 @@ package link
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -184,6 +185,21 @@ func ModulePointers() (out [][3]uintptr) {
 	for md := firstmoduledata; md != nil; md = md.next {
 		out = append(out, [3]uintptr{md.data, md.edata, uintptr(unsafe.Pointer(md.gcdatamask.bytedata))},
 			[3]uintptr{md.bss, md.ebss, uintptr(unsafe.Pointer(md.gcbssmask.bytedata))})
+	}
+	return out
+}
+
+// Variables returns the parts of memory with all package-level variables, also
+// those without pointers. mods are the patches.
+func Variables(mods []*CodeModule) (out [][2]uintptr) {
+	for md := firstmoduledata; md != nil; md = md.next {
+		out = append(out, [2]uintptr{md.data, md.edata}, [2]uintptr{md.bss, md.ebss}, [2]uintptr{md.noptrbss, md.enoptrbss})
+		from, to := md.noptrdata, md.enoptrdata
+		if i := slices.IndexFunc(mods, func(m *CodeModule) bool { return m.module == md }); i >= 0 {
+			from += uintptr(mods[i].noPtrTypeDataLen + mods[i].noPtrItabDataLen) // types are not variables
+			to = from + uintptr(mods[i].noPtrDataLen)
+		}
+		out = append(out, [2]uintptr{from, to})
 	}
 	return out
 }
