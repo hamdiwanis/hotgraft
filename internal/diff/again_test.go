@@ -17,11 +17,13 @@ func TestCheckAgain(t *testing.T) {
 import (
 	"fmt"
 	"sync"
+	"time"
 )
 
 var (
 	_ = fmt.Sprint
 	_ sync.Mutex
+	_ time.Duration
 )
 
 func str(s string) string { return s + "!" }
@@ -50,8 +52,8 @@ func use(any) {}
 		{"element kept in a loop", "type T struct{ n int }\n\nvar a = []*T{mk(1)}\n\nvar held *T\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc main() { for _, p := range a { held = p } }", "mk(1)", "mk(3)", "main.a: " + partly},
 		{"element changed in a loop", "type T struct{ n int }\n\nvar a = []*T{mk(1)}\n\nvar held *T\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc main() { for _, p := range a { p.n = 3 } }", "mk(1)", "mk(3)", "main.a: " + partly},
 		{"element that is another variable", "type T struct{ n int }\n\nvar a = []*T{mk(1)}\n\nvar held *T\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc main() { p := a[0]; held = p }", "mk(1)", "mk(3)", "main.a: " + partly},
-		{"field of an element that is passed on", "type T struct{ n int }\n\nvar a = []*T{mk(1)}\n\nvar held *T\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc main() { for i := range a { use(a[i].n) } }", "mk(1)", "mk(3)", "main.a: " + partly},
-		{"element of a type with two names", "type T struct{ n int }\n\nvar a = []*T{mk(1)}\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc set(t *T) { t.n = 5 }\n\nfunc main() { use(a[0].n); set(&T{}) }", "mk(1)", "mk(3)", "main.a: " + partly},
+		{"field of an element that is passed on", "type T struct{ n int }\n\nvar a = []*T{mk(1)}\n\nvar held *T\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc main() { for i := range a { use(a[i].n) } }", "mk(1)", "mk(3)", "main.a"},
+		{"element of a type with two names", "type T struct{ n int }\n\nvar a = []*T{mk(1)}\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc set(t *T) { t.n = 5 }\n\nfunc main() { use(a[0].n); set(&T{}) }", "mk(1)", "mk(3)", "main.a: " + mayHave + " (field n)"},
 		{"interface", "var a = map[string]any{`x`: str(`y`)}\n\nfunc main() { use(len(a)) }", "`y`", "`z`", "main.a: " + opaque},
 		{"channel", "var a = make(chan int, num(1))\n\nfunc main() { use(len(a)) }", "num(1)", "num(2)", "main.a: computing the old one used runtime.makechan, which may have left something behind"},
 		{"function", "var a = add(1)\n\nfunc add(n int) func(int) int { return func(m int) int { return n + m } }\n\nfunc main() { use(a(1)) }", "add(1)", "add(2)", "main.a"},
@@ -82,7 +84,7 @@ func use(any) {}
 		{"error", "var a = fmt.Errorf(`x %d`, num(1))\n\nfunc main() { b := a; use(b) }", "num(1)", "num(2)", "main.a"},
 		{"table of errors", "var a = []error{fmt.Errorf(`x %d`, num(1))}\n\nfunc main() { use(a[0]) }", "num(1)", "num(2)", "main.a: code may compare errors with those in the old one"},
 		{"table of other errors", "var e = fmt.Errorf(`x`)\n\nvar a = append([]error{e}, nil)\n\nfunc main() { use(a[0]) }", "nil)", "nil, nil)", "main.a"},
-		{"pointers to variables", "type K struct{ n string }\n\nvar k = K{`k`}\n\ntype R struct{ s string; k *K }\n\nvar a = []R{{str(`x`), &k}}\n\nvar held *K\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a"},
+		{"pointers to variables", "type K struct{ n string }\n\nvar k = K{`k`}\n\ntype R struct{ s string; k *K }\n\nvar a = []R{{str(`x`), &k}}\n\nvar held *K\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a: " + kept + " (field k)"},
 		{"pointers to what it made", "type K struct{ n string }\n\ntype R struct{ s string; k *K }\n\nvar a = []R{{str(`x`), &K{`k`}}}\n\nvar held *K\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a: " + kept + " (field k)"},
 		{"pointers to what a method in another variable made", "type K struct{ n string }\n\ntype R struct{ s string; k *K }\n\ntype M struct{}\n\nfunc (M) make() *K { return &K{`k`} }\n\ntype maker interface{ make() *K }\n\nvar m maker = M{}\n\nvar a = []R{{str(`x`), m.make()}}\n\nvar held *K\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a: computing the old one used main.m, which the program may change"},
 		{"pointers into an array that it made", "type K struct{ n string }\n\ntype L [2]K\n\ntype R struct{ s string; k *K }\n\nvar a = []R{{str(`x`), mk()}}\n\nvar held *K\n\nfunc mk() *K { l := new(L); return &l[1] }\n\nfunc main() { held = a[0].k }", "str(`x`)", "str(`y`)", "main.a: " + kept + " (field k)"},
@@ -102,6 +104,36 @@ func use(any) {}
 		{"assigned by another name", "type T struct{ n int }\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc (t *T) set() { var p = t; *p = *mk(0) }\n\nfunc main() { a.set() }", "mk(1)", "mk(3)", "main.a: " + mayHave},
 		{"assigned as another type", "type T struct{ n int }\n\ntype U T\n\nvar a = mk(1)\n\nfunc mk(n int) *T { return &T{n} }\n\nfunc (t *T) set() { p := (*U)(t); *p = U{} }\n\nfunc main() { a.set() }", "mk(1)", "mk(3)", "main.a: " + mayHave},
 		{"called one that counts", "var f = count()\n\nfunc count() func() int { n := 0; return func() int { n++; return n } }\n\nvar a = f()\n\nfunc main() { use(a + f()) }", "a = f()", "a = num(5)", "main.a: computing the old one used main.count.func1, which may have left something behind"},
+		{"element changed by a method", "type T struct{ n int }\n\nfunc (t *T) set() { t.n = 2 }\n\nvar a = []T{{num(1)}}\n\nfunc main() { a[0].set() }", "num(1)", "num(2)", "main.a: " + mayHave + " (field n)"},
+		{"copy of an element changed by a method", "type T struct{ n int }\n\nfunc (t *T) set() { t.n = 2 }\n\nvar a = []T{{num(1)}}\n\nfunc main() { for _, t := range a { t.set() } }", "num(1)", "num(2)", "main.a"},
+		{"element of a list in a copy", "type T struct{ n int }\n\nfunc (t *T) set() { t.n = 2 }\n\ntype U struct{ l []T }\n\nvar a = []U{{[]T{{num(1)}}}}\n\nfunc main() { for _, u := range a { p := &u.l[0]; p.n = 2 } }", "num(1)", "num(2)", "main.a: " + mayHave + " (field l)"},
+		{"field of a struct two levels down", "type T struct{ n int }\n\nfunc (t *T) set() { t.n = 2 }\n\ntype U struct{ T }\n\ntype V struct{ U; s string }\n\nvar a = mk(`x`)\n\nfunc mk(s string) *V { return &V{s: str(s)} }\n\nfunc main() { a.set() }", "mk(`x`)", "mk(`y`)", "main.a: " + mayHave + " (field n)"},
+		{"through a pointer that is written out", "type T struct{ n int }\n\nfunc (t *T) set() { t.n = 2 }\n\ntype U struct{ T }\n\nvar a = mk(1)\n\nfunc mk(n int) *U { return &U{T{num(n)}} }\n\nfunc main() { (*a).set() }", "mk(1)", "mk(2)", "main.a: " + mayHave + " (field n)"},
+		{"array in a list that is sliced", "var a = [][2]int{{num(1), 2}}\n\nfunc main() { copy(a[0][:], []int{5}) }", "num(1)", "num(2)", "main.a: " + mayHave},
+		{"array that is read", "var a = [2]int{num(1), 2}\n\nfunc main() { for i := range a { use(a[i]) } }", "num(1)", "num(2)", "main.a"},
+		{"list of numbers changed by a method", "type N int\n\nfunc (n *N) hit() { *n++ }\n\nvar a = []N{N(num(1))}\n\nfunc main() { a[0].hit() }", "num(1)", "num(2)", "main.a: " + mayHave},
+		{"a map that has itself", "type M map[string]M\n\nvar a = M{str(`x`): nil}\n\nfunc main() { use(len(a)) }", "`x`", "`y`", "main.a"},
+		{"set in a map", "type M map[string]bool\n\nfunc (m M) has(s string) bool { v, ok := m[s]; return v || ok }\n\nfunc (m M) add(s string) { m[s] = true }\n\nvar a = map[string]M{`x`: {str(`x`): true}}\n\nfunc main() { use(a[`x`].has(`x`)) }", "str(`x`)", "str(`y`)", "main.a"},
+		{"set in a map that is added to", "type M map[string]bool\n\nfunc (m M) add(s string) { m.put(s) }\n\nfunc (m M) put(s string) { m[s] = true }\n\nvar a = map[string]M{`x`: {str(`x`): true}}\n\nfunc main() { a[`x`].add(`x`) }", "str(`x`)", "str(`y`)", "main.a: " + mayHave},
+		{"set in a map that is kept", "type M map[string]bool\n\nvar last M\n\nfunc (m M) keep() { last = m }\n\nvar a = map[string]M{`x`: {str(`x`): true}}\n\nfunc main() { a[`x`].keep() }", "str(`x`)", "str(`y`)", "main.a: " + mayHave},
+		{"list with a method that returns an element", "type P struct{ n int }\n\ntype L []*P\n\nfunc (l L) first() *P { return l[0] }\n\nvar a = map[string]L{`x`: {{num(1)}}}\n\nfunc main() { use(a[`x`].first().n) }", "num(1)", "num(2)", "main.a: " + mayHave},
+		{"table of functions, looked up", "var a = map[string]func(string) string{str(`x`): str}\n\nfunc main() { if f, ok := a[`x`]; ok { use(f(`y`)) }; for _, f := range a { f(`z`) } }", "`x`): str", "`y`): str", "main.a"},
+		{"table of functions, one kept", "var a = map[string]func(string) string{str(`x`): str}\n\nvar held func(string) string\n\nfunc main() { f := a[`x`]; if f != nil { held = f } }", "`x`): str", "`y`): str", "main.a: " + partly},
+		{"table of functions, one in a closure", "var a = map[string]func(string) string{str(`x`): str}\n\nvar held func()\n\nfunc main() { f := a[`x`]; held = func() { f(`y`) } }", "`x`): str", "`y`): str", "main.a: " + partly},
+		{"table of functions that captured something, one kept", "var a = map[string]func() string{`x`: mk(`x`)}\n\nvar held func() string\n\nfunc mk(s string) func() string { return func() string { return s } }\n\nfunc main() { held = a[`x`] }", "mk(`x`)", "mk(`y`)", "main.a"},
+		{"method value that counts", "func (t *T) get() int { t.n++; return t.n }\n\ntype T struct{ n int }\n\nvar a = mk(1)\n\nfunc mk(n int) func() int { return (&T{n}).get }\n\nfunc main() { use(a()) }", "mk(1)", "mk(2)", "main.a: the old one has a function that may have state, main.(*T).get-fm"},
+		{"method value that only reads", "func (t *T) get() int { return t.n }\n\ntype T struct{ n int }\n\nvar a = mk(1)\n\nfunc mk(n int) func() int { return (&T{n}).get }\n\nfunc main() { use(a()) }", "mk(1)", "mk(2)", "main.a"},
+		{"table of errors with state", "type E struct{ n int }\n\nfunc (e *E) Error() string { e.n++; return `` }\n\nvar a = []error{mk(1)}\n\nfunc mk(n int) error { return &E{n} }\n\nfunc main() { use(a[0]) }", "mk(1)", "mk(2)", "main.a: the old one may have an error with state, *main.E"},
+		{"zone that is kept", "var a = map[string]*time.Location{str(`x`): time.UTC}\n\nvar held *time.Location\n\nfunc main() { held = a[`x`] }", "`x`): t", "`y`): t", "main.a: " + partly},
+		{"slices in a map, read", "var a = map[string][]string{`x`: {str(`y`)}}\n\nfunc main() { for k, l := range a { use(k); for _, s := range l { use(s) } }; l, ok := a[`x`]; if ok && len(l) > 0 { use(l[0]) }; use(a[`x`][0]) }", "`y`", "`z`", "main.a"},
+		{"slices in a map, one changed", "var a = map[string][]string{`x`: {str(`y`)}}\n\nfunc main() { for _, l := range a { l[0] = `q` } }", "`y`", "`z`", "main.a: " + partly},
+		{"slices in a map, one changed by way of another variable", "var a = map[string][]string{`x`: {str(`y`)}}\n\nfunc main() { l := a[`x`]; m := l[:1]; m[0] = `q` }", "`y`", "`z`", "main.a: " + partly},
+		{"slices in a map, one changed in a closure", "var a = map[string][]string{`x`: {str(`y`)}}\n\nfunc main() { l := a[`x`]; func() { l[0] = `q` }() }", "`y`", "`z`", "main.a: " + partly},
+		{"slices in a map, one that goes around", "var held []string\n\nvar a = map[string][]string{`x`: {str(`y`)}}\n\nfunc main() { var l, m []string; for range 2 { m = a[`x`]; l = m; m = l }; held = l }", "`y`", "`z`", "main.a: " + partly},
+		{"slices in a map, one that is cut", "var a = map[string][]string{`x`: {str(`y`)}}\n\nfunc main() { for l := a[`x`]; len(l) > 0; { use(l[0]); l = l[1:] } }", "`y`", "`z`", "main.a: " + partly},
+		{"rows by their address, read", "type T struct{ n int; s string }\n\nvar a = []*T{mk(1)}\n\nfunc mk(n int) *T { return &T{n, str(`x`)} }\n\nfunc main() { for _, t := range a { if t.n > 0 { use(t.s) } } }", "mk(1)", "mk(3)", "main.a"},
+		{"rows by their address, changed", "type T struct{ n int; s string }\n\nvar a = []*T{mk(1)}\n\nfunc mk(n int) *T { return &T{n, str(`x`)} }\n\nfunc main() { for _, t := range a { t.n++ } }", "mk(1)", "mk(3)", "main.a: " + partly},
+		{"rows by their address, overwritten", "type T struct{ n int; s string }\n\nvar a = []*T{mk(1)}\n\nfunc mk(n int) *T { return &T{n, str(`x`)} }\n\nfunc main() { for _, t := range a { *t = T{} } }", "mk(1)", "mk(3)", "main.a: " + partly},
 		{"gone", "var a = str(`x`)\n\nfunc main() {}", "var a = str(`x`)", "", ""},
 		{"gone with what it did", "var a = reg(1)\n\nvar all []int\n\nfunc reg(n int) int { all = append(all, n); return n }\n\nfunc main() {}", "var a = reg(1)", "", "the code of a value that is gone used main.all, which the program may change"},
 	} {

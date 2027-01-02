@@ -38,7 +38,11 @@ import (
 // field that is one, and "()f*T" that it returns a *T. "type A=T" is an alias of T.
 // "^x.m" and "^m" are "x.m" and "m" where nothing calls m: if it is a
 // method, its value has a copy of x. "%x": a go statement calls x, or a method of
-// it or of a part of it, so a goroutine goes on with what that was.
+// it or of a part of it, so a goroutine goes on with what that was. "[:]x": code
+// slices x, or a part of it, which makes a pointer if that is an array. "$x": code
+// copies x, or a part of it, to where it may be when the function is over
+// (outlives.go). "$2 x": that, or code may write to it by way of a variable of a
+// function, for an element of an element of x; 0 is x itself. What methods do with a receiver is there too (addReceiver).
 type Pointers map[string]bool
 
 // PointersIn finds the Pointers in Go files.
@@ -50,6 +54,7 @@ func PointersIn(files []string) (Pointers, error) {
 		if err != nil {
 			return nil, err
 		}
+		scope := newScope(f)
 		var path []ast.Node // to n, from the file
 		ast.Inspect(f, func(n ast.Node) bool {
 			if n == nil {
@@ -65,6 +70,12 @@ func PointersIn(files []string) (Pointers, error) {
 				if more := copies(path, how); more != "" {
 					p[more+id.Name] = false
 				}
+				scope.follow(id, func(g going) {
+					if !g.writes {
+						p["$"+id.Name] = false
+					}
+					p[levelKey(g.level)+id.Name] = false
+				})
 			}
 			switch n := n.(type) {
 			case *ast.UnaryExpr:
@@ -74,6 +85,9 @@ func PointersIn(files []string) (Pointers, error) {
 				}
 			case *ast.SliceExpr:
 				p.add(n.X, false)
+				for _, id := range operands(n.X) {
+					p["[:]"+id] = false
+				}
 			case *ast.CallExpr:
 				if s, ok := n.Fun.(*ast.SelectorExpr); ok {
 					p.add(s.X, false)
@@ -101,6 +115,8 @@ func PointersIn(files []string) (Pointers, error) {
 						e = x.X
 					case *ast.ParenExpr:
 						e = x.X
+					case *ast.StarExpr:
+						e = x.X
 					default:
 						e = nil
 					}
@@ -108,6 +124,7 @@ func PointersIn(files []string) (Pointers, error) {
 			case *ast.FuncDecl:
 				if n.Recv != nil {
 					p["."+n.Name.Name] = false
+					p.addReceiver(n, scope)
 				}
 				p.addResult(n.Name, n.Type, path)
 			case *ast.TypeSpec:

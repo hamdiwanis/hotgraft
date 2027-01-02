@@ -41,6 +41,15 @@ var (
 	setEnv  = []string{"Setenv", "Unsetenv", "Clearenv"}
 )
 
+// readDir and setDir are the same for the working directory, and readLocal for
+// time.Local, which these functions use, or are about.
+var (
+	readDir   = []string{"path/filepath.Abs", "os.Getwd", "syscall.Getwd"}
+	setDir    = []string{"Chdir", "Fchdir"}
+	readLocal = []string{"time.Local", "time.Now", "time.Unix", "time.UnixMilli", "time.UnixMicro", "time.Parse", "time.ParseInLocation", "time.LoadLocation", "time.Time.Local",
+		"time.(*Time).UnmarshalText", "time.(*Time).UnmarshalJSON", "time.(*Time).UnmarshalBinary", "time.(*Time).GobDecode"}
+)
+
 // CheckInits looks at all that inits, functions of the package pkgPath in the
 // object that after describes, may call. objects are the other packages of the
 // program that it imports, directly or not, as they are after the save, by
@@ -208,6 +217,10 @@ func (w *initWalk) from(fn string) (name, why string) {
 				return f, "but flags are parsed at startup"
 			case slices.Contains(readEnv, f) && slices.ContainsFunc(setEnv, w.uses.Names):
 				return f, "but the program sets environment variables"
+			case slices.Contains(readDir, f) && slices.ContainsFunc(setDir, w.uses.Names):
+				return f, "but the program changes its working directory"
+			case slices.Contains(readLocal, f) && (w.uses.has("<Local") || w.uses.has("&Local")):
+				return f, "but the program sets time.Local"
 			case w.again[name] && w.inits[u.name]:
 				continue // they share a copy
 			case w.values[name] || w.again[name]:
