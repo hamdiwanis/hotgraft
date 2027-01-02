@@ -149,7 +149,7 @@ This is about a change of the initial value itself. If you only change a functio
 
 For the new value the conditions of [new globals](#new-globals-with-a-computed-value) hold as well. An error variable stays the same error and only gets another text, so `errors.Is` still finds one that was returned before. That takes a call of `errors.New` or `fmt.Errorf` right in the declaration, before the save and after it: `var errFull = errors.New("full")`. Any other changed error restarts the program, such as `var errDone = io.EOF`, which is the error of another variable.
 
-A global that is gone from the source does not restart the program if its code only computed a value in this sense. The same goes for one that moved to another line or file, and for another order of values that don't depend on each other. With `-struct-fields`, a save that also changes the fields of a type restarts.
+A global that is gone from the source does not restart the program if its code only computed a value in this sense. The same goes for one that moved to another line or file, and for another order of values that don't depend on each other. A save that also changes the fields of a struct type restarts.
 
 ### New globals with a computed value
 
@@ -353,7 +353,7 @@ It also restarts, to be on the safe side, if
 - a package-level variable had a value of the type from the start, or the value is a constant one that is in an interface. A variable or such a constant that an earlier save removed counts too;
 - something may have noted what the fields are, such as a cache with `reflect.Type` keys. That goes for tags too. hgo empties those of the packages above. Others restart the program, unless it [empties them itself](#emptying-a-cache);
 - the values are too small to find: less than 16 bytes without a pointer, or nothing but one string or slice if the type has methods. The same goes for slices of a type without pointers;
-- the save also brings code that has to be [initialized](#new-globals-with-a-computed-value), and that uses the type, or a function or variable of the packages with the change. A new error (`errors.New`) or regular expression doesn't;
+- the save also brings code that has to be [initialized](#new-globals-with-a-computed-value), and that uses the type, or a function or variable of the packages with the change. A new error (`errors.New`) or regular expression doesn't, but a computed value that [changed](#computed-values) does;
 - the changed type is generic, and the new code no longer has an instance that the program had, such as `Page[int]`;
 - the type is declared inside a function, or a package that uses it has assembly or C code, or turns an `unsafe.Pointer` into one: that value can be outside the Go heap, in memory from `mmap` for example;
 - the `init` of a package may have made a value before hotgraft was there.

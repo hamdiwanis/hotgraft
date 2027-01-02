@@ -590,6 +590,13 @@ func Get() string {
 		return s
 	}
 	const field = "\tC int\n"
+	t.Run("changed value", func(t *testing.T) {
+		late := func(text string) string { return "\nvar errLate = errors.New(fmt.Sprint(`" + text + "`))\n" }
+		s := startOne(t, prog("", late("late"), ""))
+		step(t, s, "the value alone", prog("", late("too late"), ""), Patched, old)
+		step(t, s, "with a field", prog(field, late("late"), ""), Restart, now)
+		because(t, s, "types change in the same save")
+	})
 	t.Run("new error", func(t *testing.T) {
 		s := start(t)
 		step(t, s, "variables", prog(field, "\nvar ErrLate = fmt.Errorf(\"late: %w, %v\", Err, map[string][]int{\"x\": {1}})\n", ""), Restart, now)
