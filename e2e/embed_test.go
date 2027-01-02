@@ -215,6 +215,27 @@ func init() { _ = os.WriteFile("log.txt", `+data+`, 0o600) }
 	builds(4)
 }
 
+// TestEmbedOwnLate: as TestEmbedOwn, for a program that takes longer to start
+// than hgo to compile its packages. At the end it crashes right after its agent
+// has started.
+func TestEmbedOwnLate(t *testing.T) {
+	prog := func(value, decls string) map[string]string {
+		return map[string]string{"main.go": serve("\t_ \"embed\"\n\n\t_ \"example.com/app/early\"", value+`, log != ""`, "//go:embed log.txt\nvar log string\n"+decls)}
+	}
+	files := prog(`"v1"`, "")
+	files["log.txt"] = ""
+	files["early/early.go"] = "package early\n\nimport (\n\t\"os\"\n\t\"time\"\n)\n\nfunc init() {\n\ttime.Sleep(2 * time.Second)\n\t_ = os.WriteFile(\"log.txt\", []byte(\"early\"), 0o600)\n}\n"
+	s := startOne(t, files)
+	step(t, s, "a patch", prog(`"v2"`, ""), Patched, "v2 false")
+	save(t, s, prog(`"v3"`, "var state struct{ A int }\n\nfunc init() { go panic(\"at once\") }\n"))
+	if code := s.ends(t); code != 2 {
+		t.Errorf("exit code %d, want 2", code)
+	}
+	if log := s.Log(); !strings.Contains(log, "hgo ✗ program exited: exit status 2") {
+		t.Errorf("hgo's messages:\n%s", log)
+	}
+}
+
 // TestEmbedNewPackage: what a package embeds that the program gets by a patch
 // is watched, also a file that is written after the code that asks for it.
 func TestEmbedNewPackage(t *testing.T) {

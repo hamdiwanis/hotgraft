@@ -378,6 +378,15 @@ func (s *session) baseline(ctx context.Context, outDir string, overrides map[str
 	return s.accept(c, &diff.Result{})
 }
 
+// embedAgain makes the baseline again from the same code and the embedded files
+// as they are now.
+func (s *session) embedAgain(outDir string, overrides map[string]string) {
+	c, err := s.compile(context.Background(), outDir, overrides, 1)
+	if err == nil && copyFile(c.res.Object, s.base) == nil {
+		s.links = nil
+	}
+}
+
 // accept records c, compared with the code before it in d, as the code now
 // running.
 func (s *session) accept(c *compiled, d *diff.Result) error {

@@ -21,6 +21,8 @@ All notable changes to hotgraft. Versions follow [Semantic Versioning](https://s
 - With `-struct-fields`, a save that changed a tag and also added a variable or a package whose first value depends on it (`var page, _ = json.Marshal(user)`) was patched, and the new value had the old tag. The program restarts now.
 - With `-struct-fields`, a cache of the program that has a nil pointer of a changed type as its key (`cache[(*User)(nil)]`) was not noticed, and kept what it knew about the old fields. The program restarts now, or empties the cache itself with `reload.BeforeTypeChange`.
 - With `-struct-fields` on a Mac with an Intel processor, a program with large variables (160 MiB, for example) or a large heap could restart instead of being patched, with `no free memory within 1536 MiB of the program's code`.
+- The first save after a start restarted or wrongly changed a program that writes to a file that it embeds while it starts, if hgo had compiled its packages before it wrote. The program is patched now, and keeps the contents that it has.
+- If a program crashed right after it had started, hgo could say `program exited before the agent started` instead of reporting the crash.
 
 ## v0.8.1 — 2027-01-01
 

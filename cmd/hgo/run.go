@@ -1460,9 +1460,15 @@ func (r *runner) startOnce() error {
 	if err := r.waitForAgent(app); err != nil {
 		return err
 	}
+	wrote := r.embeds.started() // first: what is saved after the next line counts
+	if len(wrote) > 0 {
+		r.baselinesWritten()
+		if r.savedSource() {
+			return errSaved
+		}
+	}
 	started = true
 	r.app, r.why, r.pending = app, nil, map[string]bool{}
-	wrote := r.embeds.started() // first: what is saved after the next line counts
 	ready("watching %s · %s · pid %d", r.shown(), plural(r.count(), "package", "packages"), app.cmd.Process.Pid)
 	emit("watching", watchingEvent{relDir(r.dir), r.dir, app.cmd.Process.Pid, len(r.dirs)})
 	if len(wrote) > 0 {
@@ -1582,6 +1588,32 @@ func (r *runner) baselines(own map[string]string, app *process) error {
 	return err
 }
 
+// baselinesWritten compiles the packages again that embed files which the
+// program changed while it started. Their baselines have the old contents or the
+// new ones, whichever came first, and the next patch gets the new ones: what is
+// not a save must not look like a change then. A package that does not compile
+// any more, without a file, keeps its baseline.
+func (r *runner) baselinesWritten() {
+	out, err := os.MkdirTemp(r.tmp, "base-")
+	if err != nil {
+		return
+	}
+	if !r.flags.on("work") {
+		defer os.RemoveAll(out)
+	}
+	objects := map[string]string{}
+	for _, s := range r.sessions {
+		if !s.cgo {
+			objects[s.importPath] = s.base
+		}
+	}
+	for dir, p := range r.embeds.pkgs {
+		if s := r.sessions[dir]; p.wrote && s != nil && !s.cgo {
+			s.embedAgain(out, objects)
+		}
+	}
+}
+
 // stop handles a signal for hgo: the program gets it too and hgo waits for
 // it to exit. A second signal, or 5 seconds, kills it.
 func (r *runner) stop(sig os.Signal) error {
@@ -1684,9 +1716,15 @@ func (r *runner) waitForAgent(p *process) error {
 	pid := p.cmd.Process.Pid
 	t0 := time.Now()
 	slow := false
-	for {
-		if fi, err := os.Lstat(proto.SocketPath(pid)); err == nil { // Lstat: Windows can't Stat a socket
+	listens := func() bool {
+		fi, err := os.Lstat(proto.SocketPath(pid)) // Lstat: Windows can't Stat a socket
+		if err == nil {
 			p.socket = fi
+		}
+		return err == nil
+	}
+	for {
+		if listens() {
 			return nil
 		}
 		if why, err := os.ReadFile(proto.FailurePath(pid)); err == nil {
@@ -1702,6 +1740,9 @@ func (r *runner) waitForAgent(p *process) error {
 		}
 		select {
 		case <-p.done:
+			if listens() { // it started and ended since the last look
+				return nil
+			}
 			p.cleanup()
 			if err := p.exited(); err != nil {
 				return fmt.Errorf("program exited before the agent started (%w)", err)
