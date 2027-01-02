@@ -420,7 +420,7 @@ func TestHoldersStart(t *testing.T) {
 		{"the same elsewhere", &theConf, func() { someUser = &user{Name: "someone"} }, false, false},
 		{"function", &theFuncs, func() { someFunc = theFuncs[0] }, false, true},
 		{"address of a variable", &theConf, func() { somebody, _ = theConf.any.(*conf) }, false, true},
-		{"what others had", &theFuncs, func() { someValue.fn() }, false, false},
+		{"what others had", &theFuncs, func() { someValue.fn() }, false, true},
 	} {
 		theConf, theMap, theNumber, number = newConf("name"), map[string][]string{"a": {strings.ToUpper("text")}}, new(int8), new(int8)
 		theConf.any, theFuncs, someValue = &theValue, []func() string{plainFunc}, conf{fn: plainFunc}
@@ -465,55 +465,42 @@ func TestHoldersStart(t *testing.T) {
 	theConf, theFuncs, someValue, someFunc, somebody = nil, nil, conf{}, nil, nil
 }
 
-// TestHoldersNew looks at functions that the new value has too.
-func TestHoldersNew(t *testing.T) {
+// TestHoldersBare looks at values in interfaces that others can have without a
+// pointer to them.
+func TestHoldersBare(t *testing.T) {
 	noteTypes(t)
-	type row struct {
-		name string
-		fn   func() string
-	}
-	other := func() string { return "other" }
-	rows := func(fs ...func() string) []row {
-		l := []row{}
-		for i, f := range fs {
-			l = append(l, row{fmt.Sprint(i), f})
-		}
-		return l
-	}
-	one := &conf{fn: plainFunc}
 	for _, c := range []struct {
-		name     string
-		old, new any
-		gone     bool
+		name  string
+		v     any
+		clear bool
 	}{
-		{"the same place", rows(plainFunc, other), rows(plainFunc, other), true},
-		{"another one changed", rows(plainFunc, other), rows(plainFunc, plainFunc), true},
-		{"longer", rows(plainFunc), rows(plainFunc, other), true},
-		{"swapped", rows(plainFunc, other), rows(other, plainFunc), false},
-		{"also elsewhere", rows(plainFunc, plainFunc), rows(plainFunc, other), false},
-		{"without it", rows(plainFunc), rows(), false},
-		{"a map", map[string]func() string{"a": plainFunc}, map[string]func() string{"a": plainFunc}, false},
-		{"several ways", []*conf{one, one}, []*conf{{fn: plainFunc}, {fn: other}}, false},
-		{"none", rows(plainFunc), nil, false},
+		{"number", []any{1, "text", 2.5, true}, true},
+		{"large number", []any{time.Duration(len(hostSyms)) * time.Hour}, true},
+		{"small one with a type", []any{time.Duration(1)}, false},
+		{"empty struct", []any{struct{}{}}, false},
+		{"pointer to one", []any{&struct{}{}}, false},
+		{"pointer", []any{&user{Name: "a"}}, true},
+		{"type", []reflect.Type{reflect.TypeFor[user]()}, true}, // the source tells
+		{"type in another interface", []fmt.Stringer{reflect.TypeFor[user]()}, false},
 	} {
-		theAny, newAny, someFunc = c.old, c.new, nil
+		theAny = c.v
 		im := startOf(t)
-		someFunc = plainFunc
 		p := reflect.ValueOf(&theAny)
-		r := heap.Root{Addr: p.Pointer(), Size: 16, Type: heap.TypeOf(p.Type().Elem()), New: reflect.ValueOf(&newAny).Pointer()}
-		h, err := heap.NewHolders([]heap.Root{r}, im, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.Own(hostSyms)
-		if ok := gone(h); ok != c.gone {
-			t.Errorf("%s: %v, %s has it", c.name, ok, who(h))
+		for _, stays := range []bool{false, true} {
+			h, err := heap.NewHolders([]heap.Root{{Addr: p.Pointer(), Size: 16, Type: heap.TypeOf(p.Type().Elem()), Stays: stays}}, im, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Own(hostSyms)
+			if gone(h); h.Unclear == (c.clear || stays) {
+				t.Errorf("%s: unclear %v, stays %v", c.name, h.Unclear, stays)
+			}
 		}
 	}
-	theAny, newAny, someFunc = nil, nil, nil
+	theAny = nil
 }
 
-var theAny, newAny any
+var theAny any
 
 // TestUnchangedBusy asks again when the garbage collector is at work.
 func TestUnchangedBusy(t *testing.T) {

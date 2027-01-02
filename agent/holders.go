@@ -34,6 +34,7 @@ type olds struct {
 	all     []string     // the variables of these
 	roots   []heap.Root
 	holders *heap.Holders
+	excused []uintptr // see excuse
 }
 
 // add adds a variable, one of those that inits compute.
@@ -45,7 +46,6 @@ func (o *olds) add(v *trampoline.Value, a proto.Again, mod *goloader.CodeModule)
 	p := mod.Values[a.Name]
 	o.copies, o.all = append(o.copies, [2]uintptr{p, p + uintptr(a.Size)}), append(o.all, a.Name)
 	o.root(variable(a.Name), a, "", mod)
-	o.roots[len(o.roots)-1].New = p
 }
 
 // use adds a variable that must be as it was, since those in by are computed
@@ -212,7 +212,7 @@ func (o *olds) redirect(write func() ([]*trampoline.Patch, error)) ([]*trampolin
 		if !errors.As(err, &ve) || ve.Name != o.first || ve.Func != "" {
 			return ps, err
 		}
-		if o.holders.Grow() || o.leave() {
+		if o.holders.Grow() || o.leave() || o.excuse() {
 			continue
 		}
 		if o.holders.Changed {
@@ -242,6 +242,24 @@ func (o *olds) leave() bool {
 		return false
 	}
 	h.Leave(h.Found.To)
+	return true
+}
+
+// excuse reports whether the last search found something that the next one
+// excuses: a variable of the standard library, such as time.UTC, that a program
+// doesn't set to what it had anyway, or the contents of a literal (main..stmp_0),
+// which are mostly there for code to copy.
+func (o *olds) excuse() bool {
+	h := o.holders
+	p := h.Found.At
+	if h.Found.Where != heap.Variable || h.Copied || slices.Contains(o.excused, p) {
+		return false
+	}
+	if name := variableAt(p); !strings.Contains(name, "..stmp_") && !standard(name) {
+		return false
+	}
+	o.excused = append(o.excused, p)
+	h.Excuse(p)
 	return true
 }
 

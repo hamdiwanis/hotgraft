@@ -231,7 +231,7 @@ func (s *steady) part(at place, t types.Type) string {
 	}
 	if k, ok := immutable[typeName(t)]; ok {
 		for _, m := range k.changes {
-			if s.has("", name+"."+m) || at.elem && s.uses.has("!"+m) {
+			if s.has("", name+"."+m) || (at.elem || at.embedded) && s.uses.has("!"+m) {
 				return mayHave
 			}
 		}

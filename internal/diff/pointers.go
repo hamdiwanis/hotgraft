@@ -42,7 +42,9 @@ import (
 // slices x, or a part of it, which makes a pointer if that is an array. "$x": code
 // copies x, or a part of it, to where it may be when the function is over
 // (outlives.go). "$2 x": that, or code may write to it by way of a variable of a
-// function, for an element of an element of x; 0 is x itself. What methods do with a receiver is there too (addReceiver).
+// function, for an element of an element of x; 0 is x itself. What methods do with
+// a receiver is there too (addReceiver). "import weak" is there for that import, and
+// "import runtime" if it has another name.
 type Pointers map[string]bool
 
 // PointersIn finds the Pointers in Go files.
@@ -127,6 +129,10 @@ func PointersIn(files []string) (Pointers, error) {
 					p.addReceiver(n, scope)
 				}
 				p.addResult(n.Name, n.Type, path)
+			case *ast.ImportSpec:
+				if path := strings.Trim(n.Path.Value, "\"`"); path == "weak" || path == "runtime" && n.Name != nil {
+					p["import "+path] = false
+				}
 			case *ast.TypeSpec:
 				if of := named(n.Type); n.Assign.IsValid() && of != "" {
 					p["type "+n.Name.Name+"="+of] = false

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -223,6 +224,26 @@ func checkAgain(t *testing.T, before, after string) string {
 }
 
 // TestPointersCopies looks at what PointersIn says about copies of x.
+// TestPointersImports finds the imports that count under any name.
+func TestPointersImports(t *testing.T) {
+	for imports, want := range map[string]string{
+		`"weak"`: "import weak", `w "weak"`: "import weak", `. "weak"`: "import weak",
+		`"runtime"`: "", `r "runtime"`: "import runtime", `r "runtime/debug"`: "",
+	} {
+		file := filepath.Join(t.TempDir(), "x.go")
+		if err := os.WriteFile(file, []byte("package x\n\nimport "+imports+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		p, err := PointersIn([]string{file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p) != min(len(want), 1) || want != "" && !p.has(want) {
+			t.Errorf("%s: %v, want %q", imports, p, want)
+		}
+	}
+}
+
 func TestPointersCopies(t *testing.T) {
 	for i, tc := range []struct{ code, want string }{
 		{"_ = x", "<_ @x"},

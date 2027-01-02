@@ -286,7 +286,7 @@ func (in *Inits) CheckAgain(around *Around) error {
 
 // unfound are functions that note the address of a value where the agent does not
 // look for it.
-var unfound = []string{"weak.Make", "runtime.SetFinalizer", "runtime.AddCleanup"}
+var unfound = []string{"import weak", "import runtime", "runtime.SetFinalizer", "runtime.AddCleanup"}
 
 // sizeless are types of values that do not decide how much code gets of something.
 // A regular expression does: how many groups a match has.

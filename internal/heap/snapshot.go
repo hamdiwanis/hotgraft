@@ -13,7 +13,9 @@ import (
 // if, all that it is made of still has the same contents. What the source looks
 // like, or whether the value was changed by reflection, does not matter.
 type Snapshot struct {
-	vars []memory // sorted
+	added [][2]uintptr // the parts with variables that the last Add got
+	news  []uintptr    // the blocks that it found
+	vars  []memory     // sorted
 	// A hash table with a pair for each block: its address and the checksum. The
 	// blocks for very small values are shared by several, and more come later. So
 	// these have two pairs, for each of their two words, with the word itself.
@@ -228,6 +230,16 @@ func (s *Snapshot) Has(p, size uintptr) bool {
 	return true
 }
 
+// isNew reports whether the last Add found what is at p, in the block at b, 0 if it
+// is a variable.
+func (s *Snapshot) isNew(p, b uintptr) bool {
+	if b == 0 {
+		return in(s.added, p)
+	}
+	_, ok := slices.BinarySearch(s.news, b)
+	return ok
+}
+
 // part returns the part of the variables that has the size bytes at p.
 func (s *Snapshot) part(p, size uintptr) *memory {
 	i, j := 0, len(s.vars)
@@ -283,6 +295,10 @@ func (s *Snapshot) Set(p, from, size uintptr) {
 // may know of them yet. What the program had before and a new variable points to
 // has to be as it was.
 func (s *Snapshot) Add(vars [][2]uintptr, pointers [][3]uintptr) {
+	s.added, s.news = nil, nil
+	for _, d := range pointers {
+		s.added = append(s.added, [2]uintptr{d[0], d[1]})
+	}
 	for _, v := range vars {
 		if v[0] < v[1] && s.part(v[0], v[1]-v[0]) == nil {
 			m := newMemory(v)
@@ -295,6 +311,7 @@ func (s *Snapshot) Add(vars [][2]uintptr, pointers [][3]uintptr) {
 	h := &Holders{adds: s}
 	for h.grow(1 << 12); ; {
 		s.reserve(cap(h.queue) * 2)
+		s.news = make([]uintptr, 0, cap(h.queue)*2)
 		trampoline.Stopped(func() {
 			h.reset()
 			for _, d := range pointers {
@@ -307,6 +324,7 @@ func (s *Snapshot) Add(vars [][2]uintptr, pointers [][3]uintptr) {
 			h.follow()
 		})
 		if !h.Grow() {
+			slices.Sort(s.news)
 			return
 		}
 	}
