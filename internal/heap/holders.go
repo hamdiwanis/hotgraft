@@ -21,15 +21,18 @@ import (
 // stacks of all goroutines and all blocks of the heap. A word that points to what
 // was noted is somebody who has it.
 //
-// Only the first part goes by types. The second takes each word for a pointer,
-// so it can find something that is not there, but misses nothing.
+// Only the first part goes by types. The second takes each word for a pointer
+// that the garbage collector takes for one, so it misses nothing. All others
+// can have any number, and some look like a pointer to the value: the address
+// where a goroutine's stack ends is that of the next block, and the end of a
+// block that a value doesn't fill has what was there before.
 //
 // Strings don't count, nor what they point to: nobody can change one, and code
 // has a copy of a number likewise. What another variable of the program has
 // besides the value is found like the rest.
 type Holders struct {
 	roots []Root
-	data  [][2]uintptr // the program's variables with pointers, sorted
+	data  [][3]uintptr // the program's variables with pointers and the bitmap of these, sorted
 	skip  [][2]uintptr // parts of it that don't count
 	named []uintptr    // the addresses of those that have a name, sorted
 	own   []uintptr    // blocks that only have addresses, see Own
@@ -111,14 +114,14 @@ func plain(t *rtype) bool {
 
 // NewHolders prepares to look for who has the values of roots. data are the
 // parts of the program's image and of loaded modules with the variables that
-// have pointers, without those in skip, and named the addresses of all
-// variables.
-func NewHolders(roots []Root, data, skip [][2]uintptr, named []uintptr) (*Holders, error) {
+// have pointers, each with the address of a bitmap that tells which words are
+// some. Those in skip don't count. named are the addresses of all variables.
+func NewHolders(roots []Root, data [][3]uintptr, skip [][2]uintptr, named []uintptr) (*Holders, error) {
 	if !spansKnown() {
 		return nil, errVersion
 	}
 	h := &Holders{roots: roots, data: slices.Clone(data), skip: slices.Clone(skip), named: slices.Clone(named)}
-	slices.SortFunc(h.data, func(a, b [2]uintptr) int { return int(a[0]>>1) - int(b[0]>>1) })
+	slices.SortFunc(h.data, func(a, b [3]uintptr) int { return int(a[0]>>1) - int(b[0]>>1) })
 	slices.Sort(h.named)
 	h.grow(1 << 12)
 	return h, nil
@@ -214,7 +217,7 @@ func (h *Holders) gone() bool {
 	}
 	for _, d := range h.data {
 		for p := d[0]; p+8 <= d[1]; p += 8 {
-			if w := word(p); h.maybe(w) && h.hit(w) && !h.inRoot(p) && !h.inImage(p) && !h.skips(p) {
+			if w := word(p); h.maybe(w) && h.hit(w) && marked(d[2], (p-d[0])/8) && !h.inRoot(p) && !h.inImage(p) && !h.skips(p) {
 				h.Found = Holder{Where: Variable, At: p}
 				return false
 			}
@@ -238,6 +241,9 @@ func (h *Holders) span(s *mspan) bool {
 		}
 		i := (p - s.start) / s.size
 		b := s.start + i*s.size
+		if s.size <= 512 && heapBits(s, b)>>((p-b)/8)&1 == 0 {
+			continue
+		}
 		if isFree(s, i) || h.has(b) || p-uintptr(unsafe.Pointer(h.tables)) < unsafe.Sizeof(tables{}) {
 			continue
 		}
@@ -262,14 +268,24 @@ func (h *Holders) span(s *mspan) bool {
 	return true
 }
 
+// marked reports whether bit i of a bitmap is set.
+func marked(bits, i uintptr) bool {
+	p := bits + i/8
+	return **(**byte)(unsafe.Pointer(&p))>>(i%8)&1 != 0
+}
+
 // pointerAt reports whether there can be a pointer at p, in the block at b of
 // values of type t.
 func pointerAt(t *rtype, b, p, size uintptr) bool {
+	end := b + size
 	if headed(b, size) {
 		b += 8
 	}
 	if t.size == 0 || p < b {
 		return p >= b
+	}
+	if n := (end - b) / t.size; n > 0 && p-b >= n*t.size {
+		return false // no value has room there
 	}
 	for off := (p - b) % t.size; ; {
 		switch t.Kind() {
@@ -467,10 +483,16 @@ func (h *Holders) loose(p uintptr) {
 	}
 }
 
-// words notes what the words of a piece of memory point to.
+// words notes what the words of a variable or a block point to.
 func (h *Holders) words(p, n uintptr) {
-	for q := p; q+8 <= p+n; q += 8 {
-		h.loose(word(q))
+	bits := ^uintptr(0)
+	if s := spanOfHeap(p); s != nil && s.size <= 512 {
+		bits = heapBits(s, p)
+	}
+	for i := range n / 8 {
+		if i >= 64 || bits>>i&1 != 0 {
+			h.loose(word(p + i*8))
+		}
 	}
 }
 

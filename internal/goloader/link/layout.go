@@ -177,6 +177,17 @@ func ModuleData() (out [][2]uintptr) {
 	return out
 }
 
+// ModulePointers is like ModuleData, with the address of a bitmap for each part:
+// a bit for each word, which is set if the garbage collector takes the word for
+// a pointer.
+func ModulePointers() (out [][3]uintptr) {
+	for md := firstmoduledata; md != nil; md = md.next {
+		out = append(out, [3]uintptr{md.data, md.edata, uintptr(unsafe.Pointer(md.gcdatamask.bytedata))},
+			[3]uintptr{md.bss, md.ebss, uintptr(unsafe.Pointer(md.gcbssmask.bytedata))})
+	}
+	return out
+}
+
 // TypeLists returns the parts of the heap with the lists of all types that the
 // runtime has from Go 1.27 on, one for each module.
 func TypeLists(symPtr map[string]uintptr) (out [][2]uintptr) {

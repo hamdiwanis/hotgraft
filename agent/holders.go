@@ -64,7 +64,7 @@ func (o *olds) prepare() (err error) {
 			}
 		}
 	}
-	if o.holders, err = heap.NewHolders(o.roots, goloader.ModuleData(), append(slices.Clone(copies), trampoline.Setting()), named); err != nil {
+	if o.holders, err = heap.NewHolders(o.roots, goloader.ModulePointers(), append(slices.Clone(copies), trampoline.Setting()), named); err != nil {
 		return fmt.Errorf("initial value changed, and there is no telling what has the old one: %s: %w", o.names[0], err)
 	}
 	o.holders.Own(hostSyms)

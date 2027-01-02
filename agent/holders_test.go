@@ -94,7 +94,7 @@ func newConf(name string) *conf {
 }
 
 // image returns what the agent passes to NewHolders.
-func image(t *testing.T) (data [][2]uintptr, named []uintptr) {
+func image(t *testing.T) (data [][3]uintptr, named []uintptr) {
 	t.Helper()
 	if err := readHostSyms(); err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func image(t *testing.T) (data [][2]uintptr, named []uintptr) {
 			named = append(named, p)
 		}
 	}
-	return goloader.ModuleData(), named
+	return goloader.ModulePointers(), named
 }
 
 func holdersOf(t *testing.T, typed bool, vars ...any) *heap.Holders {
@@ -165,22 +165,13 @@ func TestHolders(t *testing.T) {
 		"pointer": &theConf, "struct": &theValue, "functions": &theFuncs, "regexp": &theRegexp, "map": &theMap, "template": &thePage,
 		"number": &theNumber, "text": &theText, "image": &theLoop, "images": &theLoops, "large map": &theLarge,
 	} {
-		for try := 1; ; try++ {
-			reset()
-			// What has been used is no different.
-			theRegexp.MatchString("aaa")
-			_ = thePage.Execute(&strings.Builder{}, 1)
-			someText = theConf.name + theMap["a"][0]
-			h := holdersOf(t, true, v)
-			if gone(h) {
-				break
-			}
-			// A block from before the types were noted can have a number that
-			// looks like a pointer to the value, until the value is another one.
-			if try == 3 || h.Found.Where != heap.Block || h.Found.Type != 0 {
-				t.Errorf("%s: %s has it, %+v, full %v, unclear %v, busy %v", name, who(h), h.Found.Where, h.Full, h.Unclear, h.Busy)
-				break
-			}
+		reset()
+		// What has been used is no different.
+		theRegexp.MatchString("aaa")
+		_ = thePage.Execute(&strings.Builder{}, 1)
+		someText = theConf.name + theMap["a"][0]
+		if h := holdersOf(t, true, v); !gone(h) {
+			t.Errorf("%s: %s has it, %+v, full %v, unclear %v, busy %v", name, who(h), h.Found.Where, h.Full, h.Unclear, h.Busy)
 		}
 	}
 	for _, c := range []struct {
@@ -232,6 +223,54 @@ func who(h *heap.Holders) string {
 		}
 		return goloader.TypeName(uintptr(h.Found.Type))
 	}())
+}
+
+type numbered struct {
+	p *int
+	n uintptr
+}
+
+var someNumbered numbered
+
+// A number can look like a pointer to the value. So can what is left in the end
+// of a block that has more room than its values need.
+func TestHoldersNumbers(t *testing.T) {
+	noteTypes(t)
+	for _, c := range []struct {
+		name string
+		put  func(p uintptr) any
+	}{
+		{"variable", func(p uintptr) any { someNumbered.n = p; return nil }},
+		{"block", func(p uintptr) any { return &numbered{n: p} }},
+		{"large block", func(p uintptr) any {
+			b := make([]numbered, 100)
+			b[50].n = p
+			return &b
+		}},
+		{"end of a block", func(p uintptr) any {
+			b := make([]user, 7) // 168 bytes of 176
+			*(*uintptr)(unsafe.Add(unsafe.Pointer(&b[0]), 168)) = p
+			return &b
+		}},
+		{"end of a large block", func(p uintptr) any {
+			b := make([]user, 42) // 1008 bytes of 1024, with the 8 in front
+			*(*uintptr)(unsafe.Add(unsafe.Pointer(&b[0]), 1008)) = p
+			return &b
+		}},
+	} {
+		theConf, somebody, someUser = newConf("name"), nil, nil
+		has := c.put(uintptr(unsafe.Pointer(theConf)))
+		if h := holdersOf(t, true, &theConf); !gone(h) {
+			t.Errorf("%s: %s has it", c.name, who(h))
+		}
+		// A pointer still counts.
+		someUser = theConf.list[0]
+		if gone(holdersOf(t, true, &theConf)) {
+			t.Errorf("%s: nobody has it", c.name)
+		}
+		runtime.KeepAlive(has)
+		someNumbered = numbered{}
+	}
 }
 
 // Without its type a value is followed all the same, or the answer is no.
@@ -327,7 +366,7 @@ func BenchmarkHolders(b *testing.B) {
 		many[i] = &account{i, user{fmt.Sprint(i), i}}
 	}
 	theConf = newConf("name")
-	h, err := heap.NewHolders([]heap.Root{{Addr: uintptr(unsafe.Pointer(&theConf)), Size: 8, Type: heap.TypeOf(reflect.TypeOf(theConf))}}, goloader.ModuleData(), nil, nil)
+	h, err := heap.NewHolders([]heap.Root{{Addr: uintptr(unsafe.Pointer(&theConf)), Size: 8, Type: heap.TypeOf(reflect.TypeOf(theConf))}}, goloader.ModulePointers(), nil, nil)
 	if err != nil {
 		b.Fatal(err)
 	}

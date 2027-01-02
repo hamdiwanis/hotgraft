@@ -181,4 +181,6 @@ func InitedBefore(symPtr map[string]uintptr, pkg string) ([]string, bool) {
 
 func ModuleData() [][2]uintptr { return link.ModuleData() }
 
+func ModulePointers() [][3]uintptr { return link.ModulePointers() }
+
 func TypeLists(symPtr map[string]uintptr) [][2]uintptr { return link.TypeLists(symPtr) }

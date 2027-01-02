@@ -252,6 +252,13 @@ func isFree(s *mspan, index uintptr) bool
 //go:linkname objBase runtime.(*mspan).objBase
 func objBase(s *mspan, addr uintptr) uintptr
 
+// heapBits returns the bitmap of the block at addr, which has up to 512 bytes: a
+// bit for each word, which is set if the garbage collector takes the word for a
+// pointer.
+//
+//go:linkname heapBits runtime.(*mspan).heapBitsSmallForAddr
+func heapBits(s *mspan, addr uintptr) uintptr
+
 //go:linkname gcphase runtime.gcphase
 var gcphase uint32
 
