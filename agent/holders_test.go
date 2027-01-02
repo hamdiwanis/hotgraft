@@ -14,6 +14,7 @@ import (
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader"
 	"github.com/hamdiwanis/hotgraft/internal/heap"
+	"github.com/hamdiwanis/hotgraft/internal/proto"
 	"github.com/hamdiwanis/hotgraft/internal/trampoline"
 )
 
@@ -370,6 +371,199 @@ func TestHoldersGoroutine(t *testing.T) {
 			t.Errorf("%s: %s has it after the goroutine is gone", name, who(h))
 		}
 	}
+}
+
+// startOf returns an image of the program from now on.
+func startOf(t *testing.T) heap.Image {
+	t.Helper()
+	im := hostImage(t)
+	var err error
+	if im.Start, err = heap.TakeSnapshot(goloader.Variables(nil)); err != nil {
+		t.Fatal(err)
+	}
+	return im
+}
+
+func plainFunc() string { return "plain" }
+
+// TestHoldersStart compares with what was there before.
+func TestHoldersStart(t *testing.T) {
+	noteTypes(t)
+	var number *int8
+	root := func(v any, stays bool) heap.Root {
+		p := reflect.ValueOf(v)
+		return heap.Root{Addr: p.Pointer(), Size: p.Elem().Type().Size(), Type: heap.TypeOf(p.Elem().Type()), Stays: stays}
+	}
+	look := func(im heap.Image, r heap.Root) *heap.Holders {
+		h, err := heap.NewHolders([]heap.Root{r}, im, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Own(hostSyms)
+		return h
+	}
+	for _, c := range []struct {
+		name          string
+		v             any
+		do            func()
+		changed, held bool
+	}{
+		{"nothing", &theConf, func() {}, false, false},
+		{"read", &theMap, func() { said = theMap["a"][0] }, false, false},
+		{"field", &theConf, func() { theConf.next.name = "x" }, true, false},
+		{"reflection", &theConf, func() { reflect.ValueOf(theConf.list[0]).Elem().FieldByName("Age").SetInt(33) }, true, false},
+		{"map", &theMap, func() { theMap["b"] = nil }, true, false},
+		{"and back", &theConf, func() { n := theConf.nums[0]; theConf.nums[0]++; theConf.nums[0] = n }, false, false},
+		{"small", &theNumber, func() { *theNumber = 3 }, true, false},
+		{"next to a small one", &theNumber, func() { *number = 3 }, false, false},
+		{"image", &theLimits, func() { theLimits[0].max++ }, true, false},
+		{"the same elsewhere", &theConf, func() { someUser = &user{Name: "someone"} }, false, false},
+		{"function", &theFuncs, func() { someFunc = theFuncs[0] }, false, true},
+		{"address of a variable", &theConf, func() { somebody, _ = theConf.any.(*conf) }, false, true},
+		{"what others had", &theFuncs, func() { someValue.fn() }, false, false},
+	} {
+		theConf, theMap, theNumber, number = newConf("name"), map[string][]string{"a": {strings.ToUpper("text")}}, new(int8), new(int8)
+		theConf.any, theFuncs, someValue = &theValue, []func() string{plainFunc}, conf{fn: plainFunc}
+		somebody, someUser, someFunc = nil, nil, nil
+		max := theLimits[0].max
+		im := startOf(t)
+		c.do()
+		h := look(im, root(c.v, false))
+		if ok := gone(h); ok == (c.changed || c.held) || h.Changed != c.changed {
+			t.Errorf("%s: changed %v, %s has it", c.name, h.Changed, who(h))
+		}
+		// Others may have one that only has to be as it was.
+		if ok := gone(look(im, root(c.v, true))); ok == c.changed {
+			t.Errorf("%s: it stays, but %v", c.name, ok)
+		}
+		theLimits[0].max = max
+	}
+
+	// A new value is as it was when the variable got it.
+	theConf = newConf("name")
+	im := startOf(t)
+	theConf = newConf("other")
+	r := root(&theConf, false)
+	if h := look(im, r); gone(h) || !h.Changed {
+		t.Error("the variable has not changed")
+	}
+	v := [1]*conf{theConf}
+	p := uintptr(unsafe.Pointer(&v))
+	im.Start.Set(r.Addr, p, 8)
+	bits := [1]byte{1}
+	im.Start.Add([][2]uintptr{{p, p + 8}}, [][3]uintptr{{p, p + 8, uintptr(unsafe.Pointer(&bits))}})
+	v[0] = nil
+	if h := look(im, r); !gone(h) {
+		t.Errorf("the new value changed: %v, %s has it", h.Changed, who(h))
+	}
+	theConf.nums[0]++
+	if h := look(im, r); gone(h) || !h.Changed {
+		t.Error("the new value has not changed")
+	}
+	runtime.KeepAlive(&v)
+	runtime.KeepAlive(number)
+	theConf, theFuncs, someValue, someFunc, somebody = nil, nil, conf{}, nil, nil
+}
+
+// TestHoldersNew looks at functions that the new value has too.
+func TestHoldersNew(t *testing.T) {
+	noteTypes(t)
+	type row struct {
+		name string
+		fn   func() string
+	}
+	other := func() string { return "other" }
+	rows := func(fs ...func() string) []row {
+		l := []row{}
+		for i, f := range fs {
+			l = append(l, row{fmt.Sprint(i), f})
+		}
+		return l
+	}
+	one := &conf{fn: plainFunc}
+	for _, c := range []struct {
+		name     string
+		old, new any
+		gone     bool
+	}{
+		{"the same place", rows(plainFunc, other), rows(plainFunc, other), true},
+		{"another one changed", rows(plainFunc, other), rows(plainFunc, plainFunc), true},
+		{"longer", rows(plainFunc), rows(plainFunc, other), true},
+		{"swapped", rows(plainFunc, other), rows(other, plainFunc), false},
+		{"also elsewhere", rows(plainFunc, plainFunc), rows(plainFunc, other), false},
+		{"without it", rows(plainFunc), rows(), false},
+		{"a map", map[string]func() string{"a": plainFunc}, map[string]func() string{"a": plainFunc}, false},
+		{"several ways", []*conf{one, one}, []*conf{{fn: plainFunc}, {fn: other}}, false},
+		{"none", rows(plainFunc), nil, false},
+	} {
+		theAny, newAny, someFunc = c.old, c.new, nil
+		im := startOf(t)
+		someFunc = plainFunc
+		p := reflect.ValueOf(&theAny)
+		r := heap.Root{Addr: p.Pointer(), Size: 16, Type: heap.TypeOf(p.Type().Elem()), New: reflect.ValueOf(&newAny).Pointer()}
+		h, err := heap.NewHolders([]heap.Root{r}, im, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Own(hostSyms)
+		if ok := gone(h); ok != c.gone {
+			t.Errorf("%s: %v, %s has it", c.name, ok, who(h))
+		}
+	}
+	theAny, newAny, someFunc = nil, nil, nil
+}
+
+var theAny, newAny any
+
+// TestUnchangedBusy asks again when the garbage collector is at work.
+func TestUnchangedBusy(t *testing.T) {
+	if err := readHostSyms(); err != nil {
+		t.Fatal(err)
+	}
+	memory, err := heap.TakeSnapshot(goloader.Variables(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer began.Store(began.Swap(&beginning{memory: memory}))
+	done := make(chan bool)
+	go func() {
+		defer close(done)
+		many := make([]*conf, 50_000) // something to do for it
+		for i := range many {
+			many[i] = &conf{nums: make([]int, 3)}
+		}
+		for range 60 {
+			runtime.GC()
+		}
+		runtime.KeepAlive(many)
+	}()
+	in := proto.Init{Vars: []string{"main.x"}, Uses: []proto.Again{{Name: "runtime.buildVersion", Type: "type:string", Size: 16}}}
+	for n := 0; ; n++ {
+		if err := unchanged(in); err != nil {
+			t.Fatalf("after %d times: %v", n, err)
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
+}
+
+func BenchmarkSnapshot(b *testing.B) {
+	if err := readHostSyms(); err != nil {
+		b.Fatal(err)
+	}
+	many := map[int]*account{}
+	for i := range 100_000 {
+		many[i] = &account{i, user{fmt.Sprint(i), i}}
+	}
+	for b.Loop() {
+		if _, err := heap.TakeSnapshot(goloader.Variables(nil)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	runtime.KeepAlive(many)
 }
 
 func TestPartOf(t *testing.T) {

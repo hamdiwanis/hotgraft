@@ -45,6 +45,7 @@ func (o *olds) add(v *trampoline.Value, a proto.Again, mod *goloader.CodeModule)
 	p := mod.Values[a.Name]
 	o.copies, o.all = append(o.copies, [2]uintptr{p, p + uintptr(a.Size)}), append(o.all, a.Name)
 	o.root(variable(a.Name), a, "", mod)
+	o.roots[len(o.roots)-1].New = p
 }
 
 // use adds a variable that must be as it was, since those in by are computed
@@ -88,6 +89,7 @@ func unchanged(in proto.Init) error {
 	if err := o.prepare(); err != nil {
 		return err
 	}
+	t0 := time.Now()
 	for {
 		gone := false
 		trampoline.Stopped(func() { gone = o.holders.Gone() })
@@ -96,6 +98,8 @@ func unchanged(in proto.Init) error {
 			return nil
 		case o.holders.Changed:
 			return o.changed()
+		case o.holders.Busy && time.Since(t0) < layoutLimit: // the garbage collector runs
+			time.Sleep(time.Millisecond)
 		case !o.holders.Grow():
 			return fmt.Errorf("%s, and there is no telling whether what it uses is as it was: %s", what, vars)
 		}

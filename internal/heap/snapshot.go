@@ -22,10 +22,59 @@ type Snapshot struct {
 	full   bool
 }
 
-// memory is a copy of a part of memory.
+// memory is a copy of a part of memory, in pages. One with nothing but zeros is
+// nil: most of a large array that is not in use is like that, and package
+// crypto/internal/fips140/drbg alone has one of 32 MiB.
 type memory struct {
-	at   uintptr
-	data []byte
+	at, size uintptr
+	pages    [][]byte
+}
+
+const copyPage = 4 << 10
+
+func (m *memory) page(i int) []byte {
+	p := uintptr(i) * copyPage
+	return bytesAt(m.at+p, min(copyPage, m.size-p))
+}
+
+// prepare makes room for the pages that have something.
+func (m *memory) prepare() {
+	for i := range m.pages {
+		if p := m.page(i); m.pages[i] == nil && !zero(p) {
+			m.pages[i] = make([]byte, len(p))
+		}
+	}
+}
+
+// copy reports whether there was room for all pages.
+func (m *memory) copy() bool {
+	for i, to := range m.pages {
+		if p := m.page(i); to != nil {
+			copy(to, p)
+		} else if !zero(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func zero(b []byte) bool {
+	for ; len(b) >= 8; b = b[8:] {
+		if *(*uint64)(unsafe.Pointer(&b[0])) != 0 {
+			return false
+		}
+	}
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func newMemory(v [2]uintptr) memory {
+	size := v[1] - v[0]
+	return memory{v[0], size, make([][]byte, (size+copyPage-1)/copyPage)}
 }
 
 // TakeSnapshot copies the parts vars of memory, which are variables, and looks at
@@ -37,7 +86,7 @@ func TakeSnapshot(vars [][2]uintptr) (*Snapshot, error) {
 	s := &Snapshot{}
 	for _, v := range vars {
 		if v[0] < v[1] {
-			s.vars = append(s.vars, memory{v[0], make([]byte, v[1]-v[0])})
+			s.vars = append(s.vars, newMemory(v))
 		}
 	}
 	s.sort()
@@ -55,10 +104,16 @@ func TakeSnapshot(vars [][2]uintptr) (*Snapshot, error) {
 	}
 	trampoline.Stopped(count)
 	for {
+		for i := range s.vars {
+			s.vars[i].prepare()
+		}
+		copied := true
 		s.blocks, s.n, s.full = make([][2]uintptr, tableSize(n+n/8)), 0, false
 		trampoline.Stopped(func() {
-			for _, m := range s.vars {
-				copy(m.data, bytesAt(m.at, uintptr(len(m.data))))
+			for i := range s.vars {
+				if copied = s.vars[i].copy(); !copied {
+					return
+				}
 			}
 			own := uintptr(unsafe.Pointer(&s.blocks[0]))
 			for _, span := range spans() {
@@ -75,7 +130,7 @@ func TakeSnapshot(vars [][2]uintptr) (*Snapshot, error) {
 				count()
 			}
 		})
-		if !s.full {
+		if copied && !s.full {
 			return s, nil
 		}
 	}
@@ -173,32 +228,50 @@ func (s *Snapshot) Has(p, size uintptr) bool {
 	return true
 }
 
-// find returns the copy of the size bytes at p, which are of variables.
-func (s *Snapshot) find(p, size uintptr) []byte {
+// part returns the part of the variables that has the size bytes at p.
+func (s *Snapshot) part(p, size uintptr) *memory {
 	i, j := 0, len(s.vars)
 	for i < j {
-		if m := (i + j) / 2; s.vars[m].at+uintptr(len(s.vars[m].data)) <= p {
+		if m := (i + j) / 2; s.vars[m].at+s.vars[m].size <= p {
 			i = m + 1
 		} else {
 			j = m
 		}
 	}
-	if i == len(s.vars) || p < s.vars[i].at || p-s.vars[i].at+size > uintptr(len(s.vars[i].data)) {
+	if i == len(s.vars) || p < s.vars[i].at || p-s.vars[i].at+size > s.vars[i].size {
 		return nil
 	}
-	return s.vars[i].data[p-s.vars[i].at:][:size]
+	return &s.vars[i]
 }
 
 func (s *Snapshot) variable(p, size uintptr) bool {
-	was := s.find(p, size)
-	return was != nil && string(was) == string(bytesAt(p, size))
+	m := s.part(p, size)
+	if m == nil {
+		return false
+	}
+	for size > 0 {
+		i, off := (p-m.at)/copyPage, (p-m.at)%copyPage
+		n := min(size, copyPage-off)
+		if was, is := m.pages[i], bytesAt(p, n); was == nil && !zero(is) || was != nil && string(was[off:off+n]) != string(is) {
+			return false
+		}
+		p, size = p+n, size-n
+	}
+	return true
 }
 
 // Set tells that the size bytes at p, of a variable or of a value that is on the
 // heap, now are as their initialization leaves them: as those at from.
 func (s *Snapshot) Set(p, from, size uintptr) {
-	if was := s.find(p, size); was != nil {
-		copy(was, bytesAt(from, size))
+	if m := s.part(p, size); m != nil {
+		for size > 0 {
+			i, off := int((p-m.at)/copyPage), (p-m.at)%copyPage
+			if m.pages[i] == nil {
+				m.pages[i] = make([]byte, len(m.page(i)))
+			}
+			n := uintptr(copy(m.pages[i][off:], bytesAt(from, size)))
+			p, from, size = p+n, from+n, size-n
+		}
 	} else if span := spanOfHeap(p); span != nil {
 		s.reserve(1)
 		s.put(span, objBase(span, p))
@@ -211,8 +284,11 @@ func (s *Snapshot) Set(p, from, size uintptr) {
 // has to be as it was.
 func (s *Snapshot) Add(vars [][2]uintptr, pointers [][3]uintptr) {
 	for _, v := range vars {
-		if v[0] < v[1] && s.find(v[0], v[1]-v[0]) == nil {
-			s.vars = append(s.vars, memory{v[0], slices.Clone(bytesAt(v[0], v[1]-v[0]))})
+		if v[0] < v[1] && s.part(v[0], v[1]-v[0]) == nil {
+			m := newMemory(v)
+			m.prepare()
+			m.copy()
+			s.vars = append(s.vars, m)
 		}
 	}
 	s.sort()
