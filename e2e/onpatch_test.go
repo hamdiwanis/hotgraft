@@ -646,9 +646,9 @@ func TestJSONEmbed(t *testing.T) {
 		}
 	}
 	next("watching")
-	writeFiles(t, dir, map[string]string{"web/a.txt": "1"})
+	save(t, s, map[string]string{"web/a.txt": "1"})
 	next("unchanged")
-	writeFiles(t, dir, map[string]string{"web/a.txt": "2"})
+	save(t, s, map[string]string{"web/a.txt": "2"})
 	if e := next("restarting"); len(e.Reasons) != 1 || e.Reasons[0] != filepath.FromSlash("embedded file changed: web/a.txt") {
 		t.Errorf("restarting because of %q", e.Reasons)
 	}
