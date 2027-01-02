@@ -4,6 +4,8 @@ package e2e
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -234,6 +236,21 @@ func check() string {
 	s := startFlags(t, map[string]string{"main.go": prog, "web/a.txt": "a"}, "-live-embeds")
 	stop := make(chan bool)
 	var wg sync.WaitGroup
+	// Each goroutine keeps its connection: Windows runs out of ports otherwise.
+	c := http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 8}}
+	defer c.CloseIdleConnections()
+	page := func() string {
+		resp, err := c.Get(s.base + "/")
+		if err != nil {
+			return err.Error()
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err.Error()
+		}
+		return string(b)
+	}
 	for range 8 {
 		wg.Go(func() {
 			for {
@@ -242,7 +259,7 @@ func check() string {
 					return
 				default:
 				}
-				if got := s.Body("/"); got != "fine\n" {
+				if got := page(); got != "fine\n" {
 					t.Errorf("the page is %q", got)
 					return
 				}

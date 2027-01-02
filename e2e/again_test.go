@@ -4,8 +4,10 @@ package e2e
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // againProg is a server with the package-level declarations decls, whose page
@@ -178,7 +180,7 @@ func TestAgainRestarts(t *testing.T) {
 		{"part of an address", "strings net", "var base = net.ParseIP(`10.0.0.1`)\n\nfunc next() string { ip := base.To4(); ip[3]++; return ip.String() }\n\nvar done bool\n\nfunc use() string {\n\tif !done {\n\t\tdone = true\n\t\tnext()\n\t}\n\treturn base.String() + strings.ToUpper(``)\n}", `use()`, "10.0.0.1", "10.0.1.1", "10.0.1.2", "initial value changed, and the program may have changed it since: main.base"},
 		{"map in a list", "", "func hdr(s string) http.Header { return http.Header{`X`: {s}} }\n\nvar hs = []http.Header{hdr(`1`)}\n\nvar done bool\n\nfunc use() string {\n\tif !done {\n\t\tdone = true\n\t\ths[0].Set(`Token`, `secret`)\n\t}\n\treturn hs[0].Get(`X`) + hs[0].Get(`Token`)\n}", `use()`, "hdr(`1`)", "hdr(`2`)", "2secret", "initial value changed, and the program may have changed it since: main.hs"},
 		{"weak pointer", "weak strings runtime", "type conf struct{ name string }\n\nfunc newConf(s string) *conf { return &conf{strings.ToUpper(s)} }\n\nvar confs = map[string]*conf{`a`: newConf(`x`)}\n\nvar w weak.Pointer[conf]\n\nfunc (y *conf) each(f func(*conf)) { f(y) }\n\nvar done bool\n\nfunc use() string {\n\tif !done {\n\t\tdone = true\n\t\tconfs[`a`].each(func(x *conf) { w = weak.Make(x) })\n\t}\n\treturn func() string { runtime.GC(); if p := w.Value(); p != nil { return p.name }; return `gone` }()\n}", `use()`, "newConf(`x`)", "newConf(`y`)", "Y", "initial value changed, and the program has weak pointers, finalizers or cleanups, which may be for the old one: main.confs"},
-		{"needs the time zone of the environment", "strings time", "var when = time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC).Format(time.Kitchen)\n\nvar done bool\n\nfunc use() string {\n\tif !done {\n\t\tdone = true\n\t\tos.Setenv(`TZ`, `Asia/Tokyo`)\n\t}\n\treturn when + strings.ToUpper(``)\n}", `use()`, "time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)", "time.Unix(0, 0)", "12:00AM", "initial value changed, and the program has set the local time zone: main.when"},
+		{"needs the time zone of the environment", "strings time", "var when = time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC).Format(time.Kitchen)\n\nvar done bool\n\nfunc use() string {\n\tif !done {\n\t\tdone = true\n\t\tos.Setenv(`TZ`, `Asia/Tokyo`)\n\t}\n\treturn when + strings.ToUpper(``)\n}", `use()`, "time.Date(2020, 1, 1, 12, 0, 0, 0, time.UTC)", "time.Unix(0, 0)", time.Unix(0, 0).Format(time.Kitchen), "initial value changed, and the program has set the local time zone: main.when"},
 		{"type held elsewhere", "reflect strings", "var types = map[string]reflect.Type{strings.ToLower(`A`): reflect.TypeOf(1)}\n\ntype user struct { typ reflect.Type }\n\nvar u *user\n\nvar done bool\n\nfunc use() string {\n\tif !done {\n\t\tdone = true\n\t\tu = &user{types[`a`]}\n\t}\n\treturn fmt.Sprint(u.typ)\n}", `use()`, "reflect.TypeOf(1)", "reflect.TypeOf(``)", "string", "initial value changed, and other code may have a part of the old one: main.types"},
 		{"needs the working directory", "path/filepath", "var root = abs(`one`)\n\nfunc abs(s string) string { p, err := filepath.Abs(s); return fmt.Sprint(filepath.Base(p), err) }\n\nfunc use() string { os.Chdir(`/`); return root }", `use()`, "abs(`one`)", "abs(`two`)", "two<nil>", "initial value changed, and computing the new one uses filepath.Abs, but the program changes its working directory: main.root"},
 		{"needs the local time zone", "time", "var epoch = time.Unix(0, 0).UTC().Format(time.RFC3339)\n\nfunc use() string { time.Local = time.UTC; return epoch }", `use()`, "Unix(0, 0)", "Unix(1, 0)", "1970-01-01T00:00:01Z", "initial value changed, and computing the new one uses time.Unix, but the program sets time.Local: main.epoch"},
@@ -192,6 +194,40 @@ func TestAgainRestarts(t *testing.T) {
 			}
 			step(t, s, "changed", againProg(tc.imports, decls, tc.show), Restart, "2 "+tc.after)
 			because(t, s, tc.reason)
+		})
+	}
+}
+
+// TestAgainLinked is about a program that the Go linker links alone, which is
+// what there is without cgo. The literals of initial values have no symbols
+// then, and the first one of all is where the linker has a symbol of its own.
+func TestAgainLinked(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("hgo needs cgo on macOS")
+	}
+	t.Setenv("CGO_ENABLED", "0")
+	for _, tc := range []struct {
+		name, show string
+		want       Verdict
+		after      string
+	}{
+		{"read", "hs[0].Get(`X`) + hs[0].Get(`Token`)", Patched, "2"},
+		{"changed", "token()", Restart, "2secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := func(n string) map[string]string {
+				return againProg("", "func hdr(s string) http.Header { return http.Header{`X`: {s}} }\n\nvar hs = []http.Header{hdr(`"+n+"`)}\n\nvar done bool\n\nfunc token() string {\n\tif !done {\n\t\tdone = true\n\t\ths[0].Set(`Token`, `secret`)\n\t}\n\treturn hs[0].Get(`X`) + hs[0].Get(`Token`)\n}", tc.show)
+			}
+			s := startOne(t, prog("1"))
+			s.Body("/")
+			after := "2 "
+			if tc.want == Patched {
+				after = "3 "
+			}
+			step(t, s, "changed", prog("2"), tc.want, after+tc.after)
+			if tc.want == Restart {
+				because(t, s, "initial value changed, and the program may have changed it since: main.hs")
+			}
 		})
 	}
 }
