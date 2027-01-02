@@ -72,8 +72,7 @@ func page() string {
 	step(t, s, "with a function", prog("30", `"hey"`, "", `"v2 "+`+show), Patched, "v2 9 30 hey []")
 	step(t, s, "back", prog("10", `"hi"`, a, show), Patched, "10 10 hi [a1[x]<nil> f10]")
 	step(t, s, "computed", prog("double(5)", `"hi"`, a, show), Patched, "11 10 hi [a1[x]<nil> f10]")
-	step(t, s, "computed elements", prog("10", `"hi"`, `{name: "a", n: double(1)}`, show), Restart, "2 10 hi [a2[]<nil>]")
-	because(t, s, "initial value changed, and other code has a copy of the old one (field next): main.rows")
+	step(t, s, "computed elements", prog("10", `"hi"`, `{name: "a", n: double(1)}`, show), Patched, "12 10 hi [a2[]<nil>]")
 	step(t, s, "another type", prog("10.5", `"hi"`, a, show), Restart, "2 10.5 hi [a1[x]<nil> f10]")
 	log := s.Log()
 	for _, want := range []string{"patched main.limit ·", "patched main.title ·", "patched main.rows ·", "patched main.page, main.limit, main.rows ·"} {
