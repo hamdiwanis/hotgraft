@@ -123,10 +123,11 @@ func CheckInits(objects map[string]string, without []string, pkgPath string, aft
 			w.again[a.Name] = true
 		}
 	}
-	for _, in := range inits {
+	for i, in := range inits {
 		for _, v := range in.Vars {
 			delete(w.later, v)
 		}
+		w.used = &inits[i]
 		if name, why := w.from(in.Func); why != "" {
 			return &InitUse{in.Vars, name, why}
 		}
@@ -177,6 +178,7 @@ type initWalk struct {
 	pkg          *types.Package
 	steady       *steady
 	old          map[string]bool // what holdsOld said
+	used         *proto.Init     // what from notes what it finds in: Uses, Dir, Env and Local
 }
 
 // from follows what the function fn uses, and stops at the first thing that it
@@ -208,6 +210,9 @@ func (w *initWalk) from(fn string) (name, why string) {
 			if _, stored := runs.stored[f]; stored {
 				continue
 			}
+			w.used.Env = w.used.Env || slices.Contains(readEnv, f)
+			w.used.Dir = w.used.Dir || slices.Contains(readDir, f)
+			w.used.Local = w.used.Local || slices.Contains(readLocal, f)
 			switch {
 			case slices.ContainsFunc(w.without, func(p string) bool { return strings.HasPrefix(name, p+".") }):
 				return f, "which is in a package that uses cgo"
@@ -237,6 +242,7 @@ func (w *initWalk) from(fn string) (name, why string) {
 				old = u.old // the compiler's own
 			case !w.isFresh(name) && w.variable(name) != "":
 				typ := w.variable(name)
+				w.use(name, typeNameOf(w.pkg, name, sym.Type), sym.Size)
 				keeps := w.steady.keeps(w.pkg, name)
 				if w.uses.Changes(name, typ) && !keeps || isFunc(typ) && len(sym.Reloc) == 0 {
 					return f, "which the program may change"
@@ -258,6 +264,13 @@ func (w *initWalk) from(fn string) (name, why string) {
 		}
 	}
 	return "", ""
+}
+
+// use notes that the function uses a variable of the program.
+func (w *initWalk) use(name, typ string, size int64) {
+	if !slices.ContainsFunc(w.used.Uses, func(a proto.Again) bool { return a.Name == name }) {
+		w.used.Uses = append(w.used.Uses, proto.Again{Name: name, Type: typ, Size: size})
+	}
 }
 
 // isFresh reports whether a function or variable comes with the patch, and the

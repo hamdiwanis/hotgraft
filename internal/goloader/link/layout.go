@@ -146,6 +146,41 @@ func GenericOf(typ uintptr) string {
 	return obj.PathToPrefix(t.PkgPath()) + "." + name
 }
 
+// HostModule tells where the runtime.moduledata of the program is, before its
+// symbols are known.
+func HostModule(md unsafe.Pointer) { firstmoduledata = (*moduledata)(md) }
+
+// AfterInit makes the program call f when all packages are initialized, right
+// before main. It is for a package that is being initialized now. If there is
+// nothing else to initialize, it returns false.
+func AfterInit(f func()) bool {
+	tasks := firstmoduledata.inittasks
+	for i := len(tasks) - 1; i >= 0; i-- {
+		t := tasks[i]
+		if t.state != 0 || t.nfns == 0 {
+			continue
+		}
+		// The runtime reads the address of each function when it calls it.
+		last := (*uintptr)(unsafe.Add(unsafe.Pointer(t), unsafe.Sizeof(*t)+uintptr(t.nfns-1)*unsafe.Sizeof(uintptr(0))))
+		lastInit, afterInit = *last, f
+		call := callLastInit
+		*last = **(**uintptr)(unsafe.Pointer(&call))
+		return true
+	}
+	return false
+}
+
+var (
+	lastInit  uintptr
+	afterInit func()
+)
+
+func callLastInit() {
+	p := &lastInit // a function value points to where the code's address is
+	(*(*func())(unsafe.Pointer(&p)))()
+	afterInit()
+}
+
 func initedBefore(md *moduledata, tasks map[uintptr]string, pkg string) (before []string, ok bool) {
 	for _, t := range md.inittasks {
 		name := tasks[uintptr(unsafe.Pointer(t))]
@@ -190,10 +225,17 @@ func ModulePointers() (out [][3]uintptr) {
 }
 
 // Variables returns the parts of memory with all package-level variables, also
-// those without pointers. mods are the patches.
+// those without pointers, but not that for the code of patches. mods are the
+// patches.
 func Variables(mods []*CodeModule) (out [][2]uintptr) {
+	pool, end := mmap.Pool()
 	for md := firstmoduledata; md != nil; md = md.next {
-		out = append(out, [2]uintptr{md.data, md.edata}, [2]uintptr{md.bss, md.ebss}, [2]uintptr{md.noptrbss, md.enoptrbss})
+		out = append(out, [2]uintptr{md.data, md.edata}, [2]uintptr{md.bss, md.ebss})
+		if md.noptrbss <= pool && end <= md.enoptrbss {
+			out = append(out, [2]uintptr{md.noptrbss, pool}, [2]uintptr{end, md.enoptrbss})
+		} else {
+			out = append(out, [2]uintptr{md.noptrbss, md.enoptrbss})
+		}
 		from, to := md.noptrdata, md.enoptrdata
 		if i := slices.IndexFunc(mods, func(m *CodeModule) bool { return m.module == md }); i >= 0 {
 			from += uintptr(mods[i].noPtrTypeDataLen + mods[i].noPtrItabDataLen) // types are not variables

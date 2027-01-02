@@ -3,6 +3,7 @@ package goloader
 import (
 	"io"
 	"reflect"
+	"unsafe"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/link"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/mmap"
@@ -180,6 +181,10 @@ func InitedBefore(symPtr map[string]uintptr, pkg string) ([]string, bool) {
 }
 
 func ModuleData() [][2]uintptr { return link.ModuleData() }
+
+func HostModule(md unsafe.Pointer) { link.HostModule(md) }
+
+func AfterInit(f func()) bool { return link.AfterInit(f) }
 
 func ModulePointers() [][3]uintptr { return link.ModulePointers() }
 

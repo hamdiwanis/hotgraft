@@ -50,6 +50,14 @@ type Init struct {
 	// Reads are variables that must still have their initial value, Old: the
 	// functions use them.
 	Reads []Value `json:"reads,omitempty"`
+	// Uses are variables of the program that the function may use. They must be
+	// as they were when main began.
+	Uses []Again `json:"uses,omitempty"`
+	// Dir, Env and Local are set if it may use the working directory, the
+	// environment variables or time.Local. These have to be the same too.
+	Dir   bool `json:"dir,omitempty"`
+	Env   bool `json:"env,omitempty"`
+	Local bool `json:"local,omitempty"`
 	// Unset are variables without an initial value that the package's init
 	// refers to, to compute that of others. If the program was linked without
 	// one, it is zero, and init has not set it.

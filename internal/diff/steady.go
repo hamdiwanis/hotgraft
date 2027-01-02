@@ -77,27 +77,17 @@ type steady struct {
 	near  Pointers
 	depth int
 	own   func(path string) bool // whether the program's own code has the package
-	// leaks is as Around.Leaks, and patched as Around.Patched.
-	leaks   func(pkgPath string) Leaks
-	patched map[string]bool
 	// funcs is whether there is a function in the value. It may have state.
 	funcs bool
-	// errs is whether there is an error in it, but for the variable itself.
-	errs bool
+	// any is whether there is an interface in it, besides error. Then what has a
+	// name there is all that is known.
+	any bool
 	// reads is set if it only matters that the variable is as it was. Others can
 	// have a copy, but through a pointer they can also change what it points to.
 	reads bool
-	// made reports whether the value may have a pointer to a value of the type
-	// that the initialization made. If not, it points to variables, which stay.
-	// It can be nil.
-	made func(t types.Type) bool
 	// at is the field that the answer is about, if it is not the variable.
 	at   string
 	seen map[seen]bool
-	// unseen reports whether the value may have a function that the search of the
-	// memory does not find a copy of (holders.go): one that captured nothing. If
-	// it is nil, it may.
-	unseen func() bool
 }
 
 // place is where a part of the value is.
@@ -169,6 +159,29 @@ func (s *steady) keeps(pkg *types.Package, name string) bool {
 	return r.variable(v, o.Type()) == ""
 }
 
+// typeNameOf returns the symbol of the type of a variable, which typ is, if the
+// object that it is from has no name for that (see obj.UnnamedType): it is one of
+// another package. pkg is as for keeps.
+func typeNameOf(pkg *types.Package, name, typ string) string {
+	in, v := symbolPackage(name)
+	p := findPackage(pkg, in)
+	if _, _, unnamed := obj.UnnamedType(typ); !unnamed || p == nil {
+		return typ
+	}
+	o, ok := p.Scope().Lookup(v).(*types.Var)
+	if !ok {
+		return typ
+	}
+	t, star := types.Unalias(o.Type()), ""
+	if p, ok := t.(*types.Pointer); ok {
+		t, star = types.Unalias(p.Elem()), "*"
+	}
+	if n, ok := t.(*types.Named); ok && n.Obj().Pkg() != nil && n.TypeArgs() == nil {
+		return "type:" + star + typeSymbol(n)
+	}
+	return typ
+}
+
 // part looks at a part of the value, of type t, and at all that is in it. Every
 // part goes through here, wherever it is: the variable itself, fields, elements
 // and what a pointer leads to.
@@ -187,16 +200,15 @@ func (s *steady) part(at place, t types.Type) string {
 	s.seen[key] = true
 
 	u := t.Underlying()
-	_, pointer := u.(*types.Pointer)
 	_, slice := u.(*types.Slice)
 	_, isBasic := u.(*types.Basic)
-	copied, elsewhere := kept, kept
+	copied := kept
 	if at.elem {
-		copied, elsewhere = partly, partly
+		copied = partly
 	}
 
 	// Could code have changed it?
-	if s.depth > 0 && s.has("&", name) && (at.shared || slice) { // &x.list[i] in a copy x is in this list
+	if s.reads && s.depth > 0 && s.has("&", name) && (at.shared || slice) { // &x.list[i] in a copy x is in this list
 		return mayHave
 	}
 	// A number in a struct that nothing points to is changed in a copy of that.
@@ -204,16 +216,8 @@ func (s *steady) part(at place, t types.Type) string {
 	if !at.elem && s.has("<", name) && (s.depth == 0 || at.shared || !isBasic) {
 		return mayHave
 	}
-	if _, ok := u.(*types.Array); ok && s.has("[:]", name) {
+	if _, ok := u.(*types.Array); ok && s.reads && s.has("[:]", name) {
 		return mayHave
-	}
-	if pointer && (s.depth > 0 || at.elem) && s.made != nil && !s.made(u.(*types.Pointer).Elem()) {
-		// It points to a variable, which stays. The memory of the program does not
-		// tell who else has the address from here.
-		if !s.reads && s.has("$", name) {
-			return elsewhere
-		}
-		return ""
 	}
 
 	// Could code have copied it, or something that goes on with it?
@@ -223,14 +227,17 @@ func (s *steady) part(at place, t types.Type) string {
 	if !s.reads && s.bound(t, func(m string) bool { return s.has("^", name+"."+m) || at.elem && s.uses.has("^"+m) }) {
 		return copied
 	}
+	if !s.reads && !slices.Contains(lazy, typeName(t)) {
+		return s.parts(at, t)
+	}
 	if k, ok := immutable[typeName(t)]; ok {
 		for _, m := range k.changes {
 			if s.has("", name+"."+m) || at.elem && s.uses.has("!"+m) {
 				return mayHave
 			}
 		}
-		if !s.reads && (pointer && !at.elem && s.has("@", name) || hidden(t, false) && s.has("$", name)) {
-			return copied
+		if !s.reads && !at.elem && s.has("@", name) {
+			return copied // code can call the method of that
 		}
 		return ""
 	}
@@ -254,21 +261,11 @@ func (s *steady) part(at place, t types.Type) string {
 		if !isError(t) {
 			return opaque
 		}
-		s.errs = s.errs || s.depth > 0 || at.elem
 	case *types.Signature:
 		s.funcs = true
-		if !s.reads && (has && !at.elem || s.has("$", name) && s.static()) {
-			return copied
-		}
 	case *types.Pointer:
-		if has && !s.reads {
-			return copied
-		}
 		if _, ok := u.Elem().Underlying().(*types.Struct); !ok {
 			return mayHave // through the pointer
-		}
-		if at.elem && !s.reads && slices.ContainsFunc(methodsOf(t), func(f *types.Func) bool { return s.uses.has("!"+f.Name()) && s.leaves(f) }) {
-			return copied
 		}
 		return s.fields(place{name: name, elem: at.elem, shared: true, level: at.level}, u.Elem())
 	case *types.Map:
@@ -276,7 +273,7 @@ func (s *steady) part(at place, t types.Type) string {
 			return copied
 		}
 		in.shared = false // nothing can point to one
-		if (refers(u.Key().Underlying()) || hidden(u.Key(), true)) && s.has("~", name) {
+		if (refers(u.Key().Underlying()) || hidden(u.Key())) && s.has("~", name) {
 			return partly
 		}
 		if why := s.part(in, u.Key()); why != "" {
@@ -297,13 +294,44 @@ func (s *steady) part(at place, t types.Type) string {
 		if has && !at.elem && !s.flat(t) {
 			return copied
 		}
-		if !s.reads && s.has("$", name) && hidden(t, s.static()) {
-			return copied
-		}
 		at.shared = at.shared || !at.elem && s.has("!", name)
 		return s.fields(at, t)
 	default:
 		return mayHave
+	}
+	return ""
+}
+
+// parts looks at what is in a part of a value that is computed again. What the
+// program has of it, and whether that is as it was, the agent finds in the memory.
+func (s *steady) parts(at place, t types.Type) string {
+	if typeName(t) == "reflect.Type" && s.has("$", at.name) {
+		return partly // there is no telling from where others have a type
+	}
+	in := place{name: at.name, elem: true, shared: at.shared, level: min(at.level+1, levels)}
+	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		s.any = s.any || !isError(t)
+	case *types.Pointer:
+		if _, ok := u.Elem().Underlying().(*types.Struct); ok {
+			at.shared = true
+			return s.fields(at, u.Elem())
+		}
+		in.shared = true
+		return s.part(in, u.Elem())
+	case *types.Map:
+		in.shared = false // nothing can point to one
+		if why := s.part(in, u.Key()); why != "" {
+			return why
+		}
+		return s.part(in, u.Elem())
+	case *types.Slice:
+		return s.part(in, u.Elem())
+	case *types.Array:
+		return s.part(in, u.Elem())
+	case *types.Struct:
+		at.shared = at.shared || !at.elem && s.has("!", at.name)
+		return s.fields(at, t)
 	}
 	return ""
 }
@@ -330,10 +358,9 @@ func refers(u types.Type) bool {
 	return false
 }
 
-// hidden reports whether a copy of a value of type t can have something that the
-// search of the memory does not find: what is in the program from the beginning
-// and has a name, or never changes. funcs is whether there are such functions.
-func hidden(t types.Type, funcs bool) bool {
+// hidden reports whether a value of type t can have something that is in the
+// program from the beginning, and that others can have from there as well.
+func hidden(t types.Type) bool {
 	switch name := typeName(t); name {
 	case "*time.Location", "reflect.Type", "crypto/elliptic.Curve", "crypto/mldsa.Parameters":
 		return true
@@ -342,20 +369,18 @@ func hidden(t types.Type, funcs bool) bool {
 	}
 	switch u := t.Underlying().(type) {
 	case *types.Signature:
-		return funcs
+		return true
 	case *types.Array:
-		return hidden(u.Elem(), funcs)
+		return hidden(u.Elem())
 	case *types.Struct:
 		for f := range u.Fields() {
-			if hidden(f.Type(), funcs) {
+			if hidden(f.Type()) {
 				return true
 			}
 		}
 	}
 	return false
 }
-
-func (s *steady) static() bool { return s.unseen == nil || s.unseen() }
 
 // findPackage returns the package with the symbol prefix, if it is pkg or one that
 // pkg imports, directly or not.
@@ -415,7 +440,6 @@ func (s *steady) methods(at place, t types.Type) (why string, shared bool) {
 	if isError(t) {
 		return "", false
 	}
-	_, pointer := t.Underlying().(*types.Pointer)
 	elem := t
 	if p, ok := types.Unalias(t).(*types.Pointer); ok {
 		elem = p.Elem()
@@ -437,16 +461,6 @@ func (s *steady) methods(at place, t types.Type) (why string, shared bool) {
 			continue
 		}
 		if isStruct && s.ours(n) {
-			switch {
-			case s.reads:
-			case byPointer && !pointer && s.depth == 0 && !at.elem:
-				return "code has a pointer to it", false // as for plain values
-			case s.leaves(f) && (byPointer || !s.flat(n) || hidden(n, s.static())):
-				if at.elem {
-					return partly, false
-				}
-				return kept, false
-			}
 			shared = shared || byPointer
 			continue
 		}
@@ -497,7 +511,7 @@ func (s *steady) changes(f *types.Func) bool {
 	case *types.Basic:
 		return false
 	case *types.Signature:
-		return !s.reads && s.static() && s.leaves(f)
+		return false
 	case *types.Map:
 		writes, parts := s.uses.writes(n.Obj().Name(), f.Name())
 		return writes || parts && !flat(u.Key(), u.Elem())
@@ -510,29 +524,6 @@ func (s *steady) changes(f *types.Func) bool {
 	return true
 }
 
-// leaves reports whether the receiver of f may go somewhere that outlives the
-// call, itself and not only something in it.
-func (s *steady) leaves(f *types.Func) bool {
-	if f.Pkg() == nil || !s.own(f.Pkg().Path()) || s.leaks == nil {
-		return true
-	}
-	recv, star := f.Signature().Recv().Type(), ""
-	if p, ok := types.Unalias(recv).(*types.Pointer); ok {
-		recv, star = p.Elem(), "*"
-	}
-	n, ok := types.Unalias(recv).(*types.Named)
-	if !ok || n.TypeArgs() != nil || n.TypeParams() != nil {
-		return true
-	}
-	name := n.Obj().Name() + "." + f.Name()
-	if star != "" {
-		name = "(*" + n.Obj().Name() + ")." + f.Name()
-	}
-	leaks, known := s.leaks(f.Pkg().Path()).Funcs[name]
-	return !known || s.patched[obj.PathToPrefix(f.Pkg().Path())+"."+name] ||
-		slices.ContainsFunc(leaks, func(l Leak) bool { return l.Param == 0 && l.Derefs == 0 })
-}
-
 // fields looks at what is in a struct. If code can get to it through a pointer,
 // assigning to a field of that name somewhere may mean this one.
 func (s *steady) fields(at place, t types.Type) string {
@@ -541,10 +532,13 @@ func (s *steady) fields(at place, t types.Type) string {
 		return mayHave
 	}
 	if n, ok := types.Unalias(t).(*types.Named); ok {
+		if !s.ours(n) && !s.reads {
+			return "" // no name in the program is about what is in there
+		}
 		if !s.ours(n) {
 			return n.Obj().Pkg().Name() + "." + n.Obj().Name() + " may have state"
 		}
-		if at.shared && s.uses.assigned(n.Obj().Name()) {
+		if s.reads && at.shared && s.uses.assigned(n.Obj().Name()) {
 			return mayHave
 		}
 	}
@@ -591,6 +585,10 @@ func (s *steady) flat(t types.Type) bool {
 func (s *steady) ours(n *types.Named) bool {
 	return n.Obj().Pkg() != nil && s.own(n.Obj().Pkg().Path())
 }
+
+// lazy are those of them that change when they are used. The agent can't tell
+// that from a change by the program.
+var lazy = []string{"*html/template.Template"}
 
 // immutable are types of the standard library whose values nothing changes but
 // the methods that are listed. Some of these only return a part of the value.

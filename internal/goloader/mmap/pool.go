@@ -49,6 +49,12 @@ var pool struct {
 	taken           []uintptr // pages that PoolPage gave away, sorted
 }
 
+// Pool returns where the pool is, a variable of the program.
+func Pool() (start, end uintptr) {
+	start = uintptr(unsafe.Pointer(&codePool[0]))
+	return start, start + uintptr(len(codePool))
+}
+
 func openPool() error {
 	pool.once.Do(func() {
 		start := uintptr(unsafe.Pointer(&codePool[0]))

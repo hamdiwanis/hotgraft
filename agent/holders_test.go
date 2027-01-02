@@ -383,6 +383,14 @@ func TestPartOf(t *testing.T) {
 	}
 }
 
+func TestNamed(t *testing.T) {
+	o := &olds{names: []string{"main.v"}}
+	got := o.named(map[string]uintptr{"runtime.bss": 8, "main..stmp_0": 8, "main.v": 16}, map[string]uintptr{"main..stmp_3": 24, "other..stmp_0": 32})
+	if slices.Sort(got); !slices.Equal(got, []uintptr{16, 32}) {
+		t.Error(got)
+	}
+}
+
 func TestPlain(t *testing.T) {
 	for v, want := range map[any]bool{0: true, "": true, [2]string{}: true, struct {
 		a string

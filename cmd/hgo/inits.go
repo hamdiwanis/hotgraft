@@ -248,12 +248,6 @@ func lookAround(around *diff.Around, in *diff.Inits, e edit, overrides map[strin
 		}
 		return nil
 	}
-	around.Leaks = func(pkgPath string) diff.Leaks {
-		if s := by(pkgPath); s.leaks != nil {
-			return s.leaks()
-		}
-		return diff.Leaks{}
-	}
 	return nil
 }
 

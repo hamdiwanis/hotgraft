@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/hamdiwanis/hotgraft/internal/goloader/obj"
 	"github.com/hamdiwanis/hotgraft/internal/goloader/objabi/symkind"
@@ -62,8 +61,6 @@ type Around struct {
 	// Captures returns what the closures of a package capture, for the code
 	// before the save.
 	Captures func(pkgPath string) Captures
-	// Leaks returns where the parameters of its functions go, likewise.
-	Leaks func(pkgPath string) Leaks
 }
 
 // OnlyNew reports whether a start would do the same for the variables that the
@@ -237,6 +234,7 @@ func (in *Inits) CheckAgain(around *Around) error {
 			if !ok {
 				return fail(a.Name, "its type is not known")
 			}
+			a.Type = typeNameOf(around.Types, a.Name, a.Type)
 			check := in.steadiness(around, v.Name())
 			f := in.before.of[a.Name].Func
 			var reach *reach
@@ -245,13 +243,6 @@ func (in *Inits) CheckAgain(around *Around) error {
 				if reach, name, why = old.look(in.prefix + "." + f); why != "" {
 					return fail(a.Name, "computing the old one used "+name+", "+why)
 				}
-				// What other variables have stays, unless it called a function
-				// or a method that is in one.
-				if own := old.code.runs([]string{in.prefix + "." + f}, nil); !own.calls.any && !own.calls.funcs && !own.calls.all && len(own.calls.methods) == 0 {
-					reach = own
-				}
-				check.made = func(t types.Type) bool { return old.made(reach, t) }
-				check.unseen = sync.OnceValue(func() bool { return old.unseen(reach) })
 			}
 			if why := check.variable(v.Name(), v.Type()); why != "" {
 				if check.at != "" {
@@ -259,25 +250,14 @@ func (in *Inits) CheckAgain(around *Around) error {
 				}
 				return fail(a.Name, why)
 			}
-			if check.errs {
-				made := reach
-				if made == nil { // the compiler laid it out
-					made = old.code.runs([]string{a.Name}, nil)
-				}
-				if old.makesError(made) {
-					return fail(a.Name, "code may compare errors with those in the old one")
-				}
-				if typ := old.otherError(made); typ != "" {
-					return fail(a.Name, "the old one may have an error with state, "+typ)
-				}
-			}
-			if reach != nil {
-				if c := old.state(reach); c != "" && check.funcs {
-					return fail(a.Name, "the old one has a function that may have state, "+c)
-				}
-			}
 			u := v.Type().Underlying()
 			b, isBasic := u.(*types.Basic)
+			if !isBasic && slices.ContainsFunc(unfound, around.Uses.has) {
+				return fail(a.Name, "the program has weak pointers, finalizers or cleanups, which may be for the old one")
+			}
+			if reach != nil && check.any && slices.ContainsFunc(slices.Collect(maps.Keys(reach.outside)), func(f string) bool { return strings.HasPrefix(f, "html/template.") }) {
+				return fail(a.Name, opaque)
+			}
 			_, isFunc := u.(*types.Signature)
 			switch {
 			case isError(v.Type()):
@@ -303,88 +283,9 @@ func (in *Inits) CheckAgain(around *Around) error {
 	return nil
 }
 
-// made reports whether what runs may make a value of type t that something can
-// point to: it allocates one, or the compiler has laid it out. There is only
-// telling for a struct type that the package itself declares: nothing that it
-// imports can have one.
-func (o *oldValues) made(r *reach, t types.Type) bool {
-	n, ok := types.Unalias(t).(*types.Named)
-	if !ok || n.Obj().Pkg() != o.around.Types || n.TypeArgs() != nil {
-		return true
-	}
-	if _, ok := n.Underlying().(*types.Struct); !ok || contained(n) {
-		return true // a pointer to it can be one into another value
-	}
-	for f := range r.outside {
-		if pkg, _ := symbolPackage(f); pkg == "reflect" || strings.HasPrefix(pkg, "encoding") {
-			return true // has made one from its type, maybe
-		}
-	}
-	name := o.side.prefix + "." + n.Obj().Name()
-	// A type can also be one with this in it: an array, or a type that a
-	// function declares (·). Generic code only knows what the type is made of.
-	has := func(typ string) bool {
-		return strings.Contains(typ, name) || strings.Contains(typ, "·") || strings.Contains(typ, "go.shape.struct")
-	}
-	for f := range r.by {
-		sym := o.code[f]
-		switch {
-		case sym == nil:
-		case symkind.IsText(sym.Kind):
-			if strings.Contains(f, "go.shape.struct") || slices.ContainsFunc(sym.Reloc, func(rel obj.Reloc) bool {
-				return strings.HasPrefix(rel.SymName, "type:") && !strings.HasPrefix(rel.SymName, "type:*") && has(rel.SymName)
-			}) {
-				return true
-			}
-		case strings.Contains(f, "..stmp_") && (sym.Type == "" || has(sym.Type)):
-			return true
-		}
-	}
-	return false
-}
-
-// contained reports whether another type that the package of n declares has an n
-// in it.
-func contained(n *types.Named) bool {
-	var in func(t types.Type) bool
-	in = func(t types.Type) bool {
-		if types.Identical(t, n) {
-			return true
-		}
-		if _, ok := types.Unalias(t).(*types.Named); ok {
-			return false // has its turn
-		}
-		switch t := t.Underlying().(type) {
-		case *types.Array:
-			return in(t.Elem())
-		case *types.Struct:
-			for f := range t.Fields() {
-				if in(f.Type()) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	scope := n.Obj().Pkg().Scope()
-	return slices.ContainsFunc(scope.Names(), func(name string) bool {
-		t, ok := scope.Lookup(name).(*types.TypeName)
-		return ok && t.Name() != n.Obj().Name() && in(t.Type().Underlying())
-	})
-}
-
-// makesError reports whether what runs makes an error, and does not only refer to
-// those of other variables.
-func (o *oldValues) makesError(r *reach) bool {
-	for f := range r.by {
-		if sym := o.code[f]; sym != nil && slices.ContainsFunc(sym.Reloc, func(rel obj.Reloc) bool {
-			return strings.Contains(rel.SymName, "errors.errorString") || strings.Contains(rel.SymName, "fmt.wrapError")
-		}) {
-			return true
-		}
-	}
-	return r.outside["errors.New"] || r.outside["fmt.Errorf"] || r.outside["errors.Join"]
-}
+// unfound are functions that note the address of a value where the agent does not
+// look for it.
+var unfound = []string{"weak.Make", "runtime.SetFinalizer", "runtime.AddCleanup"}
 
 // sizeless are types of values that do not decide how much code gets of something.
 // A regular expression does: how many groups a match has.
@@ -401,7 +302,7 @@ func (in *Inits) steadiness(around *Around, name string) *steady {
 	if !token.IsExported(name) {
 		near = around.Self
 	}
-	return &steady{uses: around.Uses, near: near, own: around.own(in.pkgPath), leaks: around.Leaks, patched: around.Patched}
+	return &steady{uses: around.Uses, near: near, own: around.own(in.pkgPath)}
 }
 
 // usedBy returns a variable whose initial value refers to the variable name and
@@ -556,38 +457,6 @@ func (p Pointers) has(key string) bool {
 // stateless are types, besides the basic ones, of what a closure can capture
 // without having something that changes.
 var stateless = []string{"*regexp.Regexp", "crypto/elliptic.Curve", "crypto/mldsa.Parameters", "time.Duration", "error"}
-
-// otherError returns a type of errors that what runs makes, besides those of
-// errors.New and fmt.Errorf: its methods can do anything.
-func (o *oldValues) otherError(r *reach) string {
-	for _, name := range slices.Sorted(maps.Keys(r.by)) {
-		if typ, ok := strings.CutPrefix(name, "go:itab."); ok && strings.HasSuffix(typ, ",error") {
-			if typ = strings.TrimSuffix(typ, ",error"); !strings.HasPrefix(typ, "*errors.") && !strings.HasPrefix(typ, "*fmt.") {
-				return typ
-			}
-		}
-	}
-	return ""
-}
-
-// unseen reports whether there may be a function in an old value that captured
-// nothing. It is not on the heap, and a copy of it is the same as one that
-// others have for themselves.
-func (o *oldValues) unseen(r *reach) bool {
-	captured := false
-	for f := range r.values {
-		if strings.HasSuffix(f, "-fm") {
-			captured = true // what the method is of
-			continue
-		}
-		vars, known := o.captures(f)
-		if rootOf(f) == f || !known || vars == "" {
-			return true
-		}
-		captured = true
-	}
-	return !captured
-}
 
 // captures returns the description of what the closure f captures.
 func (o *oldValues) captures(f string) (vars string, known bool) {

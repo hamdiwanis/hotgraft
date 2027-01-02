@@ -32,6 +32,15 @@ import (
 // has a copy of a number likewise. What another variable of the program has
 // besides the value is found like the rest.
 //
+// Two things in a value are never on the heap, and the same for everybody: a
+// function that has captured nothing, and the address of a variable. Others can
+// have these without having them from the value. But if the program got to have
+// one after main began, it may be from there, so that counts as well.
+//
+// On the way, each part of the value is compared with what it was when main
+// began (Snapshot). If the program has changed it, a fresh start would do that
+// again, to the new value.
+//
 // The new values are in copies of the variables until then. What points to one
 // of these would not point to the variable, so that is found too.
 type Holders struct {
@@ -41,6 +50,7 @@ type Holders struct {
 	copies [][2]uintptr
 	own    []uintptr // blocks that only have addresses, see Own
 	leave  []uintptr // blocks that don't belong to the value, see Leave
+	adds   *Snapshot // if it is set, what is found is noted there, and nothing else done
 	*tables
 }
 
@@ -51,12 +61,23 @@ type Image struct {
 	Variables [][2]uintptr // the parts with all variables
 	Named     []uintptr    // the addresses of all variables
 	Numbers   [2]uintptr   // runtime.staticuint64s, where interfaces point to that have a small number
+	// Start is what was there when main began. Without it the value counts as
+	// unchanged, and everybody who has something of it has that from there.
+	Start *Snapshot
+	// Lazy are pointers to types whose values change when they are used. Whether the program
+	// has changed one otherwise, hgo finds out from the source.
+	Lazy []Type
+	// Flat are types that are like a number, although there is a pointer in it.
+	Flat []Type
 }
 
 // Root is a variable.
 type Root struct {
 	Addr, Size uintptr
 	Type       Type // 0 if it is not known
+	// Stays is set for a variable that only has to be as it was: nothing is
+	// written to it, or the value that it points to stays the same one.
+	Stays bool
 }
 
 // tables is what Gone needs. It doesn't look at it, nor at blocks without
@@ -65,19 +86,27 @@ type tables struct {
 	blocks  []uintptr // a hash table of the blocks
 	walks   []walk    // the same of what was followed
 	queue   []walk
+	next    int // in queue
 	nblocks int
 	nparts  int
 	ncodes  int
+	nshared int
 	lo, hi  uintptr // of what was noted
 	filter  [1 << 13]uint64
 	parts   [1 << 10][2]uintptr // of the value, in the image
-	codes   [1 << 8]uintptr     // of functions in the value that have captured something
+	codes   [1 << 8]uintptr     // of functions in the value
+	shared  [1 << 9]uintptr     // what is not on the heap and others can have too: functions and addresses of variables
+	lazy    bool                // for what is followed now, see Image.Lazy
+	stays   bool                // the same for Root.Stays
+	same    uintptr             // the block that before was asked about last, and had not changed
 	pcs     [64]uintptr
 	g       [2]uintptr // a block, for isG
 	isG     bool
 	stack   stack
 	Found   Holder
 	Copied  bool // that is not about the value, but points to a copy
+	Changed bool // the program has changed the value, or one of those that stay
+	Root    int  // the one that is about
 	Full    bool // the tables were too small
 	Unclear bool // the value has a pointer that says nothing about what is there
 	Busy    bool // it can't be told now
@@ -102,7 +131,10 @@ const (
 	Block
 )
 
-type walk struct{ at, typ, n uintptr }
+type walk struct {
+	at, typ, n uintptr
+	lazy       bool
+}
 
 // Plain reports whether a value of the type at t has no pointers but those in
 // strings. There is no need to look for who has it then.
@@ -209,32 +241,26 @@ func (h *Holders) gone() bool {
 	if h.Busy {
 		return false
 	}
-	clear(h.blocks)
-	clear(h.walks)
-	clear(h.filter[:])
-	h.queue, h.nblocks, h.nparts, h.ncodes, h.lo, h.hi = h.queue[:0], 0, 0, 0, ^uintptr(0), 0
-	for _, r := range h.roots {
-		if r.Type != 0 {
-			h.value(r.Addr, at(uintptr(r.Type)))
-		} else {
-			h.words(r.Addr, r.Size)
+	for _, stays := range []bool{true, false} {
+		h.reset()
+		h.stays = stays
+		for i, r := range h.roots {
+			if r.Stays != stays {
+				continue
+			}
+			h.Root = i
+			h.intact(r.Addr, r.Size)
+			if r.Type != 0 {
+				h.value(r.Addr, at(uintptr(r.Type)))
+			} else {
+				h.words(r.Addr, r.Size)
+			}
+			if h.follow(); h.Full || h.Unclear || h.Changed {
+				return false
+			}
 		}
 	}
-	for i := 0; i < len(h.queue) && !h.Full && !h.Unclear; i++ {
-		w := h.queue[i]
-		if w.typ == 0 {
-			h.words(w.at, w.n)
-			continue
-		}
-		t := at(w.typ)
-		for n := range w.n {
-			h.value(w.at+n*t.size, t)
-		}
-	}
-	if h.Full || h.Unclear {
-		return false
-	}
-	if h.nblocks == 0 && h.nparts == 0 && len(h.copies) == 0 {
+	if h.nblocks == 0 && h.nparts == 0 && h.nshared == 0 && len(h.copies) == 0 {
 		return true
 	}
 	for _, c := range h.copies {
@@ -250,7 +276,7 @@ func (h *Holders) gone() bool {
 			if !h.maybe(w) || !marked(d[2], (p-d[0])/8) {
 				continue
 			}
-			if h.Copied = in(h.copies, w); h.Copied || h.hit(w) && !h.inRoot(p) && !h.inImage(p) && !in(h.skip, p) {
+			if h.Copied = in(h.copies, w); h.Copied || h.hit(w) && !h.inRoot(p) && !h.inImage(p) && !in(h.skip, p) && !h.before(p, 0) {
 				h.Found = Holder{Where: Variable, At: p, To: w}
 				return false
 			}
@@ -262,6 +288,73 @@ func (h *Holders) gone() bool {
 		}
 	}
 	return true
+}
+
+// reset forgets what was noted.
+func (h *Holders) reset() {
+	clear(h.blocks)
+	clear(h.walks)
+	clear(h.filter[:])
+	h.queue, h.next, h.nblocks, h.nparts, h.ncodes, h.nshared, h.lo, h.hi = h.queue[:0], 0, 0, 0, 0, 0, ^uintptr(0), 0
+	h.lazy, h.stays, h.same, h.Full, h.Unclear, h.Changed = false, false, 0, false, false, false
+}
+
+// follow goes through the queue.
+func (h *Holders) follow() {
+	for ; h.next < len(h.queue) && !h.Full && !h.Unclear && !h.Changed; h.next++ {
+		w := h.queue[h.next]
+		h.lazy = w.lazy
+		if w.typ == 0 {
+			h.words(w.at, w.n)
+			continue
+		}
+		t := at(w.typ)
+		for n := range w.n {
+			h.value(w.at+n*t.size, t)
+		}
+	}
+	h.lazy = false
+}
+
+// intact sees to it that the size bytes at p, which belong to a value, are as
+// they were.
+func (h *Holders) intact(p, size uintptr) {
+	if h.adds != nil {
+		if s := spanOfHeap(p); s != nil {
+			h.adds.put(s, objBase(s, p))
+		}
+		return
+	}
+	h.Changed = h.Changed || !h.lazy && h.image.Start != nil && !h.image.Start.Has(p, size)
+}
+
+// before reports whether the word at p has had its value since main began: then
+// it is not from the value. b is the block that it is in, 0 if it is a variable.
+func (h *Holders) before(p, b uintptr) bool {
+	if h.image.Start == nil {
+		return false
+	}
+	if b == 0 {
+		return h.image.Start.Has(p, 8)
+	}
+	if h.same != b && h.image.Start.Has(b, 1) {
+		h.same = b
+	}
+	return h.same == b
+}
+
+// share notes something in the value that is not on the heap.
+func (h *Holders) share(p uintptr) {
+	if h.lazy || h.adds != nil || slices.Contains(h.shared[:h.nshared], p) {
+		return // what is in a template, say, is from the library
+	}
+	if h.nshared == len(h.shared) {
+		h.Unclear = true
+		return
+	}
+	h.shared[h.nshared] = p
+	h.nshared++
+	h.note(p, 8)
 }
 
 // span reports whether nothing in the span has something of the values.
@@ -296,7 +389,7 @@ func (h *Holders) span(s *mspan) bool {
 			// goroutine or a timer of the runtime has is in smaller ones.
 			continue
 		}
-		if slices.Contains(h.own, b) || t != 0 && !pointerAt(at(t), b, p, s.size) {
+		if slices.Contains(h.own, b) || t != 0 && !pointerAt(at(t), b, p, s.size) || !copied && h.before(p, b) {
 			continue
 		}
 		h.Found, h.Copied = Holder{Where: Block, At: p, To: w, Type: Type(t)}, copied
@@ -346,15 +439,22 @@ func pointerAt(t *rtype, b, p, size uintptr) bool {
 
 // value notes what the value of type t at p points to.
 func (h *Holders) value(p uintptr, t *rtype) {
-	if t.ptrBytes == 0 || h.Full || h.Unclear {
+	if t.ptrBytes == 0 || h.Full || h.Unclear || h.Changed || slices.Contains(h.image.Flat, Type(unsafe.Pointer(t))) {
 		return
 	}
 	w := word(p)
 	switch t.Kind() {
 	case reflect.Pointer:
-		if e := t.elem(); !isType(e) {
-			h.target(w, e, 1)
+		e, was := t.elem(), h.lazy
+		h.lazy = was || slices.Contains(h.image.Lazy, Type(unsafe.Pointer(t)))
+		if !isType(e) && w != 0 {
+			if spanOfHeap(w) == nil && h.isNamed(w) && !h.inRoot(w) {
+				h.share(w)
+			} else {
+				h.target(w, e, 1)
+			}
 		}
+		h.lazy = was
 	case reflect.Slice:
 		h.target(w, t.elem(), word(p+16))
 	case reflect.Map:
@@ -416,10 +516,12 @@ func (h *Holders) target(p uintptr, t *rtype, n uintptr) {
 			h.Unclear = true
 			return
 		}
+		h.intact(p, size)
 		h.parts[h.nparts] = [2]uintptr{p, p + size}
 		h.nparts++
 		h.note(p, size)
 	} else {
+		h.intact(p, size)
 		if s.class == tinyClass {
 			for i := range min(size, 16) {
 				h.block(p + i)
@@ -433,7 +535,7 @@ func (h *Holders) target(p uintptr, t *rtype, n uintptr) {
 		n = min(n, (b+s.size-p)/t.size)
 	}
 	if t.ptrBytes != 0 {
-		h.push(walk{p, uintptr(unsafe.Pointer(t)), n})
+		h.push(walk{p, uintptr(unsafe.Pointer(t)), n, h.lazy})
 	}
 }
 
@@ -461,10 +563,11 @@ func (h *Holders) table(m uintptr, t *rtype) {
 func (h *Holders) raw(p uintptr) bool {
 	s := spanOfHeap(p)
 	if s == nil {
-		h.Unclear = h.Unclear || p != 0 && h.inData(p)
+		h.Unclear = h.Unclear || h.adds == nil && p != 0 && h.inData(p)
 		return false
 	}
 	b := objBase(s, p)
+	h.intact(b, 8)
 	h.block(b)
 	h.note(b, s.size)
 	return true
@@ -472,10 +575,14 @@ func (h *Holders) raw(p uintptr) bool {
 
 // closure notes the value of a function.
 func (h *Holders) closure(p uintptr) {
-	if p == 0 || spanOfHeap(p) == nil {
-		return // it has captured nothing
+	if p == 0 {
+		return
 	}
-	h.loose(p)
+	if spanOfHeap(p) == nil {
+		h.share(p) // it has captured nothing
+	} else {
+		h.loose(p)
+	}
 	if h.ncodes == len(h.codes) {
 		h.Full = true
 		return
@@ -491,12 +598,13 @@ func (h *Holders) closure(p uintptr) {
 func (h *Holders) loose(p uintptr) {
 	s := spanOfHeap(p)
 	if s == nil {
-		if h.inData(p) && !h.isNamed(p) && !h.inRoot(p) && !h.inImage(p) {
+		if h.adds == nil && h.inData(p) && !h.isNamed(p) && !h.inRoot(p) && !h.inImage(p) {
 			h.Unclear = true
 		}
 		return
 	}
 	if s.class == tinyClass {
+		h.intact(p, 16-p%16) // there is no telling how long it is
 		for q := p; q < p&^15+16; q++ {
 			h.block(q)
 		}
@@ -504,6 +612,7 @@ func (h *Holders) loose(p uintptr) {
 		return
 	}
 	b := objBase(s, p)
+	h.intact(b, s.size)
 	h.block(b)
 	h.note(b, s.size)
 	if s.class&1 != 0 {
@@ -514,9 +623,9 @@ func (h *Holders) loose(p uintptr) {
 		at, n = b+8, n-8
 	}
 	if t := blockType(s, b); t != 0 && word(t) > 0 {
-		h.push(walk{at, t, n / word(t)})
+		h.push(walk{at, t, n / word(t), h.lazy})
 	} else {
-		h.push(walk{at, 0, n})
+		h.push(walk{at, 0, n, h.lazy})
 	}
 }
 
@@ -600,7 +709,7 @@ func (h *Holders) hit(p uintptr) bool {
 	s := spanOfHeap(p)
 	switch {
 	case s == nil:
-		return h.inImage(p)
+		return h.inImage(p) || slices.Contains(h.shared[:h.nshared], p)
 	case s.class == tinyClass:
 		return h.has(p)
 	}
@@ -628,7 +737,7 @@ func in(parts [][2]uintptr, p uintptr) bool {
 
 func (h *Holders) inRoot(p uintptr) bool {
 	for i := range h.roots {
-		if r := &h.roots[i]; r.Addr <= p && p < r.Addr+r.Size {
+		if r := &h.roots[i]; !r.Stays && r.Addr <= p && p < r.Addr+r.Size {
 			return true
 		}
 	}

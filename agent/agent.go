@@ -87,6 +87,7 @@ func init() {
 		return
 	}
 	start(ln)
+	atMain()
 }
 
 // answer answers a request of hgo.
@@ -339,6 +340,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		resp.NeedsRestart = true
 		return resp
 	}
+	for _, in := range computed {
+		if err := unchanged(in); err != nil {
+			resp = fail(err)
+			resp.NeedsRestart = true
+			return resp
+		}
+	}
 	again, againNames := againVars(computed)
 	methods := lookupsOf(req.Methods)
 	if len(req.Methods) > 0 {
@@ -579,6 +587,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 		step("computed the initial values of %v", slices.Concat(made, againNames))
 	}
+	if b := began.Load(); b != nil {
+		// What the patch has brought is as its initialization left it.
+		start, end := mod.Data()
+		b.memory.Add(goloader.Variables(modules), slices.DeleteFunc(goloader.ModulePointers(), func(p [3]uintptr) bool { return p[0] < start || p[0] >= end }))
+	}
 
 	for _, f := range funcs {
 		to := mod.Syms[f]
@@ -621,6 +634,13 @@ func Apply(req proto.Request) (resp proto.Response) {
 		}
 		old.add(&v, a, mod)
 		sets = append(sets, v)
+	}
+	if len(again) > 0 { // others that are new were computed before, and checked then
+		for _, in := range computed {
+			for _, a := range in.Uses {
+				old.use(a, strings.Join(in.Vars, ", "), mod)
+			}
+		}
 	}
 	if err := old.prepare(); err != nil {
 		resp = fail(err)
@@ -733,6 +753,11 @@ func Apply(req proto.Request) (resp proto.Response) {
 		v.record(mod)
 		tests.set(v.name)
 		step("%s: set to its new initial value", v.name)
+	}
+	if b := began.Load(); b != nil {
+		for _, v := range sets {
+			b.memory.Set(v.Addr, v.New, v.Size)
+		}
 	}
 	forget(again, mod)
 	for _, v := range againNames {

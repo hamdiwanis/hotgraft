@@ -482,7 +482,8 @@ func variableAt(addr uintptr) string {
 	name, at := "a variable", uintptr(0)
 	for _, syms := range []map[string]uintptr{hostSyms, shared} {
 		for n, p := range syms {
-			if p <= addr && p > at && addr-p < 1<<16 {
+			// A symbol of the linker, runtime.bss for example, is where a variable is.
+			if p <= addr && addr-p < 1<<16 && (p > at || p == at && strings.HasPrefix(name, "runtime.")) {
 				name, at = strings.ReplaceAll(n, "%2e", "."), p
 			}
 		}
